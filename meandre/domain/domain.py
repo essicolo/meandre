@@ -70,6 +70,7 @@ class Domain:
     hgm_kernel: np.ndarray | None = None                 # noyau de versant (n_nodes, L), lignes sommant à 1
     texture_fractions: dict | None = None                # par couche : (fraction de sable, fraction d'argile), NaN si absente
     deposit_thickness_m: np.ndarray | None = None        # épaisseur des dépôts meubles, NaN si absente
+    substratum_ceiling_mm_per_day: np.ndarray | None = None  # plafond de percolation par le matériau sous le sol, NaN si absent
 
     @property
     def n_nodes(self) -> int:

@@ -43,7 +43,7 @@ def _paths(reg):
     return database_path(reg), forcing_path(reg)
 
 
-def load_region(reg: str, lcfg: dict, device: str = "cuda", drainage_table: str | None = None):
+def load_region(reg: str, lcfg: dict, device: str = "cuda", drainage_table: str | None = None, ceiling_table: str | None = None):
     """lcfg = section [loss] du TOML de base (poids identiques pour toutes les régions) ;
     drainage_table = table des classes de drainage nommée par [soil.ceiling_from_drainage]."""
     reg = reg.lower()
@@ -52,7 +52,7 @@ def load_region(reg: str, lcfg: dict, device: str = "cuda", drainage_table: str 
         wanted.add("snow")
     if lcfg.get("w_swe_mass", 0.0) > 0:
         wanted.add("swe_mass")
-    dom = load_domain(reg, DATE_START, DATE_END, device=device, observations=wanted, drainage_table=drainage_table)
+    dom = load_domain(reg, DATE_START, DATE_END, device=device, observations=wanted, drainage_table=drainage_table, ceiling_table=ceiling_table)
     graph, territorial = dom.graph, dom.attributes
     node_coords, n_nodes, node_ids = dom.node_coords, dom.n_nodes, dom.node_ids
     forcing, times, doy = dom.forcing, dom.times, dom.day_of_year

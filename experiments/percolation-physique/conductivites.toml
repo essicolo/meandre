@@ -1,0 +1,32 @@
+# Conductivité hydraulique à saturation des matériaux sous le sol, en m/s, centre de la plage publiée
+# (Freeze et Cherry 1979, tableau 2.2), proposée le 2026-11-16. Sert au plafond de percolation par la
+# physique : sous la couche 3, l'eau traverse le dépôt meuble, ou le roc sous un dépôt mince d'un mètre
+# ou moins ; sous gradient unitaire, le flux maximal vaut la conductivité du matériau.
+# Les plages couvrent plusieurs ordres de grandeur : ces centres ne disent que l'ordre de grandeur,
+# l'écart-type du prior (priors.sigma_k_sub) porte le reste.
+
+[conductivity_m_per_s]
+till = 1e-8 # till 1e-12 a 1e-6 ; 0,9 mm/j, dans la plage utile mesuree en septembre (0,5 a 2 mm/j, till silteux)
+till_argileux = 1e-9 # till a matrice argileuse, bas de la plage du till
+moraine_grossiere = 1e-6 # moraines de decrepitude, frontales, de De Geer : till lave, haut de la plage
+fluvioglaciaire = 1e-4 # sable et gravier, 1e-5 a 1e-2
+fluviatile = 1e-5 # sable silteux, 1e-7 a 1e-3
+sable = 1e-5 # lacustre et marin peu profonds, littoral, eolien
+argile = 1e-10 # lacustre et marin profonds, argile non alteree 1e-12 a 1e-9
+organique = 1e-7 # tourbe, 1e-8 a 1e-5
+alteration = 1e-7 # materiaux d'alteration et colluvions, entre till et sable
+roc = 1e-7 # roc cristallin fracture du Bouclier, 1e-8 a 1e-4 ; roc non fracture et shale bien plus bas
+
+[sigeom_m_per_s]
+# Groupes de permeabilite des depots SIGEOM (cle validee par un geologue du Quaternaire), pour les
+# surfaces que la carte ecoforestiere ne couvre pas.
+tres_permeable = 1e-4
+permeable = 1e-5
+moyennement_permeable = 1e-8
+peu_permeable = 1e-9
+tres_peu_permeable = 1e-10
+roc = 1e-7
+
+[fallback]
+# Surface sans aucune carte : le till, deux tiers de la surface couverte par la carte ecoforestiere.
+default = "till"

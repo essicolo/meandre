@@ -212,13 +212,15 @@ if "ETL_WET" in os.environ:
     lcfg["w_et"] = float(os.environ["ETL_WET"])
     print(f"[etl] w_et override = {lcfg['w_et']}")
 
+# Table du plafond par le materiau sous le sol (2026-11-16), `[soil.ceiling_from_materials] table`.
+_cm_table = str(((cfg.get("soil") or {}).get("ceiling_from_materials") or {}).get("table", "")).replace("{DERIVES}", _paths.DERIVED_ROOT) or None
 if DOMAIN:
     from meandre.run.province_data import load_domain
     _cd_table_d = str(((cfg.get("soil") or {}).get("ceiling_from_drainage") or {}).get("table", "")).replace("{DERIVES}", _paths.DERIVED_ROOT) or None
-    r = load_domain(REGS, lcfg, device=DEVICE, schema_names=TERRITORIES, drainage_table=_cd_table_d)
+    r = load_domain(REGS, lcfg, device=DEVICE, schema_names=TERRITORIES, drainage_table=_cd_table_d, ceiling_table=_cm_table)
 else:
     _cd_table = str(((cfg.get("soil") or {}).get("ceiling_from_drainage") or {}).get("table", "")).replace("{DERIVES}", _paths.DERIVED_ROOT) or None
-    r = load_region(REG, lcfg, device=DEVICE, drainage_table=_cd_table)
+    r = load_region(REG, lcfg, device=DEVICE, drainage_table=_cd_table, ceiling_table=_cm_table)
     _missing = _obs.missing(cfg.get("observations"), r["domain"].observations)
     if _missing:
         raise SystemExit("[observations] " + " ; ".join(_missing))
@@ -675,6 +677,34 @@ if _cd and getattr(model.vertical_column, "soil_profile", None) is not None:
             print(f"[etl] couche {_pr.layer} {_pr.kind} {_pr.form} : drainage_select={_select}, actif sur {int(_share.sum())}/{n_nodes} troncons (classe {'>' if _select == 'poor' else '<='} {_class_threshold:g})")
         _resolved_procs.append(_pr)
     model.vertical_column.soil_profile = type(_sp)(layers=_sp.layers, processes=tuple(_resolved_procs))
+# PLAFOND PAR LE MATERIAU SOUS LE SOL (2026-11-16) : `[soil.ceiling_from_materials]`, cle `table`
+# (parquet region, troncon, plafond_mm_j, construit par builders/substratum_ceiling depuis des
+# conductivites declarees). Exclusif de la regle de drainage. Un processus de percolation a plafond
+# numerique recoit la valeur par troncon ; un plafond lu dans le champ (« k_sub ») la recoit comme
+# centre de son prior (`priors.k_sub_center = "materials"`). Valeurs tenues dans les bornes de
+# securite du prior, le nombre de troncons ramenes est imprime.
+_cm = dict((cfg.get("soil") or {}).get("ceiling_from_materials") or {})
+if _cm and getattr(model.vertical_column, "soil_profile", None) is not None:
+    if _cd:
+        raise ValueError("[soil.ceiling_from_materials] et [soil.ceiling_from_drainage] sont exclusifs")
+    from dataclasses import replace as _rempl
+    _cmm = r["domain"].substratum_ceiling_mm_per_day
+    if _cmm is None or not np.isfinite(np.asarray(_cmm)).all():
+        raise ValueError("[soil.ceiling_from_materials] : la table ne couvre pas tous les troncons du domaine")
+    _lo, _hi = (float(x) * 24000.0 for x in _settings.get("priors.safety_k_sub"))
+    _cmm = np.asarray(_cmm, dtype=float)
+    _clipped = int(((_cmm < _lo) | (_cmm > _hi)).sum())
+    _substratum_k = np.clip(_cmm, _lo, _hi) / 24000.0
+    _sp = model.vertical_column.soil_profile
+    _procs = []
+    for _pr in _sp.processes:
+        if _pr.kind == "percolation" and isinstance(_pr.ceiling, (int, float)):
+            _pr = _rempl(_pr, ceiling=torch.tensor(_substratum_k, dtype=torch.get_default_dtype(), device=DEVICE))
+        _procs.append(_pr)
+    model.vertical_column.soil_profile = type(_sp)(layers=_sp.layers, processes=tuple(_procs))
+    print(f"[etl] plafond de percolation par le materiau sous le sol : mediane {np.median(_substratum_k) * 24000:.2f} mm/j, "
+          f"10e-90e centiles {np.quantile(_substratum_k, 0.1) * 24000:.3f}-{np.quantile(_substratum_k, 0.9) * 24000:.1f} mm/j, "
+          f"{_clipped} troncons ramenes dans [{_lo:.3f}, {_hi:.0f}] mm/j")
 # ASSEMBLAGE (promu par défaut le 2026-08-09) : Hydrotel étale la production au VERSANT
 # par son hydrogramme géomorphologique (<=10 j) avant le canal ; méandre livrait tout le
 # jour même. Mesuré : r réseau contre Hydrotel 0.335 -> 0.470, +0.027 aux jauges en
@@ -798,11 +828,11 @@ if _settings.get("spatial.priors"):
         _k3_center = np.asarray(_substratum_k, dtype=float) * 24.0
         print(f"[etl] prior de K_sat_3 centre sur le substratum : mediane {np.median(_k3_center) * 1000:.2f} mm/j")
     _ksub_center = None
-    if _settings.get("priors.k_sub_center") == "drainage":
+    if _settings.get("priors.k_sub_center") in ("drainage", "materials"):
         if globals().get("_substratum_k") is None:
-            raise ValueError("priors.k_sub_center = drainage demande [soil.ceiling_from_drainage] et un processus de percolation")
+            raise ValueError("priors.k_sub_center demande [soil.ceiling_from_drainage] ou [soil.ceiling_from_materials] et un processus de percolation")
         _ksub_center = np.asarray(_substratum_k, dtype=float)
-        print(f"[etl] prior du plafond de percolation centre sur la regle de drainage : mediane {np.median(_ksub_center) * 24000:.2f} mm/j")
+        print(f"[etl] prior du plafond de percolation centre sur {'la regle de drainage' if _settings.get('priors.k_sub_center') == 'drainage' else 'le materiau sous le sol'} : mediane {np.median(_ksub_center) * 24000:.2f} mm/j")
     _pri = _priors.soil_priors(n_nodes, _dom.texture_fractions, _dom.deposit_thickness_m, k_sat_3_center_m_per_day=_k3_center, k_sub_center_m_per_h=_ksub_center)
     _start_at_center = tuple(k for k in (_settings.get("priors.start_at_center") or "").replace(" ", "").split(",") if k)
     _sd_keys = set(torch.load(os.environ["ETL_WARM_FROM"], map_location="cpu")["state_dict"]) if "ETL_WARM_FROM" in os.environ else set()

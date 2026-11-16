@@ -139,6 +139,13 @@ def measured_impervious(name: str, node_ids, table: str) -> np.ndarray:
     return t.reindex(np.asarray(node_ids, dtype=int)).to_numpy(dtype=float)
 
 
+def substratum_ceiling(name: str, node_ids, table: str) -> np.ndarray:
+    """Plafond de percolation par le matériau sous le sol, en mm/j, par tronçon ; NaN hors table."""
+    t = pd.read_parquet(table)
+    t = t[t.region.str.lower() == name.lower()].set_index("troncon")["plafond_mm_j"]
+    return t.reindex(np.asarray(node_ids, dtype=int)).to_numpy(dtype=float)
+
+
 def drainage_class(name: str, node_ids, table: str) -> np.ndarray:
     """Classe de drainage des Pédo-paysages par tronçon, NaN sans couverture."""
     td = pd.read_parquet(table)
@@ -167,7 +174,7 @@ def lake_geometry(name: str, node_ids, n_nodes: int) -> tuple[np.ndarray, np.nda
     return surf, c, k
 
 
-def load_domain(name: str, date_start: str, date_end: str, device="cuda", observations: set[str] | None = None, drainage_table: str | None = None) -> Domain:
+def load_domain(name: str, date_start: str, date_end: str, device="cuda", observations: set[str] | None = None, drainage_table: str | None = None, ceiling_table: str | None = None) -> Domain:
     """Domaine d'un territoire PHYSITEL sur une fenêtre de dates.
 
     `observations` : noms des observations à charger parmi discharge, et, snow, swe_mass, tws ;
@@ -315,6 +322,9 @@ def load_domain(name: str, date_start: str, date_end: str, device="cuda", observ
         print(f"[adaptateur] {name}: conductivite de texture non chargee ({type(e).__name__}: {e})")
     if drainage_table and os.path.exists(drainage_table):
         pieces["drainage_class"] = drainage_class(name, node_ids, drainage_table)
+    if ceiling_table:
+        pieces["substratum_ceiling_mm_per_day"] = substratum_ceiling(name, node_ids, ceiling_table)
+        manifest.add("substratum_ceiling", ceiling_table, "carte écoforestière, SIGEOM, conductivités de littérature", "percolation ceiling")
     try:
         pieces["texture_fractions"] = texture_fractions(name, node_ids, n_nodes)
     except Exception as e:

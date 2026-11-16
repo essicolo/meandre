@@ -244,10 +244,11 @@ def _domain_pieces(parts, sizes):
         texture_conductivity=tex, drainage_class=cat_arr(lambda d: d.drainage_class), lake_geometry=lakes,
         hgm_kernel=hgm, texture_fractions=tf,
         deposit_thickness_m=cat_arr(lambda d: d.deposit_thickness_m),
+        substratum_ceiling_mm_per_day=cat_arr(lambda d: d.substratum_ceiling_mm_per_day),
         phenology=doms[0].phenology, observations=doms[0].observations)
 
 
-def load_domain(names: list[str], lcfg: dict, device: str = "cuda", schema_names: list[str] | None = None, drainage_table: str | None = None):
+def load_domain(names: list[str], lcfg: dict, device: str = "cuda", schema_names: list[str] | None = None, drainage_table: str | None = None, ceiling_table: str | None = None):
     """Charge les plateformes et les fond en un domaine unique.
 
     `schema_names` : territoires dont les champs physiques communs definissent le schema du
@@ -266,7 +267,7 @@ def load_domain(names: list[str], lcfg: dict, device: str = "cuda", schema_names
     # d'autre d'une frontiere recevraient des attributs incomparables.
     _settings.override("spatial.global_normalization", "1", force=True)
 
-    parts = [load_region(n, dict(lcfg), device="cpu", drainage_table=drainage_table) for n in names]
+    parts = [load_region(n, dict(lcfg), device="cpu", drainage_table=drainage_table, ceiling_table=ceiling_table) for n in names]
     sizes = [p["n_nodes"] for p in parts]
     offs = np.cumsum([0] + sizes)
     n_total = int(offs[-1])
