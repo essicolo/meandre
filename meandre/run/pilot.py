@@ -856,6 +856,26 @@ if _settings.get("spatial.priors"):
         print(f"[etl] priors par troncon adoptes ({len(_pri)} sorties) ; " + _priors.summary(_pri))
         for _k, (_m, _q) in sorted(_rap.items()):
             print(f"       {_k:16s} deviation standardisee au depart : mediane {_m:.2f}, 90e centile {_q:.2f}")
+# BANC JUMEAU, VERITE CONNUE (2026-11-16) : `bench.twin_truth = "graine,echelle"` pose sur les lignes de
+# sortie du champ nommees par `bench.twin_outputs` un motif spatial tire au hasard mais exprimable par
+# le champ : poids aleatoires sur les traits du tronc, renormalises pour que la sortie brute ait un
+# ecart-type `echelle` (en decades pour une sortie en log10) et une moyenne tiree dans [-1, 1].
+# Simuler avec cette verite donne les debits que l'apprentissage devra retrouver.
+if _settings.get("bench.twin_truth"):
+    _seed, _scale = (float(x) for x in _settings.get("bench.twin_truth").split(","))
+    _names_tw = [f.name for f in __import__("dataclasses").fields(type(model.spatial_encoder(td.node_coords, td.territorial.to_tensor())))]
+    _gen = torch.Generator().manual_seed(int(_seed))
+    with torch.no_grad():
+        _h = model.spatial_encoder._trunk(td.node_coords, td.territorial.to_tensor())
+        for _o in _settings.get("bench.twin_outputs").split(","):
+            _j = _names_tw.index(_o)
+            _w = torch.randn(_h.shape[1], generator=_gen).to(_h)
+            _raw = _h @ _w
+            _w = _w * (_scale / float(_raw.std().clamp(min=1e-9)))
+            _b = float(2.0 * torch.rand(1, generator=_gen) - 1.0) - float((_h @ _w).mean())
+            model.spatial_encoder.fc_out.weight[_j] = _w
+            model.spatial_encoder.fc_out.bias[_j] = _b
+            print(f"[banc jumeau] verite posee sur {_o} : graine {int(_seed)}, ecart-type de la sortie brute {_scale:g}")
 if os.environ.get("ETL_MULT_FIXE"):
     # Multiplicateurs FIXES sur des sorties du champ (2026-10-04), meme syntaxe que le banc
     # ("K_c:1.3,C_f:0.9") : passe avant de sensibilite sur un modele entraine.
@@ -898,6 +918,41 @@ if _FOLD:
     r["train_data"] = td
     print(f"[etl] PLI SPATIAL {_k}/{_K} : {len(_fold_test)}/{_ns} jauges RETIRÉES de "
           f"l'entraînement (indices {_fold_test})")
+
+# BANC JUMEAU, OBSERVATIONS FABRIQUEES (2026-11-16) : `observations.synthetic_q` nomme un fichier ecrit
+# par --dump-q sur toute la periode ; ses debits simules remplacent les observes, aux seuls jours
+# observes (memes lacunes que les vraies series), entrainement et validation.
+if _settings.get("observations.synthetic_q"):
+    import pandas as pd
+    _zs = np.load(_settings.get("observations.synthetic_q"), allow_pickle=True)
+    if list(_zs["station_ids"]) != list(r.get("station_ids", [])):
+        raise ValueError("observations.synthetic_q : stations differentes de celles du domaine")
+    _syn = pd.Series(range(len(_zs["dates"])), index=pd.to_datetime(_zs["dates"]))
+    _times = pd.DatetimeIndex(r["times"])
+    for _name, _d, _start in (("train_data", td, td.train_slice.start), ("val_data", vd, vd.val_slice.start)):
+        _dates = _times[_start:_start + _d.q_obs.shape[0]]
+        _rows = _syn.reindex(_dates).to_numpy()
+        if np.isnan(_rows.astype(float)).any():
+            raise ValueError(f"observations.synthetic_q : le fichier ne couvre pas la periode de {_name}")
+        _q = torch.as_tensor(_zs["q_sim"][_rows.astype(int)], dtype=_d.q_obs.dtype, device=_d.q_obs.device)
+        _q = torch.where(torch.isfinite(_d.q_obs), _q, torch.full_like(_q, float("nan")))
+        r[_name] = _dc_replace(_d, q_obs=_q)
+    td, vd = r["train_data"], r["val_data"]
+    print(f"[banc jumeau] debits observes remplaces par {os.path.basename(_settings.get('observations.synthetic_q'))}, memes lacunes")
+# BANC JUMEAU, APPRENTISSAGE RESTREINT (2026-11-16) : `trainer.learn_only_outputs` nomme les sorties du
+# champ apprises ; tout le reste du modele est fige, et les gradients des autres lignes de sortie sont annules.
+if _settings.get("trainer.learn_only_outputs"):
+    _keep_tw = _settings.get("trainer.learn_only_outputs").split(",")
+    _names_tw = [f.name for f in __import__("dataclasses").fields(type(model.spatial_encoder(td.node_coords, td.territorial.to_tensor())))]
+    _rows_tw = torch.zeros(model.spatial_encoder.fc_out.weight.shape[0], dtype=torch.bool)
+    for _o in _keep_tw:
+        _rows_tw[_names_tw.index(_o)] = True
+    _rows_tw = _rows_tw.to(model.spatial_encoder.fc_out.weight.device)
+    for _n, _p in model.named_parameters():
+        _p.requires_grad_(_n in ("spatial_encoder.fc_out.weight", "spatial_encoder.fc_out.bias"))
+    model.spatial_encoder.fc_out.weight.register_hook(lambda g: g * _rows_tw[:, None].to(g.dtype))
+    model.spatial_encoder.fc_out.bias.register_hook(lambda g: g * _rows_tw.to(g.dtype))
+    print(f"[banc jumeau] apprentissage restreint aux sorties {', '.join(_keep_tw)}")
 
 tconf = TrainingConfig(
     lake_lr_mult=_lake_lr,
