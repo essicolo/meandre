@@ -8,7 +8,7 @@ ne l'empêchera jamais par l'entraînement sur cette station.
 
 Séries : débits observés 2001-2021 des stations du modèle figé (au moins 95 % de jours observés).
 Recettes : celle en vigueur, la recette équilibrée de septembre (CLAUDE.md), chacune avec et sans le
-terme des minimums d'été.
+terme des minimums d'été, et le NSE* seul.
 
     python experiments/loss-design/recipe-bench.py <q-...npz>
 """
@@ -28,6 +28,8 @@ RECIPES = {
     "en vigueur + été": {**CURRENT, "w_summer_min": 1.0},
     "équilibrée": BALANCED,
     "équilibrée + été": {**BALANCED, "w_summer_min": 1.0},
+    # Perte unique des collègues (NSE* de Kratzert et al., HESS 2019) : écart quadratique divisé par la variance de chaque station, moyenné sur les stations.
+    "NSE* seul": {"w_mse": 1.0},
 }
 WINTER = (12, 1, 2, 3)
 SUMMER = (6, 7, 8, 9)
