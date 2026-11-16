@@ -69,6 +69,9 @@ FIELD_BOUNDS = {
     "Z1": (0.02, 0.40), "Z2": (0.30, 1.50), "Z3": (0.50, 4.00),
     "krec": (1e-7, 1e-4, "log"), "diff_gel": (4e-8, 2.2e-7), "fs_neige": (0.5, 6.0),
     "dT_canopee_feu": (0.0, 3.0), "dT_canopee_conif": (0.0, 3.0), "k_sub": (2e-6, 2e-3, "log"),
+    # Sorties de la couche 3 par Darcy a parametres appris (2026-11-16) : conductivites verticale et
+    # laterale en m/h, exposant de connectivite sans dimension. Plages tres larges, apprises en log10.
+    "k_vert_3": (4.17e-7, 4.17e-2, "log10"), "k_lat_3": (4.17e-5, 41.7, "log10"), "c_conn_3": (1.0, 40.0, "log10"),
 }
 # PLANCHER ET PLAFOND DE SECURITE des sorties centrees sur un prior (etape 3, 2026-10-26) : la
 # loi p = centre * exp(sigma * z) n'a pas de borne ; la penalite sur z tient le parametre pres
@@ -103,7 +106,7 @@ LEGACY_FIELD_ORDER = (
 # Centre (valeur pour une sortie brute nulle) et pente au centre des sorties log-normales,
 # repris des anciennes lois exp(0,3 x + log centre) pour que les points de reprise existants
 # rendent la meme valeur au voisinage du centre. Valeurs declarees dans [field_constraints].
-_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub")
+_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3")
 
 
 def _log_center(field_name: str) -> float:
@@ -250,8 +253,16 @@ class SpatialParams:
     # sortie brute vaut zero, si bien qu'un ancien point de reprise, dont fc_out est complete
     # par des zeros en poids ET en biais, se charge sans rien changer.
     k_sub: Tensor           # plafond de percolation du substratum (m/h) [2e-6, 2e-3]
+    # ── SORTIES DE LA COUCHE 3 PAR DARCY (2026-11-16) ────────────────────────
+    # Percolation K_v · Se^c et lateral K_h · Se^c · sin(pente) · z3, Se = theta / theta_s.
+    # La conductivite ne se predit ni par la granulometrie ni par une carte (compaction,
+    # structure, macropores) : les trois grandeurs sont apprises par troncon sur des plages tres
+    # larges, en log10. Ajoutees en fin de liste : un ancien point de reprise les recoit a leur centre.
+    k_vert_3: Tensor        # conductivite verticale a saturation sous la couche 3 (m/h)
+    k_lat_3: Tensor         # conductivite laterale a saturation de la couche 3 (m/h)
+    c_conn_3: Tensor        # exposant de connectivite des pores de la couche 3 (-)
 
-    N_PARAMS: ClassVar[int] = 30
+    N_PARAMS: ClassVar[int] = 33
 
     @classmethod
     def from_tensor(cls, x: Tensor) -> "SpatialParams":
@@ -996,6 +1007,15 @@ class SpatialFieldNetwork(nn.Module):
                 a = _log_slope() / ((lhi - llo) * 0.25)
                 return torch.exp(llo + (lhi - llo) * torch.sigmoid(a * x))
             lo, hi = B[field_name][0], B[field_name][1]
+            if len(B[field_name]) > 2 and B[field_name][2] == "log10":
+                # Sigmoide en log10, pente au centre d'une decade par unite de sortie brute
+                # (`field_constraints.log10_slope`) : la sortie se deplace en ordres de grandeur.
+                llo, lhi = math.log10(lo), math.log10(hi)
+                c = min(max(math.log10(_log_center(field_name)), llo + 1e-6 * (lhi - llo)), lhi - 1e-6 * (lhi - llo))
+                u = (c - llo) / (lhi - llo)
+                b0 = math.log(u / (1.0 - u))
+                a = float(settings.get("field_constraints.log10_slope")) / ((lhi - llo) * u * (1.0 - u))
+                return torch.pow(10.0, llo + (lhi - llo) * torch.sigmoid(a * x + b0))
             if len(B[field_name]) > 2 and B[field_name][2] == "log":
                 # Sigmoide en log : centre et pente au centre de l'ancienne loi exp(0,3 x + log c).
                 llo, lhi = math.log(lo), math.log(hi)
@@ -1045,7 +1065,7 @@ class SpatialFieldNetwork(nn.Module):
             # Un noeud a ancre NaN, un lac notamment, garde le parametre borne libre.
             constrained.append(torch.where(torch.isfinite(_a), _anc,
                                            bounded(cols[i], _kmusk()[0], _kmusk()[1]))); i += 1
-        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub"):
+        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3"):
             constrained.append(bound(field_name, cols[i])); i += 1
 
         sp = SpatialParams.from_tensor(torch.stack(constrained, dim=-1))

@@ -23,7 +23,7 @@ def test_n_params_coherent():
     # inoffensif, ce qui deplace mecaniquement ce qui precede.
     i = name_list.index("dT_canopee_feu")
     assert name_list[i:i + 2] == ["dT_canopee_feu", "dT_canopee_conif"]
-    assert name_list[-1] == "k_sub", "la derniere sortie ajoutee doit rester en queue"
+    assert name_list[-4:] == ["k_sub", "k_vert_3", "k_lat_3", "c_conn_3"], "les sorties ajoutees restent en queue, dans l'ordre d'ajout"
 
 
 def test_krec_index_follows_the_field():
@@ -105,6 +105,10 @@ def test_warm_start_keeps_learned_fields(tmp_path):
     b = neuf.spatial_encoder.fc_out.bias.detach()
     assert w.shape[0] == SpatialParams.N_PARAMS
     for j, n in enumerate(names):
+        if n not in LEGACY_FIELD_ORDER:
+            # Sortie ajoutee apres le 2026-11-07 : absente du point de reprise, ligne a zero.
+            assert torch.equal(w[j], torch.zeros_like(w[j])) and float(b[j]) == 0.0, n
+            continue
         i = LEGACY_FIELD_ORDER.index(n)
         assert torch.equal(w[j], old_w[i]) and float(b[j]) == float(old_b[i]), n
     # Point de reprise de 38 sorties : les sorties ajoutees apres sont remplies de zeros.
@@ -113,7 +117,7 @@ def test_warm_start_keeps_learned_fields(tmp_path):
     neuf.load(file_path)
     w = neuf.spatial_encoder.fc_out.weight.detach()
     for j, n in enumerate(names):
-        i = LEGACY_FIELD_ORDER.index(n)
+        i = LEGACY_FIELD_ORDER.index(n) if n in LEGACY_FIELD_ORDER else len(LEGACY_FIELD_ORDER)
         if i < 38:
             assert torch.equal(w[j], old_w[i]), n
         else:

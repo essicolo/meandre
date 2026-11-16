@@ -426,7 +426,8 @@ class HydrotelColumn(nn.Module):
             # valeur PAR TRONCON. C'est ce qui rend le plafond de percolation spatial sans
             # que la declaration ait a connaitre le champ.
             _field = {"k_sub": getattr(sp, "k_sub", None), "krec": sp.krec,
-                      "k_gw": getattr(sp, "k_gw", None)}
+                      "k_gw": getattr(sp, "k_gw", None), "k_vert_3": getattr(sp, "k_vert_3", None),
+                      "k_lat_3": getattr(sp, "k_lat_3", None), "c_conn_3": getattr(sp, "c_conn_3", None)}
             _field = {k: v for k, v in _field.items() if v is not None}
             for _field_name in getattr(self, "_soil_learn_names", ()):
                 _field[_field_name] = torch.exp(getattr(self, _field_name))

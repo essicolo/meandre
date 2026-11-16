@@ -125,6 +125,32 @@ def perc_gravity(ctx, prm):
     return _conductivity(ctx, prm) * prm.get("factor", 1.0)
 
 
+def _relative_saturation(ctx):
+    """Saturation relative de la couche, theta / theta_s ; plancher 1e-6, pour que la derivee de
+    Se^c par rapport a c, Se^c · ln Se, reste finie dans une couche sechee."""
+    return torch.clamp(ctx["theta"] / torch.clamp(ctx["porosity"], min=1e-6), 1e-6, 1.0)
+
+
+def perc_power_law(ctx, prm):
+    """Percolation de Darcy sous gradient unitaire, conductivite relative en puissance (2026-11-16).
+
+    q = K · Se^c, Se = theta / theta_s : a saturation le flux vaut la conductivite verticale K ;
+    il s'effondre d'autant plus vite que l'exposant de connectivite c est grand. Ni seuil de
+    capacite au champ, ni constante de temps : K et c sont appris par troncon (`k = "k_vert_3"`,
+    `exponent = "c_conn_3"`), parce que ni la granulometrie ni une carte ne les predisent.
+    Forme PERC_POWER_LAW de Raven, rapportee a la saturation de la couche."""
+    return prm["k"] * _relative_saturation(ctx).pow(prm["exponent"])
+
+
+def base_slope_power(ctx, prm):
+    """Ecoulement lateral de Darcy le long du versant, conductivite relative en puissance (2026-11-16).
+
+    q = K · Se^c · sin(pente) · z, la forme de BASE_LINEAR (Hydrotel) ou K(theta) de Campbell,
+    dont l'exposant 2b+3 vient de la texture, est remplace par une conductivite laterale et un
+    exposant appris par troncon (`k = "k_lat_3"`, `exponent = "c_conn_3"`). La pente est mesuree."""
+    return prm["k"] * _relative_saturation(ctx).pow(prm["exponent"]) * ctx["sin_slope"] * ctx["thickness"]
+
+
 def spill_gw(ctx, prm):
     """Débordement commandé par la nappe (2026-11-04, R481 à R486).
 
@@ -154,11 +180,13 @@ FORMS = {
     "PERC_THRESH_POWER": (perc_thresh_power, ("tau",)),
     "PERC_GRAVITY": (perc_gravity, ()),
     "SPILL_GW": (spill_gw, ("capacity", "reference")),
+    "PERC_POWER_LAW": (perc_power_law, ("k", "exponent")),
+    "BASE_SLOPE_POWER": (base_slope_power, ("k", "exponent")),
 }
 
 FORMS_BY_KIND = {
-    KIND_LATERAL: ("BASE_LINEAR", "BASE_THRESH_POWER"),
-    KIND_PERCOLATION: ("PERC_LINEAR", "PERC_THRESH_POWER", "PERC_GRAVITY"),
+    KIND_LATERAL: ("BASE_LINEAR", "BASE_THRESH_POWER", "BASE_SLOPE_POWER"),
+    KIND_PERCOLATION: ("PERC_LINEAR", "PERC_THRESH_POWER", "PERC_GRAVITY", "PERC_POWER_LAW"),
     # Un processus « runoff » porte sur l'apport du jour, avant le sol ; sa manette est le stock
     # de nappe du contexte.
     KIND_RUNOFF: ("SPILL_GW",),
@@ -358,6 +386,10 @@ def from_toml(section: dict | None) -> SoilProfile | None:
             if f"{_key}_mm" in entry:
                 params[_key] = float(entry[f"{_key}_mm"]) * M_PER_MM
                 params.pop(f"{_key}_mm", None)
+        if isinstance(entry.get("k_mm_per_day"), (int, float)):
+            # Conductivite donnee en nombre : mm/j vers m/h. Un nom de sortie du champ passe par `k`.
+            params["k"] = float(entry["k_mm_per_day"]) * M_PER_MM / HOURS_PER_DAY
+            params.pop("k_mm_per_day", None)
         if "smooth_mm" in entry:
             params["smooth"] = float(entry["smooth_mm"]) * M_PER_MM
             params.pop("smooth_mm", None)
