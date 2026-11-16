@@ -79,6 +79,7 @@ PRIOR_SAFETY_SETTINGS = {
     "porosity": "priors.safety_porosity", "theta_fc_frac": "priors.safety_theta_fc_frac", "theta_wp_frac": "priors.safety_theta_wp_frac",
     "K_sat_1": "priors.safety_K_sat", "K_sat_2": "priors.safety_K_sat", "K_sat_3": "priors.safety_K_sat",
     "Z2": "priors.safety_Z2", "Z3": "priors.safety_Z3", "porosity_1": "priors.safety_porosity_1",
+    "k_sub": "priors.safety_k_sub",
 }
 
 
@@ -87,7 +88,7 @@ def prior_safety(key: str, field_name: str) -> tuple[float, float]:
     return tuple(settings.get(PRIOR_SAFETY_SETTINGS[key] if key in PRIOR_SAFETY_SETTINGS else PRIOR_SAFETY_SETTINGS[field_name]))
 
 
-PRIOR_KEYS = tuple(f"{f}_{l}" for f in ("porosity", "theta_fc_frac", "theta_wp_frac", "K_sat") for l in (1, 2, 3)) + ("Z2", "Z3")
+PRIOR_KEYS = tuple(f"{f}_{l}" for f in ("porosity", "theta_fc_frac", "theta_wp_frac", "K_sat") for l in (1, 2, 3)) + ("Z2", "Z3", "k_sub")
 
 # ORDRE DES SORTIES DU CHAMP JUSQU'AU 2026-11-07, quarante-trois sorties. Les sorties ont ete ajoutees en fin de liste au fil du temps, si bien qu'un point de reprise plus ancien, de 36 a 42 sorties, porte un PREFIXE de cet ordre. `HydroModel.load` s'en sert pour relire, par leur nom, les lignes d'un point de reprise qui ne porte pas la liste de ses sorties.
 LEGACY_FIELD_ORDER = (

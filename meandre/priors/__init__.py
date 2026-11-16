@@ -43,7 +43,7 @@ def _fill(values: np.ndarray | None, n: int, default: float) -> np.ndarray:
     return out
 
 
-def soil_priors(n_nodes: int, texture: dict[int, tuple] | None = None, deposit_thickness_m: np.ndarray | None = None, k_sat_3_center_m_per_day: np.ndarray | None = None) -> dict[str, tuple[np.ndarray, float]]:
+def soil_priors(n_nodes: int, texture: dict[int, tuple] | None = None, deposit_thickness_m: np.ndarray | None = None, k_sat_3_center_m_per_day: np.ndarray | None = None, k_sub_center_m_per_h: np.ndarray | None = None) -> dict[str, tuple[np.ndarray, float]]:
     """Centres et écarts par tronçon.
 
     `texture` : par couche, (fraction de sable, fraction d'argile), NaN où la texture manque.
@@ -51,6 +51,8 @@ def soil_priors(n_nodes: int, texture: dict[int, tuple] | None = None, deposit_t
     `k_sat_3_center_m_per_day` : centre de la conductivité de la couche 3 tiré du dépôt (par
     exemple la conductivité du substratum de la classe de drainage), en m/j ; NaN où il manque,
     la texture s'applique alors (2026-10-27).
+    `k_sub_center_m_per_h` : centre du plafond de percolation par tronçon, en m/h, défini partout ;
+    sans lui, le plafond n'a pas de prior (2026-11-16).
     Retourne {clé: (centre (n_nodes,), sigma)} pour les clés de `KEYS`.
     """
     SIGMAS = sigmas()
@@ -76,6 +78,12 @@ def soil_priors(n_nodes: int, texture: dict[int, tuple] | None = None, deposit_t
         z3[ok] = np.clip(t[ok] - Z1_M - Z2_DEFAULT_M, 0.2, 4.0)
     priors["Z2"] = (z2, SIGMAS["Z2"])
     priors["Z3"] = (z3, SIGMAS["Z3"])
+    if k_sub_center_m_per_h is not None:
+        k = np.asarray(k_sub_center_m_per_h, dtype=float)
+        if not np.isfinite(k).all():
+            raise ValueError("centre du plafond de percolation : une valeur par tronçon, partout")
+        from meandre.utils import settings as _settings
+        priors["k_sub"] = (k, _settings.get("priors.sigma_k_sub"))
     from meandre.utils import settings
     chosen = [k for k in (settings.get("priors.keys") or "").replace(" ", "").split(",") if k]
     if chosen:

@@ -634,6 +634,15 @@ if _cd and getattr(model.vertical_column, "soil_profile", None) is not None:
     _mm = np.clip(10 ** (float(_cd["intercept"]) + float(_cd["slope"]) * _dr), float(_cd["min_mm_per_day"]), float(_cd["max_mm_per_day"]))
     _substratum_k = None
     for _pr in _sp.processes:
+        if _pr.kind == "percolation" and isinstance(_pr.ceiling, str):
+            # PLAFOND APPRIS AUTOUR DE LA REGLE (2026-11-16) : le processus lit une sortie du champ
+            # (`ceiling_mm_per_day = "k_sub"`) ; la regle ne fournit que le centre du prior
+            # (`priors.k_sub_center = "drainage"`), `default_mm_per_day` hors classe.
+            if "default_mm_per_day" not in _cd:
+                raise ValueError("[soil.ceiling_from_drainage] : un plafond lu dans le champ demande default_mm_per_day pour les troncons sans classe")
+            _substratum_k = np.where(np.isfinite(_dr), _mm, float(_cd["default_mm_per_day"])) / 24000.0
+            print(f"[etl] plafond de percolation lu dans le champ ({_pr.ceiling}) ; regle de drainage comme centre : mediane {np.median(_substratum_k) * 24000:.2f} mm/j, "
+                  f"{int(np.isfinite(_dr).sum())}/{n_nodes} troncons avec classe, les autres a {float(_cd['default_mm_per_day']):.2f} mm/j")
         if _pr.kind == "percolation" and isinstance(_pr.ceiling, (int, float)):
             _decl = float(_pr.ceiling)
             _pl = np.where(np.isfinite(_dr), _mm / 24000.0, _decl)
@@ -788,14 +797,28 @@ if _settings.get("spatial.priors"):
             raise ValueError("priors.k_sat_3_center = substratum demande [soil.ceiling_from_drainage] et un processus de percolation a plafond")
         _k3_center = np.asarray(_substratum_k, dtype=float) * 24.0
         print(f"[etl] prior de K_sat_3 centre sur le substratum : mediane {np.median(_k3_center) * 1000:.2f} mm/j")
-    _pri = _priors.soil_priors(n_nodes, _dom.texture_fractions, _dom.deposit_thickness_m, k_sat_3_center_m_per_day=_k3_center)
+    _ksub_center = None
+    if _settings.get("priors.k_sub_center") == "drainage":
+        if globals().get("_substratum_k") is None:
+            raise ValueError("priors.k_sub_center = drainage demande [soil.ceiling_from_drainage] et un processus de percolation")
+        _ksub_center = np.asarray(_substratum_k, dtype=float)
+        print(f"[etl] prior du plafond de percolation centre sur la regle de drainage : mediane {np.median(_ksub_center) * 24000:.2f} mm/j")
+    _pri = _priors.soil_priors(n_nodes, _dom.texture_fractions, _dom.deposit_thickness_m, k_sat_3_center_m_per_day=_k3_center, k_sub_center_m_per_h=_ksub_center)
     _start_at_center = tuple(k for k in (_settings.get("priors.start_at_center") or "").replace(" ", "").split(",") if k)
-    _gate = any(k.startswith("spatial_encoder._pr_o_") for k in torch.load(os.environ["ETL_WARM_FROM"], map_location="cpu")["state_dict"]) if "ETL_WARM_FROM" in os.environ else False
+    _sd_keys = set(torch.load(os.environ["ETL_WARM_FROM"], map_location="cpu")["state_dict"]) if "ETL_WARM_FROM" in os.environ else set()
+    _gate = any(k.startswith("spatial_encoder._pr_o_") for k in _sd_keys)
     if _gate:
-        for _k, (_c, _s) in _pri.items():
+        # Les sorties dont le point de reprise porte deja le prior sont relues ; une sortie nouvellement
+        # placee sous prior (le plafond, 2026-11-16) est adoptee ensuite, comme sur un modele sans prior.
+        _old = {k: v for k, v in _pri.items() if f"spatial_encoder._pr_o_{k}" in _sd_keys}
+        _new = {k: v for k, v in _pri.items() if k not in _old}
+        for _k, (_c, _s) in _old.items():
             model.spatial_encoder.set_prior(_k, _c, _s)
         model.load(os.environ["ETL_WARM_FROM"])
-        print(f"[etl] priors par troncon relus du point de reprise ({len(_pri)} sorties)")
+        print(f"[etl] priors par troncon relus du point de reprise ({len(_old)} sorties)")
+        if _new:
+            _rap = model.spatial_encoder.adopt_priors(td.node_coords, r["territorial"].data, _new, preserve=True, start_at_center=_start_at_center)
+            print(f"[etl] priors adoptes en plus : {', '.join(_new)}" + (f" ; depart au centre pour {', '.join(k for k in _new if k in _start_at_center)}" if _start_at_center else ""))
     else:
         _rap = model.spatial_encoder.adopt_priors(td.node_coords, r["territorial"].data, _pri, preserve="ETL_WARM_FROM" in os.environ, start_at_center=_start_at_center)
         if _start_at_center:
