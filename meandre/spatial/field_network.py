@@ -71,7 +71,7 @@ FIELD_BOUNDS = {
     "dT_canopee_feu": (0.0, 3.0), "dT_canopee_conif": (0.0, 3.0), "k_sub": (2e-6, 2e-3, "log"),
     # Sorties de la couche 3 par Darcy a parametres appris (2026-11-16) : conductivites verticale et
     # laterale en m/h, exposant de connectivite sans dimension. Plages tres larges, apprises en log10.
-    "k_vert_3": (4.17e-7, 4.17e-2, "log10"), "k_lat_3": (4.17e-5, 41.7, "log10"), "c_conn_3": (1.0, 40.0, "log10"),
+    "k_vert_3": (4.17e-7, 4.17e-2, "log10"), "k_lat_3": (4.17e-5, 41.7, "log10"), "c_conn_3": (1.0, 100.0, "log10"),
 }
 # PLANCHER ET PLAFOND DE SECURITE des sorties centrees sur un prior (etape 3, 2026-10-26) : la
 # loi p = centre * exp(sigma * z) n'a pas de borne ; la penalite sur z tient le parametre pres

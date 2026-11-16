@@ -859,7 +859,7 @@ if _settings.get("spatial.priors"):
 # BANC JUMEAU, VERITE CONNUE (2026-11-16) : `bench.twin_truth = "graine,echelle"` pose sur les lignes de
 # sortie du champ nommees par `bench.twin_outputs` un motif spatial tire au hasard mais exprimable par
 # le champ : poids aleatoires sur les traits du tronc, renormalises pour que la sortie brute ait un
-# ecart-type `echelle` (en decades pour une sortie en log10) et une moyenne tiree dans [-1, 1].
+# ecart-type `echelle` (en decades pour une sortie en log10) et une moyenne tiree dans [-echelle, echelle].
 # Simuler avec cette verite donne les debits que l'apprentissage devra retrouver.
 if _settings.get("bench.twin_truth"):
     _seed, _scale = (float(x) for x in _settings.get("bench.twin_truth").split(","))
@@ -872,7 +872,7 @@ if _settings.get("bench.twin_truth"):
             _w = torch.randn(_h.shape[1], generator=_gen).to(_h)
             _raw = _h @ _w
             _w = _w * (_scale / float(_raw.std().clamp(min=1e-9)))
-            _b = float(2.0 * torch.rand(1, generator=_gen) - 1.0) - float((_h @ _w).mean())
+            _b = _scale * float(2.0 * torch.rand(1, generator=_gen) - 1.0) - float((_h @ _w).mean())
             model.spatial_encoder.fc_out.weight[_j] = _w
             model.spatial_encoder.fc_out.bias[_j] = _b
             print(f"[banc jumeau] verite posee sur {_o} : graine {int(_seed)}, ecart-type de la sortie brute {_scale:g}")
