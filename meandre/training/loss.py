@@ -376,6 +376,74 @@ def differentiable_low_flow_loss(q_obs: Tensor, q_sim: Tensor, quantile: float |
     return torch.abs(torch.log(qs[bas].clamp(min=0.0) + eps) - torch.log(qo[bas] + eps)).mean()
 
 
+def summer_minimum_errors(q_obs: Tensor, q_sim: Tensor, doy: Tensor, day: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
+    """Écart absolu des logarithmes du plus bas débit moyen sur 7 jours de chaque été, par station.
+
+    Le Q2-7 d'été est la médiane de ces minimums ; viser chaque minimum plutôt que leur médiane
+    donne un gradient à chaque été au lieu d'un seul (banc `experiments/loss-design/q27-bench.py` :
+    sur le modèle figé, la moyenne de ces écarts suit l'erreur du Q2-7 à 0,81 en corrélation de rang
+    entre stations, le terme des bas débits à 0,50). Un été compte si la part de ses jours observés
+    atteint `loss_terms.summer_min_obs_share` ; une fenêtre compte si ses jours sont consécutifs,
+    tous observés et du même été.
+
+    Args:
+        q_obs, q_sim: (T, S), dans l'ordre du temps ; NaN dans l'observé pour un jour manquant.
+        doy: (T,) jour de l'année ; un retour en arrière marque le changement d'année.
+        day: (T,) rang absolu du jour, pour repérer les trous de la série ; None si elle est continue.
+
+    Returns:
+        errors (Y, S), eligible (Y, S) booléen, year (T,) rang de l'année de chaque jour.
+    """
+    months = torch.tensor(settings.get("loss_terms.summer_months"), device=doy.device)
+    window = int(settings.get("loss_terms.summer_min_window_days"))
+    share = float(settings.get("loss_terms.summer_min_obs_share"))
+    eps = float(settings.get("loss_terms.low_flow_eps_m3s"))
+    lengths = torch.tensor([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31], device=doy.device)
+    expected = float(lengths[months - 1].sum())
+    T, S = q_obs.shape
+    year = torch.cat([torch.zeros(1, dtype=torch.long, device=doy.device), torch.cumsum((doy[1:] < doy[:-1]).long(), 0)])
+    summer = torch.isin(_month_of_day(doy), months)
+    if day is None:
+        day = torch.arange(T, device=doy.device)
+    observed = torch.isfinite(q_obs)
+    o = torch.nan_to_num(q_obs, nan=0.0)
+    n_years = int(year[-1]) + 1 if T > 0 else 0
+    errors = torch.zeros(n_years, S, device=q_sim.device, dtype=q_sim.dtype)
+    eligible = torch.zeros(n_years, S, dtype=torch.bool, device=q_sim.device)
+    if T < window:
+        return errors, eligible, year
+    # Fenêtres de `window` jours : (T - window + 1, S).
+    mean_o = o.unfold(0, window, 1).mean(-1)
+    mean_s = q_sim.unfold(0, window, 1).mean(-1)
+    full = observed.unfold(0, window, 1).all(-1)
+    first, last = slice(0, T - window + 1), slice(window - 1, T)
+    same = summer[first] & summer[last] & (year[first] == year[last]) & (day[last] - day[first] == window - 1)
+    ok = full & same.unsqueeze(1)
+    start_year = year[first]
+    inf = torch.tensor(float("inf"), device=q_sim.device, dtype=q_sim.dtype)
+    for y in torch.unique(year[summer]).tolist():
+        in_y = ok & (start_year == y).unsqueeze(1)
+        enough = (observed & (summer & (year == y)).unsqueeze(1)).sum(0) >= share * expected
+        has = in_y.any(0) & enough
+        if not bool(has.any()):
+            continue
+        # Une station sans fenêtre garde un minimum infini : remplacé par 1 avant le logarithme, pour
+        # qu'aucun NaN n'entre dans le gradient.
+        one = torch.ones_like(mean_s[0])
+        min_o = torch.where(has, torch.where(in_y, mean_o, inf).amin(0), one)
+        min_s = torch.where(has, torch.where(in_y, mean_s, inf).amin(0), one)
+        err = torch.abs(torch.log(min_s.clamp(min=0.0) + eps) - torch.log(min_o + eps))
+        errors[y] = torch.where(has, err, torch.zeros_like(err))
+        eligible[y] = has
+    return errors, eligible, year
+
+
+def differentiable_summer_min_loss(q_obs: Tensor, q_sim: Tensor, doy: Tensor, day: Tensor | None = None) -> Tensor:
+    """Moyenne, sur les étés retenus, de l'écart des minimums sur 7 jours ; (S,), zéro sans été retenu."""
+    errors, eligible, _ = summer_minimum_errors(q_obs, q_sim, doy, day)
+    return errors.sum(0) / eligible.sum(0).clamp(min=1)
+
+
 def quantile_loss(y_obs: Tensor, q_pred: Tensor, taus: Tensor) -> Tensor:
     """Loss quantile multi-τ = moyenne des pinball sur K quantiles.
 
@@ -707,6 +775,7 @@ class HydroLoss(nn.Module):
         w_dq_log: float = 0.0,
         w_fdc_low: float = 0.0,
         w_low_flow: float = 0.0,
+        w_summer_min: float = 0.0,
         w_r: float = 0.0,
         w_beta: float = 0.0,
         w_gamma: float = 0.0,
@@ -774,6 +843,10 @@ class HydroLoss(nn.Module):
         self.w_dq_log = w_dq_log
         self.w_fdc_low = w_fdc_low
         self.w_low_flow = w_low_flow
+        # Minimum sur 7 jours de chaque été (chantier du Q2-7, 2026-11-16). Le trainer pose, avant
+        # l'appel, le rang absolu et le jour de l'année des jours du bloc et de l'historique.
+        self.w_summer_min = w_summer_min
+        self.day_block = self.day_hist = self.doy_hist = None
         # KGE DECOMPOSE (2026-09-20, proposition d'Essi). Porte entier, le KGE melange une
         # erreur de calendrier, une erreur de volume et une erreur d'amplitude en un seul
         # nombre, et l'optimiseur ne peut plus choisir laquelle reduire. Mesure du banc de
@@ -811,6 +884,32 @@ class HydroLoss(nn.Module):
         else:
             self.peak_threshold: Tensor | None = None
 
+    def _summer_min_per_station(self, q_obs: Tensor, q_sim: Tensor, keep: Tensor, q_obs_hist: Tensor | None, q_sim_hist: Tensor | None) -> Tensor:
+        """Terme des minimums d'été par station gardée, sur l'historique détaché plus le bloc.
+
+        La valeur porte sur tous les étés vus ; le gradient, sur les seuls étés touchés par le
+        bloc, à l'échelle d'un terme calculé sur eux seuls, comme le KGE avec historique.
+        """
+        o, s, day, doy = q_obs, q_sim, self.day_block.to(q_sim.device), self.doy_block.to(q_sim.device)
+        live = torch.ones(o.shape[0], dtype=torch.bool, device=o.device)
+        if q_obs_hist is not None and q_sim_hist is not None and q_obs_hist.numel() > 0 and self.day_hist is not None:
+            o = torch.cat([q_obs_hist[:, keep], o])
+            s = torch.cat([q_sim_hist[:, keep].detach(), s])
+            day = torch.cat([self.day_hist.to(day.device), day])
+            doy = torch.cat([self.doy_hist.to(doy.device), doy])
+            live = torch.cat([torch.zeros(q_obs_hist.shape[0], dtype=torch.bool, device=o.device), live])
+            order = torch.argsort(day)
+            o, s, day, doy, live = o[order], s[order], day[order], doy[order], live[order]
+        errors, eligible, year = summer_minimum_errors(o, s, doy, day)
+        if errors.shape[0] == 0:
+            return torch.zeros(q_sim.shape[1], device=q_sim.device)
+        value = errors.sum(0) / eligible.sum(0).clamp(min=1)
+        live_year = torch.zeros(errors.shape[0], dtype=torch.bool, device=o.device)
+        live_year[torch.unique(year[live])] = True
+        live_eligible = eligible & live_year.unsqueeze(1)
+        local = (errors * live_eligible).sum(0) / live_eligible.sum(0).clamp(min=1)
+        return value.detach() + (local - local.detach())
+
     def forward(
         self,
         q_obs: Tensor,
@@ -842,6 +941,7 @@ class HydroLoss(nn.Module):
         L_r = L_beta = L_gamma = L_peak_ratio = torch.tensor(0.0, device=q_sim.device)
         L_recession = torch.tensor(0.0, device=q_sim.device)
         L_flat = torch.tensor(0.0, device=q_sim.device)
+        L_summer_min = torch.tensor(0.0, device=q_sim.device)
 
         if self.per_station:
             n_stations = q_sim_at_stations.shape[1]
@@ -1085,6 +1185,8 @@ class HydroLoss(nn.Module):
                         L_fdc = (torch.stack(fdc_v) * w).sum()
                     if self.w_low_flow > 0 and low_flow_v:
                         L_low_flow = (torch.stack(low_flow_v) * w).sum()
+                if self.w_summer_min > 0 and self.day_block is not None and self.doy_block is not None:
+                    L_summer_min = (self._summer_min_per_station(q_obs[:, keep], q_sim_at_stations[:, keep], keep, q_obs_hist, q_sim_hist) * w).sum()
         else:
             # Pooled metrics: flatten time x station (dominated by largest station)
             q_o = q_obs.reshape(-1)
@@ -1131,12 +1233,13 @@ class HydroLoss(nn.Module):
                 + self.w_dq_log * L_dql
                 + self.w_fdc_low * L_fdc
                 + self.w_low_flow * L_low_flow
+                + self.w_summer_min * L_summer_min
                 + self.w_r * L_r + self.w_beta * L_beta + self.w_gamma * L_gamma
                 + self.w_peak_ratio * L_peak_ratio + self.w_recession * L_recession
                 + self.w_flat * L_flat
                 + self.w_nested * L_nested)
         components = {"nse_loss": L_nse, "pbias_loss": L_pbias,
-                      "dq_loss": L_dq, "dq_log_loss": L_dql, "fdc_bas_loss": L_fdc, "etiage_loss": L_low_flow,
+                      "dq_loss": L_dq, "dq_log_loss": L_dql, "fdc_bas_loss": L_fdc, "etiage_loss": L_low_flow, "summer_min_loss": L_summer_min,
                       "kge_loss": L_kge, "mse_loss": L_mse,
                       "r_loss": L_r, "beta_loss": L_beta, "gamma_loss": L_gamma,
                       "peak_ratio_loss": L_peak_ratio, "recession_loss": L_recession, "plat_loss": L_flat,

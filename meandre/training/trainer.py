@@ -29,6 +29,33 @@ from meandre.utils.state import HydroState
 logger = logging.getLogger(__name__)
 
 
+def anchored_block_ends(doy: Tensor, offset: int, chunk: int, anchor_doy: int, jitter: int) -> list[int]:
+    """Fins des blocs (rangs absolus) calés sur l'année hydrologique.
+
+    Les frontières annuelles tombent `jitter` jours après chaque jour `anchor_doy` de la période
+    (doy, jours de l'année de la période d'entraînement, qui commence au rang `offset`). Chaque
+    segment entre deux frontières est découpé en parts égales d'au plus `chunk` jours, si bien
+    qu'un bloc annuel de 365 jours tient un printemps et un été entiers et qu'aucun bloc ne
+    dépasse la longueur demandée.
+    """
+    T = len(doy)
+    # Jour de l'année du calendrier non bissextile : le 1er octobre vaut 274 toutes les années.
+    d = [int(x) for x in doy]
+    year = [0] * T
+    for i in range(1, T):
+        year[i] = year[i - 1] + (d[i] < d[i - 1])
+    leap = {y for y, x in zip(year, d) if x == 366}
+    common = [x - (1 if y in leap and x > 59 else 0) for y, x in zip(year, d)]
+    marks = [i + jitter for i in range(T) if common[i] == anchor_doy and (i == 0 or common[i - 1] != anchor_doy)]
+    bounds = [0] + [m for m in marks if 0 < m < T] + [T]
+    ends = []
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        # Une année bissextile de 366 jours reste un seul bloc annuel.
+        n = max(1, -(-(b - a - 1) // chunk))
+        ends += [a + round((b - a) * (k + 1) / n) for k in range(n)]
+    return [offset + e for e in ends]
+
+
 @dataclass
 class TrainingConfig:
     """Hyperparameters of the training loop."""
@@ -196,6 +223,12 @@ class TrainingConfig:
     chunk_merge_days: int = 60
     # Décalage aléatoire des frontières de blocs, tiré par époque (graine = numéro d'époque).
     random_chunk_offset: bool = True
+    # Blocs calés sur l'année hydrologique (2026-11-16) : jour de l'année où commence chaque bloc
+    # (0, éteint ; 274 pour le 1er octobre), décalé par époque d'un tirage dans [0, chunk_anchor_jitter_days[.
+    # Un bloc ne dépasse jamais `chunk` jours : un bloc annuel plus court que l'année est découpé
+    # en parts égales. Remplace le décalage aléatoire, qui allongeait le premier bloc.
+    chunk_anchor_doy: int = 0
+    chunk_anchor_jitter_days: int = 60
 
     # Garde contre la divergence : perte d'époque > rollback_spike_factor × moyenne mobile
     # (poids rollback_ema_weight de la nouvelle valeur) -> rechargement du meilleur point et
@@ -1138,6 +1171,9 @@ class Trainer:
         _pre_o = _pre_s = None
         _hist_o: list[Tensor] = []
         _hist_s: list[Tensor] = []
+        # Rang absolu des jours de l'historique, pour le terme des minimums d'été qui a besoin du calendrier.
+        _hist_day: list[Tensor] = []
+        _summer_min = getattr(self.loss_fn, "w_summer_min", 0.0) > 0
 
         # OFFSET ALÉATOIRE des frontières de chunks, par epoch (revue 2026-07-01) :
         # avec des frontières FIXES, les mêmes 11 jours de burn-in sur 45 (24 % des
@@ -1148,7 +1184,12 @@ class Trainer:
         # chunk ≤ 2·chunk−1, dans l'enveloppe déjà tolérée par le merge de reliquat
         # (< chunk+60). Déterministe par epoch (reproductible).
         _first_offset = 0
-        if self.config.random_chunk_offset:
+        _anchored_ends = None
+        if self.config.chunk_anchor_doy > 0:
+            _g = torch.Generator().manual_seed(int(getattr(self, "_cur_epoch", 0)))
+            _jitter = int(torch.randint(0, max(self.config.chunk_anchor_jitter_days, 1), (1,), generator=_g).item())
+            _anchored_ends = anchored_block_ends(data.day_of_year[data.train_slice].cpu(), data.train_slice.start, chunk, self.config.chunk_anchor_doy, _jitter)
+        elif self.config.random_chunk_offset:
             _g = torch.Generator().manual_seed(int(getattr(self, "_cur_epoch", 0)))
             _first_offset = int(torch.randint(0, chunk, (1,), generator=_g).item())
 
@@ -1177,12 +1218,15 @@ class Trainer:
                 self.model._lake_storage_end = _lac0
 
         while t_start < data.train_slice.stop:
-            _len = chunk + _first_offset if n_chunks == 0 else chunk
-            t_end = min(t_start + _len, data.train_slice.stop)
-            # Merge tiny remainder into the previous chunk
-            remainder = data.train_slice.stop - t_end
-            if 0 < remainder < self.config.chunk_merge_days:
-                t_end = data.train_slice.stop
+            if _anchored_ends is not None:
+                t_end = _anchored_ends[n_chunks]
+            else:
+                _len = chunk + _first_offset if n_chunks == 0 else chunk
+                t_end = min(t_start + _len, data.train_slice.stop)
+                # Merge tiny remainder into the previous chunk
+                remainder = data.train_slice.stop - t_end
+                if 0 < remainder < self.config.chunk_merge_days:
+                    t_end = data.train_slice.stop
             sl = slice(t_start, t_end)
             chunk_len = t_end - t_start
             # PART DU BLOC DANS L'EPOQUE. Les termes ajoutes dans le bloc s'accumulent avec
@@ -1291,6 +1335,16 @@ class Trainer:
 
                 if hasattr(self.loss_fn, "doy_block"):
                     self.loss_fn.doy_block = data.day_of_year[sl][burnin:]
+                _day_block = torch.arange(sl.start + burnin, sl.stop, device=data.day_of_year.device)
+                if _summer_min:
+                    if _primer:
+                        _all = torch.arange(data.train_slice.start, data.train_slice.stop, device=data.day_of_year.device)
+                        _day_hist = torch.cat([_all[:obs_offset + burnin], _all[obs_offset + chunk_len:]])
+                    else:
+                        _day_hist = torch.cat(_hist_day) if _hist_day else _day_block[:0]
+                    self.loss_fn.day_block = _day_block
+                    self.loss_fn.day_hist = _day_hist
+                    self.loss_fn.doy_hist = data.day_of_year[_day_hist]
                 loss_chunk, comps = self.loss_fn(
                     q_obs=q_obs_chunk,
                     q_sim=Q_chunk_loss,
@@ -1308,6 +1362,7 @@ class Trainer:
                 )
                 _hist_o.append(q_obs_chunk.detach())
                 _hist_s.append(Q_chunk_loss[:, data.station_mask].detach())
+                _hist_day.append(_day_block)
 
                 # ── GRACE TWS : stockage total basin-moyen (avec gradient) ──
                 # storage = Σθ_i·z_i·1000 + SWE + S_gw + canopy + wetland (mm).
@@ -2082,9 +2137,12 @@ class Trainer:
         """Termes de debit de la perte, memes poids, par station puis moyennes ponderees."""
         from meandre.training.loss import (differentiable_kge_loss, differentiable_pbias_loss,
                                            differentiable_log_mse_loss, differentiable_low_flow_loss,
-                                           differentiable_fdc_low_loss)
+                                           differentiable_fdc_low_loss, differentiable_summer_min_loss)
         lf = self.loss_fn
         term_list = []
+        summer_min = None
+        if getattr(lf, "w_summer_min", 0.0) > 0 and getattr(self, "_val_doy", None) is not None:
+            summer_min = differentiable_summer_min_loss(q_obs_val.float(), q_sim_val.float(), self._val_doy.to(q_sim_val.device))
         for s in range(q_sim_val.shape[1]):
             v = ~torch.isnan(q_obs_val[:, s]) & ~torch.isnan(q_sim_val[:, s])
             if int(v.sum()) < 30:
@@ -2098,6 +2156,8 @@ class Trainer:
                 t = t + lf.w_low_flow * differentiable_low_flow_loss(qo, qs)
             if getattr(lf, "w_fdc_low", 0.0) > 0:
                 t = t + lf.w_fdc_low * differentiable_fdc_low_loss(qo, qs)
+            if summer_min is not None:
+                t = t + lf.w_summer_min * summer_min[s]
             term_list.append(float(t))
         return float(sum(term_list) / len(term_list)) if term_list else float("inf")
 
@@ -2188,6 +2248,7 @@ class Trainer:
         q_sim_at_stations = Q_sim[:, data.station_mask]
         # Series gardees pour la perte de debit de validation (_val_epoch).
         self._val_series = (q_obs_val.detach(), q_sim_at_stations.detach())
+        self._val_doy = data.day_of_year[data.val_slice]
 
         # ── Per-station KGE (consistent with per_station loss) ────────
         from meandre.utils.metrics import kge as _kge_fn

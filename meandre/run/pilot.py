@@ -909,6 +909,8 @@ tconf = TrainingConfig(
     burn_in_first_days=int(tcfg.get("burn_in_first_days", 90)),
     chunk_merge_days=int(tcfg.get("chunk_merge_days", 60)),
     random_chunk_offset=bool(tcfg.get("random_chunk_offset", True)),
+    chunk_anchor_doy=int(tcfg.get("chunk_anchor_doy", 0)),
+    chunk_anchor_jitter_days=int(tcfg.get("chunk_anchor_jitter_days", 60)),
     rollback_spike_factor=float(tcfg.get("rollback_spike_factor", 3.0)),
     rollback_ema_weight=float(tcfg.get("rollback_ema_weight", 0.2)),
     rollback_max=int(tcfg.get("rollback_max", 3)),
@@ -1233,6 +1235,12 @@ _terms_ho = {"kge": (_lf.w_kge, _lmod.differentiable_kge_loss), "pbias": (_lf.w_
               "etiage": (getattr(_lf, "w_low_flow", 0.0), _lmod.differentiable_low_flow_loss),
               "fdc_bas": (getattr(_lf, "w_fdc_low", 0.0), _lmod.differentiable_fdc_low_loss)}
 _sum_ho = {k: [] for k, (w, _) in _terms_ho.items() if w > 0}
+# Minimums d'été : sur la série continue de la fenêtre, avec son calendrier.
+_w_sm = getattr(_lf, "w_summer_min", 0.0)
+if _w_sm > 0:
+    import pandas as _pdsm
+    _sum_ho["summer_min"] = []
+    _sm_ho = _lmod.differentiable_summer_min_loss(qo_test.float(), Qs.float(), torch.tensor(_pdsm.DatetimeIndex(times[sl]).dayofyear.to_numpy()))
 _node_ho = []
 _st_nodes = td.station_idx.cpu().numpy()
 for s in range(Qs.shape[1]):
@@ -1240,6 +1248,9 @@ for s in range(Qs.shape[1]):
     if v.sum() < 60: continue
     _node_ho.append(int(_st_nodes[s]))
     for k in _sum_ho:
+        if k == "summer_min":
+            _sum_ho[k].append(_w_sm * float(_sm_ho[s]))
+            continue
         w, f = _terms_ho[k]
         _sum_ho[k].append(w * float(f(qo_test[v, s].float(), Qs[v, s].float())))
 _tot_ho = sum(np.mean(x) for x in _sum_ho.values())
