@@ -29,6 +29,22 @@ def test_gradient_with_respect_to_exponent_is_finite_in_a_dry_layer():
     assert torch.isfinite(c.grad).all()
 
 
+def test_saturation_above_field_capacity_is_zero_at_field_capacity_and_one_at_saturation():
+    f = FORMS["PERC_POWER_LAW"][0]
+    prm = {"k": 1e-3, "exponent": 2.0, "saturation": "field_capacity"}
+    ctx = _ctx(0.3) | {"theta_fc": torch.tensor([0.3])}
+    assert float(f(ctx, prm)) < 1e-12
+    assert math.isclose(float(f(_ctx(0.4) | {"theta_fc": torch.tensor([0.3])}, prm)), 1e-3, rel_tol=1e-5)
+    assert math.isclose(float(f(_ctx(0.35) | {"theta_fc": torch.tensor([0.3])}, prm)), 2.5e-4, rel_tol=1e-4)
+
+
+def test_saturation_option_survives_toml_reading():
+    prof = from_toml({"process": [{"layer": 3, "kind": "percolation", "form": "PERC_POWER_LAW", "k": "k_vert_3", "exponent": "c_conn_3", "saturation": "field_capacity"}]})
+    perc = prof.processes[0]
+    assert perc.params["saturation"] == "field_capacity"
+    assert perc.resolved({"k_vert_3": torch.ones(1), "c_conn_3": torch.ones(1)}).params["saturation"] == "field_capacity"
+
+
 def test_toml_names_field_outputs_or_converts_numbers():
     prof = from_toml({"process": [
         {"layer": 3, "kind": "percolation", "form": "PERC_POWER_LAW", "k": "k_vert_3", "exponent": "c_conn_3"},

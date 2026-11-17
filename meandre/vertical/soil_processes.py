@@ -125,9 +125,17 @@ def perc_gravity(ctx, prm):
     return _conductivity(ctx, prm) * prm.get("factor", 1.0)
 
 
-def _relative_saturation(ctx):
-    """Saturation relative de la couche, theta / theta_s ; plancher 1e-6, pour que la derivee de
-    Se^c par rapport a c, Se^c · ln Se, reste finie dans une couche sechee."""
+def _relative_saturation(ctx, prm):
+    """Saturation relative de la couche ; plancher 1e-6, pour que la derivee de Se^c par rapport a
+    c, Se^c · ln Se, reste finie dans une couche sechee.
+
+    `saturation` choisit le zero de l'echelle : « porosity » (defaut), Se = theta / theta_s ;
+    « field_capacity », Se = (theta - theta_fc) / (theta_s - theta_fc), l'eau gravitaire seule, qui
+    ne s'ecoule pas sous la capacite au champ (2026-11-17 : appris de zero avec theta / theta_s,
+    l'exposant c montait a sa borne de 100, mediane 79, pour fabriquer ce seuil)."""
+    if prm.get("saturation", "porosity") == "field_capacity":
+        span = torch.clamp(ctx["porosity"] - ctx["theta_fc"], min=1e-6)
+        return torch.clamp((ctx["theta"] - ctx["theta_fc"]) / span, 1e-6, 1.0)
     return torch.clamp(ctx["theta"] / torch.clamp(ctx["porosity"], min=1e-6), 1e-6, 1.0)
 
 
@@ -139,7 +147,7 @@ def perc_power_law(ctx, prm):
     capacite au champ, ni constante de temps : K et c sont appris par troncon (`k = "k_vert_3"`,
     `exponent = "c_conn_3"`), parce que ni la granulometrie ni une carte ne les predisent.
     Forme PERC_POWER_LAW de Raven, rapportee a la saturation de la couche."""
-    return prm["k"] * _relative_saturation(ctx).pow(prm["exponent"])
+    return prm["k"] * _relative_saturation(ctx, prm).pow(prm["exponent"])
 
 
 def base_slope_power(ctx, prm):
@@ -148,7 +156,7 @@ def base_slope_power(ctx, prm):
     q = K · Se^c · sin(pente) · z, la forme de BASE_LINEAR (Hydrotel) ou K(theta) de Campbell,
     dont l'exposant 2b+3 vient de la texture, est remplace par une conductivite laterale et un
     exposant appris par troncon (`k = "k_lat_3"`, `exponent = "c_conn_3"`). La pente est mesuree."""
-    return prm["k"] * _relative_saturation(ctx).pow(prm["exponent"]) * ctx["sin_slope"] * ctx["thickness"]
+    return prm["k"] * _relative_saturation(ctx, prm).pow(prm["exponent"]) * ctx["sin_slope"] * ctx["thickness"]
 
 
 def spill_gw(ctx, prm):
