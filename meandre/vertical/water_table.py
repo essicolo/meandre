@@ -103,8 +103,11 @@ class WaterTable(nn.Module):
             # La nappe ne peut pas rendre plus que ce qu'elle contient au-dessus du lit :
             # sans ce plafond une charge résiduelle produirait un débit à stock nul.
             z = z - (recharge - output) * sub_dt / sy
+            # Nappe qui atteint la surface : l'excedent sort en debit de base (exfiltration) au lieu de disparaitre.
+            # Borner z a zero sans le rendre detruisait de l'eau (corrige le 2026-11-18).
+            exfiltration = torch.clamp(-z, min=0.0) * sy
             z = torch.clamp(z, min=0.0)
-            q_cumulative = q_cumulative + q * sub_dt
+            q_cumulative = q_cumulative + q * sub_dt + exfiltration
             e_cumulative = e_cumulative + e * sub_dt
         return z, q_cumulative / dt, e_cumulative / dt
 
