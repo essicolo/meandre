@@ -338,6 +338,7 @@ class HydroModel(nn.Module):
         self.routing = RoutingLayer(
             routing_mode=routing_mode,
             routing_substeps=routing_substeps,
+            scheme=settings.get("routing.scheme"),
         )
         # Célérité de canal dépendante du débit (onde cinématique, cf Hydrotel).
         self.routing.dq_celerity = bool(discharge_dependent_celerity)
@@ -445,6 +446,9 @@ class HydroModel(nn.Module):
             from meandre.routing.withdrawals import ScaledWithdrawals
             withdrawals = ScaledWithdrawals(withdrawals, *_withdrawal_scale)
 
+        # Schema travel_time : temps de parcours = longueur du troncon / celerite, pose sur le champ avant sa lecture.
+        if self.routing.scheme == "travel_time":
+            self._set_travel_time_anchor(graph)
         # Static spatial params (computed once per simulate call).
         spatial_params = self.spatial_encoder(
             node_coords, territorial.to_tensor(),
@@ -1100,6 +1104,26 @@ class HydroModel(nn.Module):
                             {"n_nodes": self.n_nodes, "n_forcing": self.n_forcing,
                              "column_mode": getattr(self, "column_mode", None),
                              "routing_mode": getattr(self.routing, "routing_mode", None)})
+
+    def _set_travel_time_anchor(self, graph: RiverGraph) -> None:
+        """Pose sur le champ le temps de parcours de chaque troncon, longueur / celerite declaree.
+
+        La longueur d'un troncon est celle de l'arete qui le quitte (`edge_attr[:, 0]`, en metres). Un
+        troncon sans aval (exutoire) prend la longueur mediane des rivieres. Un lac route n'a pas de temps
+        de parcours : son retard vient du module de lac (sa colonne de longueur porte la racine de sa surface)."""
+        if getattr(self, "_travel_time_graph", None) is graph:
+            return
+        n = graph.n_nodes
+        length = torch.full((n,), float("nan"))
+        if graph.edge_index.numel() > 0:
+            length[graph.edge_index[0].cpu()] = graph.edge_attr[:, 0].cpu().float()
+        lake = graph.is_lake.cpu()
+        river = torch.isfinite(length) & ~lake
+        length = torch.where(torch.isfinite(length), length, length[river].median() if bool(river.any()) else torch.tensor(1000.0))
+        length = torch.where(lake, torch.full_like(length, float("nan")), length)
+        _bounds = settings.get("routing.muskingum_k_hours")
+        self.spatial_encoder.set_routing_anchor(length / 1000.0, celerity_ms=float(settings.get("routing.celerity_m_per_s")), k_min_h=0.0, k_max_h=float(_bounds[1]), wave_factor=1.0)
+        self._travel_time_graph = graph
 
     def set_hgm_kernel(self, kernel) -> None:
         """Pose le noyau de l'hydrogramme geomorphologique d'Hydrotel, (n_nodes, L),

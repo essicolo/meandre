@@ -46,6 +46,8 @@ SCHEMA: dict[str, Setting] = {
     "column.dynamic_compile": Setting("MEANDRE_COMPILE_DYNAMIQUE", bool, False, "Compilation du sol en formes dynamiques ; faux garde le mode fixe mesuré à x17,6."),
     # -- Routage et calcul ----------------------------------------------------------------
     "routing.muskingum_k_hours": Setting("MEANDRE_KMUSK", tuple, (4.0, 48.0, 24.0), "Temps de transfert de Muskingum, en heures : borne basse, borne haute, valeur initiale."),
+    "routing.scheme": Setting("MEANDRE_ROUTAGE_SCHEMA", str, "muskingum", "Schéma du routage en rivière : muskingum (réservoir à K et x appris, sans géométrie, celui des modèles antérieurs au 2026-11-18) ou travel_time (réservoir linéaire par tronçon dont le retard moyen vaut longueur du tronçon / célérité, célérité apprise autour de routing.celerity_m_per_s)."),
+    "routing.celerity_m_per_s": Setting("MEANDRE_ROUTAGE_CELERITE", float, 1.0, "Célérité de l'onde au départ de l'apprentissage, en m/s (schéma travel_time) ; le champ la module d'un facteur exp(±1,5)."),
     "routing.substeps": Setting("ETL_ROUTAGE_SOUSPAS", int, 2, "Sous-pas du routage par jour."),
     "routing.lake_evaporation": Setting("MEANDRE_EVAP_LACS", bool, True, "Évaporation des lacs routés par temps sec."),
     "compute.operator_block": Setting("MEANDRE_OPERATOR_BLOCK", int, None, "Taille maximale d'un bloc de l'opérateur de routage ; absent, un bloc par étage. Résultat identique, mémoire bornée."),

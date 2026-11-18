@@ -59,8 +59,19 @@ class RoutingLayer(nn.Module):
         self,
         routing_mode: str = "level",
         routing_substeps: int = 2,
+        scheme: str = "muskingum",
     ) -> None:
         super().__init__()
+        # SCHEMA (routing.scheme, 2026-11-18). « muskingum » : le reservoir a K et x appris des modeles
+        # anterieurs. « travel_time » : reservoir lineaire par troncon, Q(t) = (1 - g) entree(t) + g Q(t-1),
+        # g = tau / (1 + tau), tau = temps de parcours en jours. Son retard moyen g / (1 - g) vaut exactement
+        # tau : une impulsion arrive a l'exutoire, en centre de masse, a la somme des temps de parcours.
+        # Un seul pas par jour : des sous-pas a entree constante changeraient ce retard.
+        if scheme not in ("muskingum", "travel_time"):
+            raise ValueError(f"schema de routage inconnu : {scheme!r}")
+        self.scheme = scheme
+        if scheme == "travel_time":
+            routing_substeps = 1
         # n_substeps=2 (12h) — compromis vitesse/précision.
         # Stabilité : inconditionnelle (c2 clampé ≥ 0, c01 = 1−c2, combinaison
         # convexe dans precompute_coefficients). K < dt_sub → translation pure
@@ -190,7 +201,11 @@ class RoutingLayer(nn.Module):
         # voyage plus vite et s'atténue moins. K_eff = K_base·(Qref/(Q+Qref))^β.
         # STABILITÉ : K_eff borné ≥ dt_sub (baisser K sous le sous-pas déstabilise
         # le Muskingum) — d'où la nécessité de sous-pas FINS (routing_substeps).
-        if self.pure_advection:
+        if self.scheme == "travel_time":
+            tau = K_musk / self.muskingum.dt
+            c2 = tau / (1.0 + tau)
+            c01 = 1.0 - c2
+        elif self.pure_advection:
             # Translation pure, zéro atténuation (onde cinématique limite).
             c01 = torch.ones_like(K_musk)
             c2 = torch.zeros_like(K_musk)

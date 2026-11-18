@@ -570,7 +570,8 @@ class SpatialFieldNetwork(nn.Module):
             raw[i] = inv_bound("theta_wp_frac", d[f"theta_wp_{layer + 1}"] / d[f"theta_fc_{layer + 1}"]); i += 1
         for field_name in ("C_f", "T_melt", "manning_n", "k_gw", "T_gw", "K_atm", "vg_n"):
             raw[i] = inv_bound(field_name, d[field_name]); i += 1
-        raw[i] = inv_bounded(d["K_musk_hours"], _kmusk()[0], _kmusk()[1]); i += 1
+        # Schema travel_time : la sortie module le temps de parcours longueur / celerite ; zero = celerite declaree.
+        raw[i] = 0.0 if settings.get("routing.scheme") == "travel_time" else inv_bounded(d["K_musk_hours"], _kmusk()[0], _kmusk()[1]); i += 1
         for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub"):
             raw[i] = inv_bound(field_name, d[field_name]); i += 1
 
@@ -736,7 +737,7 @@ class SpatialFieldNetwork(nn.Module):
 
     def set_routing_anchor(self, length_km, slope_frac=None, celerity_ms: float = 1.0,
                            slope_ref=None, k_min_h: float = 0.05,
-                           k_max_h: float = 48.0):
+                           k_max_h: float = 48.0, wave_factor: float = 5.0 / 3.0):
         """Ancre le temps de transfert Muskingum sur la GEOMETRIE du troncon.
 
         Mesure du 2026-09-14 : la sortie de routage du champ ne s'ecarte pas de son
@@ -793,7 +794,7 @@ class SpatialFieldNetwork(nn.Module):
             S = _t.clamp(_t.as_tensor(slope_frac, dtype=_t.float32), min=1e-5)
             ref = float(slope_ref) if slope_ref is not None else float(S[~free].median())
             v = celerity_ms * _t.sqrt(S / max(ref, 1e-5))
-        c = (5.0 / 3.0) * _t.clamp(v, min=0.05)
+        c = wave_factor * _t.clamp(v, min=0.05)
         anc = _t.clamp(L / c / 3600.0, min=k_min_h, max=k_max_h)
         self._k_musk_anchor = _t.where(free, _t.full_like(anc, float("nan")), anc)
 
@@ -1061,7 +1062,7 @@ class SpatialFieldNetwork(nn.Module):
             _a = _kanc.to(cols[i].device)
             # Modulation de l'ancre bornee doucement entre x exp(-1,5) et x exp(1,5), comme l'ancienne borne dure.
             _mod = torch.exp(1.5 * torch.tanh(cols[i] / 1.5))
-            _anc = torch.clamp(torch.nan_to_num(_a, nan=1.0) * _mod, min=0.05, max=_kmusk()[1])
+            _anc = torch.clamp(torch.nan_to_num(_a, nan=1.0) * _mod, min=1e-4, max=_kmusk()[1])
             # Un noeud a ancre NaN, un lac notamment, garde le parametre borne libre.
             constrained.append(torch.where(torch.isfinite(_a), _anc,
                                            bounded(cols[i], _kmusk()[0], _kmusk()[1]))); i += 1
