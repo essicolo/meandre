@@ -517,6 +517,16 @@ class HydroModel(nn.Module):
         Q_all: list[Tensor] = []
         T_water_all: list[Tensor] = []
         Q_out_prev = torch.zeros(self.n_nodes, device=forcing.device)
+        # ETAT DU ROUTAGE REPRIS ENTRE LES BLOCS (2026-11-18). Le debit sortant de la veille et la
+        # file de l'hydrogramme de versant repartaient de zero a chaque appel, meme avec
+        # continue_state : l'eau en transit dans le reseau etait detruite a chaque bloc
+        # d'entrainement, et le debit du premier jour d'un bloc s'ecartait de moitie de celui de
+        # la simulation continue (banc tests/test_block_continuity.py). Repris detaches, comme le
+        # stock des lacs.
+        _routing_end = getattr(self, "_routing_end", None)
+        if continue_state and _routing_end is not None and _routing_end["Q_out_prev"].shape[0] == self.n_nodes:
+            Q_out_prev = _routing_end["Q_out_prev"].to(forcing.device)
+            hgm_queue = _routing_end["hgm_queue"].to(forcing.device) if _routing_end["hgm_queue"] is not None else None
         # Diagnostic accumulators (only allocated when requested)
         # MEANDRE_DIAG_CPU=1 : les diagnostics sont accumulés sur le processeur plutôt que
         # sur la carte. Une série journalière par variable pèse environ 105 Mo sur une
@@ -909,6 +919,7 @@ class HydroModel(nn.Module):
             for t in range(n_timesteps):
                 store_step(run_step(t, carryover))
         state, lake_storage = carryover["state"], carryover["lake_storage"]
+        self._routing_end = {"Q_out_prev": carryover["Q_out_prev"].detach(), "hgm_queue": carryover["hgm_queue"].detach() if carryover["hgm_queue"] is not None else None}
 
         # Stockage des lacs en fin d'appel, pour le bloc suivant (continue_state).
         self._lake_storage_end = (
