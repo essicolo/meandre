@@ -259,10 +259,15 @@ class BV3C2Clone(torch.nn.Module):
             _P2 = lambda t: campbell_psi(t, ths2, psis2, b2, p["omegpi2"], p["mm2"], p["nn2"])
             _P3 = lambda t: campbell_psi(t, ths3, psis3, b3, p["omegpi3"], p["mm3"], p["nn3"])
 
+        # Conductivite entre couches (column.interlayer_conductivity) : max du clone, ou moyenne harmonique.
+        _harmonic = settings.get("column.interlayer_conductivity") == "harmonic"
         for _ in range(self.n_substep):                 # cap d'itérations (sécurité)
             k1 = _K1(t1); k2 = _K2(t2); k3 = _K3(t3)
             ps1 = _P1(t1); ps2 = _P2(t2); ps3 = _P3(t3)
-            k12 = torch.maximum(k1, k2); k23 = torch.maximum(k2, k3)
+            if _harmonic:
+                k12 = 2.0 * k1 * k2 / torch.clamp(k1 + k2, min=1e-30); k23 = 2.0 * k2 * k3 / torch.clamp(k2 + k3, min=1e-30)
+            else:
+                k12 = torch.maximum(k1, k2); k23 = torch.maximum(k2, k3)
             qq12 = k12 * (2.0 * (ps2 - ps1) / (z1 + z2) + 1.0)
             qq23 = k23 * (2.0 * (ps3 - ps2) / (z2 + z3) + 1.0)
             q2 = k2 * sin_slope * z2
@@ -390,12 +395,18 @@ class BV3C2Clone(torch.nn.Module):
                     g23 = 2.0 * (ps3 - ps2) / (z2 + z3) + 1.0
                     c12 = 2.0 / (z1 + z2)
                     c23 = 2.0 / (z2 + z3)
-                    m1 = (k1 >= k2).to(t1.dtype)
-                    m2 = (k2 >= k3).to(t1.dtype)
-                    a12_1 = m1 * dk1 * g12 - k12 * c12 * dp1
-                    a12_2 = (1.0 - m1) * dk2 * g12 + k12 * c12 * dp2
-                    a23_2 = m2 * dk2 * g23 - k23 * c23 * dp2
-                    a23_3 = (1.0 - m2) * dk3 * g23 + k23 * c23 * dp3
+                    # Derivees de la conductivite d'interface par rapport a celle de chaque couche.
+                    if _harmonic:
+                        _s12 = torch.clamp(k1 + k2, min=1e-30) ** 2; _s23 = torch.clamp(k2 + k3, min=1e-30) ** 2
+                        w12_1 = 2.0 * k2 * k2 / _s12; w12_2 = 2.0 * k1 * k1 / _s12
+                        w23_2 = 2.0 * k3 * k3 / _s23; w23_3 = 2.0 * k2 * k2 / _s23
+                    else:
+                        w12_1 = (k1 >= k2).to(t1.dtype); w12_2 = 1.0 - w12_1
+                        w23_2 = (k2 >= k3).to(t1.dtype); w23_3 = 1.0 - w23_2
+                    a12_1 = w12_1 * dk1 * g12 - k12 * c12 * dp1
+                    a12_2 = w12_2 * dk2 * g12 + k12 * c12 * dp2
+                    a23_2 = w23_2 * dk2 * g23 - k23 * c23 * dp2
+                    a23_3 = w23_3 * dk3 * g23 + k23 * c23 * dp3
                     A = torch.zeros(t1.shape[0], 3, 3, dtype=t1.dtype, device=t1.device)
                     A[:, 0, 0] = -a12_1 / z1
                     A[:, 0, 1] = -a12_2 / z1
