@@ -324,6 +324,45 @@ def _lagged_lake_release(
     return torch.minimum(Q_rate, S.clamp(min=0.0) / dt)
 
 
+def _build_W_subset(
+    topo: OperatorTopo,
+    alpha: Tensor,
+    dtype: torch.dtype,
+    device: torch.device,
+    riv_offsets: list[int],
+    intra_src_pos: Tensor,
+    intra_dst_pos: Tensor,
+    intra_dst_glob: Tensor,
+    intra_offsets: list[int],
+    keep_mask: Tensor,
+) -> list[Tensor]:
+    """Construit W_k par étage à partir des seules arêtes intra-étage retenues par
+    ``keep_mask`` (celles à retard nul, résolues implicitement). Les arêtes à retard
+    différé n'y figurent pas : leur contribution est apportée par ``known_in``.
+    """
+    W: list[Tensor] = []
+    for k in range(topo.n_stages):
+        lo, hi = riv_offsets[k], riv_offsets[k + 1]
+        nk = hi - lo
+        if nk == 0:
+            W.append(torch.zeros((0, 0), dtype=dtype, device=device))
+            continue
+        e_lo, e_hi = intra_offsets[k], intra_offsets[k + 1]
+        L = torch.eye(nk, dtype=dtype, device=device)
+        if e_hi > e_lo:
+            keep_local = keep_mask[e_lo:e_hi]
+            if bool(keep_local.any()):
+                sel = torch.nonzero(keep_local, as_tuple=False).squeeze(1) + e_lo
+                dpos = intra_dst_pos[sel]      # position locale du dst dans l'étage
+                spos = intra_src_pos[sel]      # position locale du src dans l'étage
+                dglob = intra_dst_glob[sel]    # nœud global du dst
+                L.index_put_((dpos, spos), -alpha[dglob], accumulate=True)
+        W.append(torch.linalg.solve_triangular(
+            L, torch.eye(nk, dtype=dtype, device=device), upper=False,
+        ))
+    return W
+
+
 def route_operator(
     layer,                      # RoutingLayer (donne .muskingum, .lake)
     topo: OperatorTopo,
@@ -336,10 +375,16 @@ def route_operator(
     dam_data,
     t: int,
     lagged: bool,
+    cur_day: int = 0,
+    delay_days: Tensor | None = None,
 ) -> Tensor:
     """Un pas de routage par opérateur. Retourne Q_out (n_nodes,).
 
     Met à jour lake_storage_new sur place (stockage détaché, comme le balayage).
+
+    Quand ``delay_days`` est fourni, le débit quittant le nœud ``src`` met
+    ``delay_days[src]`` jours à atteindre l'aval (translation, débit amont de la
+    veille, chantier 11a).
     """
     # fp32 forcé : sous autocast bf16 la colonne verticale peut produire des
     # entrées en demi-précision ; le routage (récurrence + solve) reste fp32.
@@ -372,22 +417,73 @@ def route_operator(
                 Q_lake = torch.where(regulated, forced, Q_lake)
         Q_out[li] = torch.clamp(Q_lake, min=0.0)
 
+    # Arêtes intra-étage à retard différé (d >= 1) : elles sont sorties de la
+    # matrice W et injectées dans known_in comme une source connue (débit amont
+    # de la veille). Seules les arêtes à retard nul restent dans W_k.
+    keep_intra = None
+    W_delayed = None
+    if delay_days is not None and topo.intra_src_pos.numel() > 0:
+        keep_intra = torch.zeros(topo.intra_src_pos.shape[0], dtype=torch.bool,
+                                 device=q_lat_m3s.device)
+        for kk in range(topo.n_stages):
+            e_lo, e_hi = topo.intra_offsets[kk], topo.intra_offsets[kk + 1]
+            if e_hi > e_lo:
+                src_pos = topo.intra_src_pos[e_lo:e_hi]
+                gsrc = topo.riv_idx[topo.riv_offsets[kk] + src_pos]
+                keep_intra[e_lo:e_hi] = (delay_days[gsrc] == 0)
+        if not bool(keep_intra.all()):
+            W_delayed = _build_W_subset(
+                topo, op.alpha, q_lat_m3s.dtype, q_lat_m3s.device,
+                topo.riv_offsets, topo.intra_src_pos, topo.intra_dst_pos,
+                topo.intra_dst_glob, topo.intra_offsets, keep_intra,
+            )
+
     for k in range(topo.n_stages):
         # 1. Bloc rivière de l'étage k : rhs puis solve (matvec sur W_k)
         lo, hi = topo.riv_offsets[k], topo.riv_offsets[k + 1]
         if hi > lo:
             ri = topo.riv_idx[lo:hi]
             known_in = q_lat_m3s.new_zeros(hi - lo)
+            # 1a. sources connues inter-étage, retardées (débit amont de la veille)
             e_lo, e_hi = topo.known_offsets[k], topo.known_offsets[k + 1]
             if e_hi > e_lo:
+                src_glob = topo.known_src_glob[e_lo:e_hi]
                 known_in.scatter_add_(
                     0, topo.known_dst_pos[e_lo:e_hi],
-                    Q_out[topo.known_src_glob[e_lo:e_hi]],
+                    layer._delayed_upstream(Q_out, src_glob, cur_day, delay_days),
                 )
+            # 1b. arêtes intra-étage à retard (d >= 1) : contribution connue, différée
+            if delay_days is not None and keep_intra is not None:
+                e_lo2, e_hi2 = topo.intra_offsets[k], topo.intra_offsets[k + 1]
+                if e_hi2 > e_lo2 and (~keep_intra[e_lo2:e_hi2]).any():
+                    sel = torch.nonzero(~keep_intra[e_lo2:e_hi2],
+                                        as_tuple=False).squeeze(1) + e_lo2
+                    src_pos = topo.intra_src_pos[sel]
+                    gsrc = topo.riv_idx[topo.riv_offsets[k] + src_pos]
+                    dst_pos = topo.intra_dst_pos[sel]
+                    known_in.scatter_add_(0, dst_pos,
+                                          layer._delayed_upstream(Q_out, gsrc, cur_day,
+                                                                  delay_days))
             rhs = (op.alpha[ri] * (known_in + net_W[ri])
                    + op.gamma[ri] * Q_out_prev[ri]
                    + op.beta[ri] * q_lat_m3s[ri])
-            q_unc = op.W[k] @ rhs
+            Wk = W_delayed[k] if W_delayed is not None else op.W[k]
+            q_unc = Wk @ rhs
+            # Positions locales des arêtes intra-étage conservées dans Wk (retard nul),
+            # nécessaires au solve d'ensemble actif ci-dessous.
+            e_lo2, e_hi2 = topo.intra_offsets[k], topo.intra_offsets[k + 1]
+            if keep_intra is not None:
+                keep_local = keep_intra[e_lo2:e_hi2]
+                if bool(keep_local.any()):
+                    sel_k = torch.nonzero(keep_local, as_tuple=False).squeeze(1) + e_lo2
+                    spos_k = topo.intra_src_pos[sel_k]
+                    dpos_k = topo.intra_dst_pos[sel_k]
+                else:
+                    spos_k = topo.intra_src_pos[e_lo2:e_hi2][:0]
+                    dpos_k = topo.intra_dst_pos[e_lo2:e_hi2][:0]
+            else:
+                spos_k = topo.intra_src_pos[e_lo2:e_hi2]
+                dpos_k = topo.intra_dst_pos[e_lo2:e_hi2]
             # Clamp >= 0 : un nœud asséché par les prélèvements (net_W < 0)
             # doit sortir 0 ET propager 0 à l'aval, comme le clamp par nœud du
             # balayage. Complémentarité résolue par ensemble actif : épingler
@@ -396,10 +492,6 @@ def route_operator(
             # une fois l'amont épinglé. Coût nul quand aucun négatif (cas
             # courant) ; sinon 2-3 itérations de petits solves.
             if bool((q_unc < 0).any()):
-                Wk = op.W[k]
-                e_lo2, e_hi2 = topo.intra_offsets[k], topo.intra_offsets[k + 1]
-                spos = topo.intra_src_pos[e_lo2:e_hi2]
-                dpos = topo.intra_dst_pos[e_lo2:e_hi2]
                 pinned = torch.zeros(hi - lo, dtype=torch.bool, device=rhs.device)
                 q_cur = q_unc
                 for _ in range(5):
@@ -407,8 +499,8 @@ def route_operator(
                     # Valeur affine "libre" des épinglés avec l'état courant
                     if bool(pinned.any()):
                         ups = q_lat_m3s.new_zeros(hi - lo)
-                        if spos.numel():
-                            ups.scatter_add_(0, dpos, q_cur[spos])
+                        if spos_k.numel():
+                            ups.scatter_add_(0, dpos_k, q_cur[spos_k])
                         free_val = (op.alpha[ri] * (ups + known_in + net_W[ri])
                                     + op.gamma[ri] * Q_out_prev[ri]
                                     + op.beta[ri] * q_lat_m3s[ri])
@@ -440,9 +532,10 @@ def route_operator(
             lake_in = q_lat_m3s.new_zeros(topo.lake_idx.shape[0])
             e_lo, e_hi = topo.lake_in_offsets[k], topo.lake_in_offsets[k + 1]
             if e_hi > e_lo:
+                src_glob = topo.lake_in_src_glob[e_lo:e_hi]
                 lake_in.scatter_add_(
                     0, topo.lake_in_dst_pos[e_lo:e_hi],
-                    Q_out[topo.lake_in_src_glob[e_lo:e_hi]],
+                    layer._delayed_upstream(Q_out, src_glob, cur_day, delay_days),
                 )
             Q_in_total = lake_in[l_lo:l_hi] + q_lat_m3s[li] + net_W[li]
             zeros_l = q_lat_m3s.new_zeros(n_l)
@@ -474,7 +567,8 @@ def route_operator(
         lake_in = q_lat_m3s.new_zeros(li.shape[0])
         if topo.lake_in_src_glob.numel() > 0:
             lake_in.scatter_add_(
-                0, topo.lake_in_dst_pos, Q_out[topo.lake_in_src_glob],
+                0, topo.lake_in_dst_pos,
+                layer._delayed_upstream(Q_out, topo.lake_in_src_glob, cur_day, delay_days),
             )
         Q_in_total = lake_in + q_lat_m3s[li] + net_W[li]
         # Evaporation de la surface du lac (deficit ETP - apport, mm/j), retiree du stock.
