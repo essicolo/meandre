@@ -75,12 +75,6 @@ class RoutingLayer(nn.Module):
             raise ValueError(f"routing_mode inconnu : {routing_mode!r}")
         self.routing_mode = routing_mode
         self._op_state = None    # opérateur du forward courant (rebâti à t=0)
-        # État de translation du routage (débit amont de la veille, chantier 11a).
-        # _transit_buf[k][node] = Q_out[node] du jour (self._transit_day - k) ; k=0 = jour le plus récent.
-        # Un débit quittant le node i met delay_days[i] = round(K_musk[i] / 86400) jours à rejoindre l'aval.
-        self._transit_buf: Tensor | None = None
-        self._transit_day = -1
-        self._transit_max_delay = 0
         # Célérité dépendante du débit (Muskingum-Cunge non-linéaire, type onde
         # cinématique d'Hydrotel). Diagnostic 2026-06-15 : la GÉNÉRATION est
         # parfaite (peak_ratio 0.997 en routage instantané), tout le déficit de
@@ -237,18 +231,6 @@ class RoutingLayer(nn.Module):
                 print(f"[routing] routing_mode={self.routing_mode!r} ignoré (thermie active) "
                       f"— fallback balayage par niveau. Couper use_temperature "
                       f"pour activer l'opérateur.", flush=True)
-        # Temps de parcours par nœud (départ du tronçon qui le quitte), en jours entiers :
-        # translation « débit amont de la veille » (chantier 11a). K_musk est en secondes.
-        delay_days = torch.round(K_musk / 86400.0).to(torch.long)
-        n_nodes = q_lat_m3s.shape[0]
-        if self._transit_buf is None:
-            max_delay = int(delay_days.max().item()) if delay_days.numel() else 0
-            self._transit_buf = torch.zeros(max_delay + 1, n_nodes,
-                                            device=q_lat_m3s.device, dtype=q_lat_m3s.dtype)
-            self._transit_max_delay = max_delay
-            self._transit_day = -1
-        cur_day = self._transit_day + 1
-
         if self.routing_mode != "level" and temp_kwargs is None:
             from meandre.routing.operator_routing import (
                 build_operator_topo, build_operator_state, route_operator,
@@ -262,7 +244,7 @@ class RoutingLayer(nn.Module):
                 graph._operator_topo = build_operator_topo(graph, lagged, _blk)
                 graph._operator_topo_lagged = lagged
             # fp32 forcé : le solve/GEMV sous autocast bf16 mélange les dtypes
-            # et dégrade les récursions longues.
+            # et dégrade les récurrences longues.
             with torch.autocast(device_type=q_lat_m3s.device.type, enabled=False):
                 # Coefficients constants → opérateur bâti une fois (t=0). Avec
                 # la célérité dépendante du débit, c01/c2 changent chaque pas →
@@ -274,26 +256,16 @@ class RoutingLayer(nn.Module):
                 Q_out = route_operator(
                     self, graph._operator_topo, self._op_state, q_lat_m3s,
                     Q_out_prev, net_W, lake_storage_new, area_km2, dam_data, t,
-                    lagged, cur_day=cur_day, delay_days=delay_days,
+                    lagged,
                 )
-        else:
-            Q_out, lake_storage_new, _ = self._route_vectorized(
-                q_lat_m3s, graph, Q_out_prev, net_W,
-                c01, c2, lake_storage_new, area_km2, dam_data, t,
-                Q_in_prev=Q_in_prev,
-                temp_kwargs=temp_kwargs,
-                cur_day=cur_day, delay_days=delay_days,
-            )
+            return Q_out, lake_storage_new, None
 
-        # Translation : stocker le débit du jour (détaché, comme l'état entre les blocs)
-        # pour les retards des jours à venir.
-        if self._transit_max_delay >= 0:
-            if self._transit_max_delay > 0:
-                self._transit_buf[1:] = self._transit_buf[:-1].clone()
-            self._transit_buf[0] = Q_out.detach()
-            self._transit_day = cur_day
-
-        return Q_out, lake_storage_new, None
+        return self._route_vectorized(
+            q_lat_m3s, graph, Q_out_prev, net_W,
+            c01, c2, lake_storage_new, area_km2, dam_data, t,
+            Q_in_prev=Q_in_prev,
+            temp_kwargs=temp_kwargs,
+        )
 
     # ------------------------------------------------------------------
     # Vectorized path  (O(n_edges) tensor ops, no Python loop over nodes)
@@ -313,8 +285,6 @@ class RoutingLayer(nn.Module):
         t: int,
         Q_in_prev: Tensor | None = None,
         temp_kwargs: dict | None = None,
-        cur_day: int = 0,
-        delay_days: Tensor | None = None,
     ) -> tuple[Tensor, Tensor | None, Tensor | None]:
         """Route water using level-by-level topological sweep.
 
@@ -322,75 +292,6 @@ class RoutingLayer(nn.Module):
         timestep, upstream outflow propagates through the entire network.
         Without this, the explicit scheme limits propagation to 1 hop/day,
         causing 71+ day delays for deep stations in the SLSO network.
-
-        Quand ``delay_days`` est fourni, le débit quittant le nœud ``src`` met
-        ``delay_days[src]`` jours à atteindre l'aval (translation, débit amont de
-        la veille, chantier 11a). Un délai nul restitue le comportement actuel
-        (propagation intra-journalière).
-
-        When temp_kwargs is provided, heat loads (H = Q * T) are propagated
-        alongside discharge through the same topological sweep.
-        """
-        device = q_lat_m3s.device
-        n_nodes = graph.n_nodes
-
-        # Pre-compute topological levels (cached on the graph)
-        if not hasattr(graph, '_topo_level_data') or graph._topo_level_data is None:
-            graph._topo_level_data = self._build_topo_level_data(graph)
-        topo: TopoLevelData = graph._topo_level_data
-
-    def _delayed_upstream(self, Q_out: Tensor, src: Tensor, cur_day: int,
-                          delay_days: Tensor | None) -> Tensor:
-        """Débit quittant `src` retardé de ``delay_days[src]`` jours (translation).
-
-        delay == 0 renvoie le débit du jour même (déjà calculé en amont par le
-        balayage topologique). delay >= 1 renvoie le stock du tampon de
-        translation (détaché, comme l'état entre les blocs), ou zéro avant le
-        début de la simulation.
-        """
-        if delay_days is None or src.numel() == 0:
-            return Q_out[src]
-        d = delay_days[src]
-        read_day = cur_day - d
-        valid = read_day >= 0
-        same_day = (d == 0)
-        buf_row = torch.clamp(d - 1, min=0, max=self._transit_max_delay)
-        buf_val = self._transit_buf[buf_row, src]
-        buf_val = torch.where(valid & (d >= 1), buf_val, torch.zeros_like(buf_val))
-        return torch.where(same_day, Q_out[src], buf_val)
-
-    # ------------------------------------------------------------------
-    # Vectorized path  (O(n_edges) tensor ops, no Python loop over nodes)
-    # ------------------------------------------------------------------
-
-    def _route_vectorized(
-        self,
-        q_lat_m3s: Tensor,
-        graph: RiverGraph,
-        Q_out_prev: Tensor,
-        net_W: Tensor,
-        c01: Tensor,
-        c2: Tensor,
-        lake_storage_new: Tensor | None,
-        area_km2: Tensor | None,
-        dam_data: DamData | None,
-        t: int,
-        Q_in_prev: Tensor | None = None,
-        temp_kwargs: dict | None = None,
-        cur_day: int = 0,
-        delay_days: Tensor | None = None,
-    ) -> tuple[Tensor, Tensor | None, Tensor | None]:
-        """Route water using level-by-level topological sweep.
-
-        Processes nodes in topological order so that within a single daily
-        timestep, upstream outflow propagates through the entire network.
-        Without this, the explicit scheme limits propagation to 1 hop/day,
-        causing 71+ day delays for deep stations in the SLSO network.
-
-        Quand ``delay_days`` est fourni, le débit quittant le nœud ``src`` met
-        ``delay_days[src]`` jours à atteindre l'aval (translation, débit amont de
-        la veille, chantier 11a). Un délai nul restitue le comportement actuel
-        (propagation intra-journalière).
 
         When temp_kwargs is provided, heat loads (H = Q * T) are propagated
         alongside discharge through the same topological sweep.
@@ -428,8 +329,7 @@ class RoutingLayer(nn.Module):
             if e_hi > e_lo:
                 e_src = topo.edge_src[e_lo:e_hi]
                 e_dst = topo.edge_dst_global[e_lo:e_hi]
-                Q_agg.scatter_add_(0, e_dst,
-                                   self._delayed_upstream(Q_out, e_src, cur_day, delay_days))
+                Q_agg.scatter_add_(0, e_dst, Q_out[e_src])
                 if do_temp:
                     H_agg.scatter_add_(0, e_dst, H_out[e_src])
 

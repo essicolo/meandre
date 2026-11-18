@@ -527,22 +527,6 @@ class HydroModel(nn.Module):
         if continue_state and _routing_end is not None and _routing_end["Q_out_prev"].shape[0] == self.n_nodes:
             Q_out_prev = _routing_end["Q_out_prev"].to(forcing.device)
             hgm_queue = _routing_end["hgm_queue"].to(forcing.device) if _routing_end["hgm_queue"] is not None else None
-            # Tampon de translation (débit amont de la veille, chantier 11a) : l'eau en
-            # transit dans le réseau est reprise d'un bloc à l'autre, comme Q_out_prev.
-            _te_buf = _routing_end.get("transit_buf")
-            if _te_buf is not None and _te_buf.shape[1] == self.n_nodes:
-                self.routing._transit_buf = _te_buf.to(forcing.device)
-                self.routing._transit_day = int(_routing_end.get("transit_day", -1))
-                self.routing._transit_max_delay = int(_routing_end.get("transit_max_delay", 0))
-            else:
-                self.routing._transit_buf = None
-                self.routing._transit_day = -1
-                self.routing._transit_max_delay = 0
-        else:
-            # Nouvelle simulation : le réseau est vide, rien n'est en transit.
-            self.routing._transit_buf = None
-            self.routing._transit_day = -1
-            self.routing._transit_max_delay = 0
         # Diagnostic accumulators (only allocated when requested)
         # MEANDRE_DIAG_CPU=1 : les diagnostics sont accumulés sur le processeur plutôt que
         # sur la carte. Une série journalière par variable pèse environ 105 Mo sur une
@@ -935,14 +919,7 @@ class HydroModel(nn.Module):
             for t in range(n_timesteps):
                 store_step(run_step(t, carryover))
         state, lake_storage = carryover["state"], carryover["lake_storage"]
-        self._routing_end = {
-            "Q_out_prev": carryover["Q_out_prev"].detach(),
-            "hgm_queue": carryover["hgm_queue"].detach() if carryover["hgm_queue"] is not None else None,
-            "transit_buf": self.routing._transit_buf.detach().clone()
-            if self.routing._transit_buf is not None else None,
-            "transit_day": self.routing._transit_day,
-            "transit_max_delay": self.routing._transit_max_delay,
-        }
+        self._routing_end = {"Q_out_prev": carryover["Q_out_prev"].detach(), "hgm_queue": carryover["hgm_queue"].detach() if carryover["hgm_queue"] is not None else None}
 
         # Stockage des lacs en fin d'appel, pour le bloc suivant (continue_state).
         self._lake_storage_end = (
