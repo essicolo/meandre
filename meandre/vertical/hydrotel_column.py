@@ -1200,8 +1200,13 @@ class HydrotelColumn(nn.Module):
             # clamp wet_vol>0 : évite 0^A=NaN dans le gradient (volume physique, pas
             # de masquage ; les vrais nœuds MH ont wet_vol>0, ce plancher est négligeable)
             vol_in = torch.clamp(state.wet_vol, min=1e-9)
+            # Demande du reservoir : celle de l'eau libre, et sous `column.wetland_evaporation_capped_by_demand` au plus
+            # ce que le sol de la meme surface n'a pas deja evapore (2026-11-18 : les deux s'additionnaient).
+            _wet_demand = etp if etp_water is None else etp_water
+            if settings.get("column.wetland_evaporation_capped_by_demand"):
+                _wet_demand = torch.minimum(_wet_demand, torch.clamp(_wet_demand - (e1_soil + e2_soil + e3_soil) * 1000.0, min=0.0) / torch.clamp(torch.as_tensor(w["c_ev"], dtype=_wet_demand.dtype, device=_wet_demand.device), min=1e-6))
             wet_vol_n, wsep, wflwi, wflwo, wprod, wev = calcul_milieu_humide_isole(
-                vol_in, apport_w, etp if etp_water is None else etp_water, prod, w["hru_ha"], w["wet_dra_fr"],
+                vol_in, apport_w, _wet_demand, prod, w["hru_ha"], w["wet_dra_fr"],
                 w["A"], w["B"], w["wetnvol"], w["wetmxvol"], w["wet_k"], w["c_ev"], w["c_prod"])
             prod_w = prod * (1.0 - w["wet_dra_fr"]) + wprod
             prod = torch.where(w["wmask"], prod_w, prod)
