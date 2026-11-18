@@ -20,6 +20,8 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
+from meandre.utils import settings
+
 
 def n_intervalles(profondeur_totale: float, intervalle: float) -> int:
     """Nombre de nœuds du profil (rankinen.cpp:100-107)."""
@@ -91,8 +93,13 @@ class Rankinen(torch.nn.Module):
         _a = _al[:, None] if torch.is_tensor(_al) and _al.ndim else _al
         rate = self.dt * _a / ((2.0 * zs[None, :]) ** 2)
         t_prev = profil[:, 1:]                                    # (n_nodes, n_depth-1)
-        fT = t_prev + rate * (tair[:, None] - t_prev)             # eq1 relaxation
-        deep = fT * damp[:, None]                                 # eq2 amortissement neige
+        if settings.get("column.frost_scheme") == "relaxed":
+            # Taux exact : la temperature reste entre sa valeur de la veille et celle de l'air, pour toute
+            # diffusivite. L'amortissement nival porte sur l'echange : sous la neige le sol garde sa chaleur.
+            deep = t_prev + (-torch.expm1(-rate)) * damp[:, None] * (tair[:, None] - t_prev)
+        else:
+            fT = t_prev + rate * (tair[:, None] - t_prev)             # eq1 relaxation
+            deep = fT * damp[:, None]                                 # eq2 amortissement neige
         profil_new = torch.cat([surf[:, None], deep], dim=1)     # (n_nodes, n_depth)
 
         # profondeur de gel : dernier indice où T ≤ seuil, interpolé (rankinen.cpp:253-269)
