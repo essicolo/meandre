@@ -840,8 +840,11 @@ class HydroModel(nn.Module):
                 step["snowmelt"] = vc_out.diag["snowmelt"]
                 for _k in ("etr_mh_mm", "wet_vol_mm", "subl_mm", "prof_gel_cm", "temps_non_traite",
                            "profondeur_nappe_m", "etr_nappe", "gw_withdrawal_mm"):
-                    if _k in vc_out.diag:
-                        step[_k] = vc_out.diag[_k]
+                    # La colonne nomme `untreated_time` ce que le fichier de sortie nomme `temps_non_traite` : depuis le
+                    # renommage du 2026-10-28 ce diagnostic n'etait plus collecte (corrige le 2026-11-18).
+                    _source = "untreated_time" if _k == "temps_non_traite" else _k
+                    if _source in vc_out.diag:
+                        step[_k] = vc_out.diag[_source]
                 for _k in ("prod_surf", "prod_hypo", "prod_base", "etr1", "etr2", "etr3"):
                     if _k in vc_out.diag:
                         step[_k] = vc_out.diag[_k]
