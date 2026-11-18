@@ -721,7 +721,7 @@ class HydroModel(nn.Module):
                 _in = torch.minimum(_in, torch.clamp(lateral_inflow, min=0.0))
                 lateral_inflow = lateral_inflow - _in
                 ow_S = ow_S + _in
-                _Ew = torch.clamp(_vdw["etp"] - _vdw["apport"], min=0.0) * _f if ("etp" in _vdw and "apport" in _vdw) else torch.zeros_like(ow_S)
+                _Ew = torch.clamp(_vdw.get("etp_eau", _vdw["etp"]) - _vdw["apport"], min=0.0) * _f if ("etp" in _vdw and "apport" in _vdw) else torch.zeros_like(ow_S)
                 if not _owr.get("evap_lateral"):
                     _Ew = torch.minimum(_Ew, ow_S)
                     ow_S = ow_S - _Ew
@@ -742,7 +742,7 @@ class HydroModel(nn.Module):
                 # (4ter) : la retirer ici aussi la compterait deux fois (2026-11-04, R494).
                 _vdw = getattr(vc_out, "diag", None) or {}
                 if "etp" in _vdw and "apport" in _vdw:
-                    _Ew = torch.clamp(_vdw["etp"] - _vdw["apport"], min=0.0) * _fow.to(lateral_inflow.device)
+                    _Ew = torch.clamp(_vdw.get("etp_eau", _vdw["etp"]) - _vdw["apport"], min=0.0) * _fow.to(lateral_inflow.device)
                     _Ew = torch.minimum(_Ew, torch.clamp(lateral_inflow, min=0.0))
                     lateral_inflow = lateral_inflow - _Ew
                     self._open_water_evap_last = _Ew.detach()
@@ -776,7 +776,7 @@ class HydroModel(nn.Module):
                 _h = torch.clamp(diffuse_lake_S, min=0.0) / torch.clamp(_f, min=1e-6) * 1e-3
                 _q = _f * _kc["k"] * torch.pow(_h + 1e-9, _ld["beta"]) * 1e3
                 _q = torch.minimum(_q, diffuse_lake_S + _in)
-                _E = (torch.clamp(_vd0["etp"] - _vd0["apport"], min=0.0) * _f) if ("etp" in _vd0 and "apport" in _vd0) else torch.zeros_like(_q)
+                _E = (torch.clamp(_vd0.get("etp_eau", _vd0["etp"]) - _vd0["apport"], min=0.0) * _f) if ("etp" in _vd0 and "apport" in _vd0) else torch.zeros_like(_q)
                 _E = torch.minimum(_E, diffuse_lake_S + _in - _q)
                 diffuse_lake_S = torch.clamp(diffuse_lake_S + _in - _q - _E, min=0.0)
                 lateral_inflow = (1.0 - _rd) * (lateral_inflow - _bypass) + _bypass + _q
@@ -810,7 +810,7 @@ class HydroModel(nn.Module):
             # l'ancien routage.
             _vd = getattr(vc_out, "diag", None) or {}
             if settings.get("routing.lake_evaporation") and "etp" in _vd and "apport" in _vd:
-                self.routing._lake_evap_mm = torch.clamp(_vd["etp"] - _vd["apport"], min=0.0).detach()
+                self.routing._lake_evap_mm = torch.clamp(_vd.get("etp_eau", _vd["etp"]) - _vd["apport"], min=0.0).detach()
             else:
                 self.routing._lake_evap_mm = None
             # 5. Routing

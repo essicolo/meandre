@@ -159,7 +159,7 @@ class BV3C2Clone(torch.nn.Module):
         self.static = static
 
     def forward(self, theta1, theta2, theta3, apport_mm, etp_mm,
-                frozen_depth_cm, swe_mm, p, etr1_mm=None, etr2_mm=None, etr3_mm=None):
+                frozen_depth_cm, swe_mm, p, etr1_mm=None, etr2_mm=None, etr3_mm=None, etp_water_mm=None):
         """Un pas de temps BV3C2. theta en m3/m3, apport/etp en mm/jour.
         p : dict de tenseurs par nœud (thetas/ks/psis/b/omegpi/mm/nn par couche,
         z1/z2/z3, slope, krec, cin, fsa/fse/fsi, coef_recharge).
@@ -480,7 +480,8 @@ class BV3C2Clone(torch.nn.Module):
         # leau = (pluie − ET) sur fraction EAU ; lprec = pluie sur IMPERMÉABLE
         # fractions eau/imperméable : apport TOTAL (le ruissellement avant le sol ne les concerne pas)
         lprec = (apport_total_mm / 1000.0)               # m (pluie totale du pas)
-        leau = torch.clamp((apport_total_mm - etp_mm) / 1000.0, min=0.0)
+        # etp_water_mm : demande propre a l'eau libre (column.open_water_demand = reference) ; absente, celle de la vegetation.
+        leau = torch.clamp((apport_total_mm - (etp_mm if etp_water_mm is None else etp_water_mm)) / 1000.0, min=0.0)
         # le ruissellement pris avant le sol s'ajoute au ruissellement de la fraction sol
         # perméable (fsa), avant pondération.
         lruis = lruis + runoff_before_soil / 1000.0           # m

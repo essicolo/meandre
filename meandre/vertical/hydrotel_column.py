@@ -737,6 +737,10 @@ class HydrotelColumn(nn.Module):
                     _kb_t = torch.tensor(p["k_b"], dtype=pb.dtype, device=pb.device)
                     _ef_t = torch.tensor(p["e_frac"], dtype=pb.dtype, device=pb.device)
                 e_max = torch.clamp(diag["etp"], min=0.0) * _ef_t / 1000.0
+                # Plafond par la demande restante (2026-11-18) : l'extraction s'ajoutait a l'ETR du sol sans regarder
+                # la demande deja satisfaite, si bien que l'ETR totale pouvait depasser l'ETP.
+                if settings.get("groundwater.extraction_capped_by_demand"):
+                    e_max = torch.minimum(e_max, torch.clamp(diag["etp"] - diag["etr"], min=0.0) / 1000.0)
                 prel = None if gw_withdrawal_mm is None else -gw_withdrawal_mm / 1000.0
                 # Prélèvement souterrain net (mm/j, positif quand on retire) : il quitte la nappe sans
                 # passer par la rivière ; l'audit du bilan le compte parmi les sorties (R527).
@@ -799,7 +803,7 @@ class HydrotelColumn(nn.Module):
             # du modele : evaporation des lacs routes, de l'eau libre, reservoir d'eau libre
             # (2026-10-04). Avant, ces termes s'eteignaient silencieusement dans toute
             # simulation sans diagnostics, dont l'evaluation du pilote regional.
-            diag=(diag if return_diagnostics else {k: diag[k] for k in ("etp", "apport", "ruiss_eau_mm", "ruiss_declare_mm") if k in diag}))
+            diag=(diag if return_diagnostics else {k: diag[k] for k in ("etp", "etp_eau", "apport", "ruiss_eau_mm", "ruiss_declare_mm") if k in diag}))
 
     def enable_free_water_table(self, sy=0.05, k_b=2.0e-3, z_riv=8.0, h_ref=4.0, e_frac=0.35,
                             z_ext=9.0, exponent=2.0, n_substep=None, coupling=None, learned=None):
@@ -1031,7 +1035,12 @@ class HydrotelColumn(nn.Module):
         # aggraver l'autre (registre, R202).
         _kc = getattr(self, "_kc_dynamic", None)
         _kc = _kc if _kc is not None else pe.get("K_c", 1.0)
-        etp = self._etp(tmin_j, tmax_j, Rn, u2, ea) * _kc
+        etp_ref = self._etp(tmin_j, tmax_j, Rn, u2, ea)
+        etp = etp_ref * _kc
+        # DEMANDE DE L'EAU LIBRE (2026-11-18). Le K_c du champ et la phenologie des feuillus multipliaient aussi
+        # l'evaporation de l'eau libre, des milieux humides et des lacs : un lac evaporait 0,36 fois la demande
+        # hors saison de feuilles. Sous `reference`, ces surfaces lisent l'ETP de Penman fois un coefficient declare.
+        etp_water = etp_ref * float(settings.get("column.open_water_coefficient")) if settings.get("column.open_water_demand") == "reference" else None
         # COUVERT NIVAL DANS PENMAN (2026-10-02, opt-in MEANDRE_PENMAN_NEIGE=1). Le
         # rayonnement net du forcage suppose un albedo de 0,23 ; la Linacre d'Hydrotel
         # prenait l'albedo de la neige sous le manteau, Penman non. On rapporte la demande
@@ -1043,7 +1052,10 @@ class HydrotelColumn(nn.Module):
             _albn = sum(ps[f"pct_{c}" if c != "decouver" else "pct_autres"]
                         * snow_new[f"albedo_{c}"] for c in DegreJourModifie.CLASSES)
             _fn = 1.0 - torch.exp(-torch.clamp(_cover_values, min=0.0) / float(settings.get("column.penman_snow_swe_scale_mm")))
-            etp = etp * (1.0 - _fn + _fn * torch.clamp(1.0 - _albn, min=0.0) / (1.0 - float(settings.get("column.penman_forcing_albedo"))))
+            _snow_factor = 1.0 - _fn + _fn * torch.clamp(1.0 - _albn, min=0.0) / (1.0 - float(settings.get("column.penman_forcing_albedo")))
+            etp = etp * _snow_factor
+            if etp_water is not None:
+                etp_water = etp_water * _snow_factor
 
         # 4. ETR par couche (sur theta DÉBUT de pas). Phénologie interpolée en
         # TORCH (breakpoints cachés en tenseurs) — plus de np.interp ni de synchro
@@ -1152,7 +1164,7 @@ class HydrotelColumn(nn.Module):
             pso["s_gw"] = self._day_s_gw / 1000.0
         ps_surf, ph, pb, rech, (t1, t2, t3), sdiag = self.soil(
             state.theta1, state.theta2, state.theta3, apport, etp, frost_depth_cm, cover_mm, pso,
-            etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0)
+            etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water)
         prod = ps_surf + ph + pb   # mm
 
         # 5b. Hydrogramme de VERSANT (cascade de Nash, fidèle Hydrotel, porté de
@@ -1189,7 +1201,7 @@ class HydrotelColumn(nn.Module):
             # de masquage ; les vrais nœuds MH ont wet_vol>0, ce plancher est négligeable)
             vol_in = torch.clamp(state.wet_vol, min=1e-9)
             wet_vol_n, wsep, wflwi, wflwo, wprod, wev = calcul_milieu_humide_isole(
-                vol_in, apport_w, etp, prod, w["hru_ha"], w["wet_dra_fr"],
+                vol_in, apport_w, etp if etp_water is None else etp_water, prod, w["hru_ha"], w["wet_dra_fr"],
                 w["A"], w["B"], w["wetnvol"], w["wetmxvol"], w["wet_k"], w["c_ev"], w["c_prod"])
             prod_w = prod * (1.0 - w["wet_dra_fr"]) + wprod
             prod = torch.where(w["wmask"], prod_w, prod)
@@ -1209,7 +1221,7 @@ class HydrotelColumn(nn.Module):
         # ET du TRONÇON : sol (e1..e3, deja rapportees au tronçon) plus evaporation de l'eau
         # libre, perte atmospherique que le bilan doit voir (2026-10-02).
         etr_tot = (e1 + e2 + e3) * 1000.0 + sdiag.get("evap_eau_mm", 0.0)
-        diag = dict(apport=apport, etp=etp, etr1=e1 * 1000.0, etr2=e2 * 1000.0, etr3=e3 * 1000.0,
+        diag = dict(apport=apport, etp=etp, **({} if etp_water is None else {"etp_eau": etp_water}), etr1=e1 * 1000.0, etr2=e2 * 1000.0, etr3=e3 * 1000.0,
                     frost_depth_cm=frost_depth_cm, couvert_nival_mm=cover_mm,
                     prod_surf=ps_surf, prod_hypo=ph, prod_base=pb,
                     # clés attendues par model.py / SimDiagnostics
