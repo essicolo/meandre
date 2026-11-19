@@ -59,13 +59,14 @@ def hillslope_length_at(node_coords):
     """Longueur de versant (m) de chaque troncon, lue dans groundwater.hillslope_length_table et appariee aux
     coordonnees [lon, lat] arrondies a 1e-4 degre ; un troncon absent ou un lac prend la mediane de la table."""
     import numpy as np
-    import polars as pl
+    import pandas as pd
     path = settings.get("groundwater.hillslope_length_table")
     if not path:
         raise ValueError("groundwater.dupuit_boussinesq demande groundwater.hillslope_length_table")
     path = os.path.expandvars(str(path).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
     if path not in _HILLSLOPE_LENGTH_CACHE:
-        t = pl.read_parquet(path).filter(pl.col("longueur_versant_grhq_m").is_finite())
+        t = pd.read_parquet(path, columns=["lon", "lat", "longueur_versant_grhq_m"])
+        t = t[np.isfinite(t["longueur_versant_grhq_m"].to_numpy())]
         keys = np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)
         _HILLSLOPE_LENGTH_CACHE[path] = (dict(zip(keys.tolist(), t["longueur_versant_grhq_m"].to_numpy().tolist())), float(t["longueur_versant_grhq_m"].median()))
     table, median = _HILLSLOPE_LENGTH_CACHE[path]
