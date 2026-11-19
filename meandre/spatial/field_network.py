@@ -73,6 +73,7 @@ FIELD_BOUNDS = {
     # laterale en m/h, exposant de connectivite sans dimension. Plages tres larges, apprises en log10.
     "k_vert_3": (4.17e-7, 4.17e-2, "log10"), "k_lat_3": (4.17e-5, 41.7, "log10"), "c_conn_3": (1.0, 100.0, "log10"),
     "hillslope_factor": (1.0, 1000.0, "log10"),
+    "K_aquifer": (0.01, 1000.0, "log10"),
 }
 # PLANCHER ET PLAFOND DE SECURITE des sorties centrees sur un prior (etape 3, 2026-10-26) : la
 # loi p = centre * exp(sigma * z) n'a pas de borne ; la penalite sur z tient le parametre pres
@@ -107,7 +108,7 @@ LEGACY_FIELD_ORDER = (
 # Centre (valeur pour une sortie brute nulle) et pente au centre des sorties log-normales,
 # repris des anciennes lois exp(0,3 x + log centre) pour que les points de reprise existants
 # rendent la meme valeur au voisinage du centre. Valeurs declarees dans [field_constraints].
-_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor")
+_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer")
 
 
 def _log_center(field_name: str) -> float:
@@ -263,8 +264,10 @@ class SpatialParams:
     k_lat_3: Tensor         # conductivite laterale a saturation de la couche 3 (m/h)
     c_conn_3: Tensor        # exposant de connectivite des pores de la couche 3 (-)
     hillslope_factor: Tensor  # facteur de conductivite effective de versant (-) [1, 1000]
+    # Conductivite effective de l'aquifere de versant (m/j), loi de Dupuit-Boussinesq de la nappe (2026-11-19).
+    K_aquifer: Tensor       # [0,01, 1000] m/j, en log10
 
-    N_PARAMS: ClassVar[int] = 34
+    N_PARAMS: ClassVar[int] = 35
 
     @classmethod
     def from_tensor(cls, x: Tensor) -> "SpatialParams":
@@ -1068,7 +1071,7 @@ class SpatialFieldNetwork(nn.Module):
             # Un noeud a ancre NaN, un lac notamment, garde le parametre borne libre.
             constrained.append(torch.where(torch.isfinite(_a), _anc,
                                            bounded(cols[i], _kmusk()[0], _kmusk()[1]))); i += 1
-        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor"):
+        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer"):
             constrained.append(bound(field_name, cols[i])); i += 1
 
         sp = SpatialParams.from_tensor(torch.stack(constrained, dim=-1))

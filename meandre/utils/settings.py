@@ -58,6 +58,8 @@ SCHEMA: dict[str, Setting] = {
     "column.kc_forest_bounds": Setting("MEANDRE_KC_BORNES_FORET", tuple, (0.6, 1.4), "Bornes de K_c sur une surface forestière."),
     "column.kc_agriculture_bounds": Setting("MEANDRE_KC_BORNES_AGRI", tuple, (0.3, 1.3), "Bornes de K_c sur une surface agricole."),
     "column.kc_other_bounds": Setting("MEANDRE_KC_BORNES_AUTRES", tuple, (0.3, 1.2), "Bornes de K_c sur une surface sans forêt ni culture."),
+    "groundwater.dupuit_boussinesq": Setting("MEANDRE_NAPPE_BOUSSINESQ", bool, False, "Débit de base de Dupuit-Boussinesq par tronçon, q = 2 K h² / L², K la sortie K_aquifer du champ, L la longueur de versant de groundwater.hillslope_length_table ; faux, la loi uniforme k_b (h / h_ref)^n (comportement antérieur au 2026-11-19)."),
+    "groundwater.hillslope_length_table": Setting("MEANDRE_NAPPE_LONGUEUR_VERSANT", str, None, "Parquet des longueurs de versant par tronçon (colonnes lon, lat, longueur_versant_grhq_m), apparié aux coordonnées des tronçons ; un tronçon absent prend la médiane."),
     "groundwater.extraction_capped_by_demand": Setting("MEANDRE_NAPPE_EXTRACTION_PLAFONNEE", bool, False, "Plafonne l'évaporation tirée de la nappe par la demande que le sol n'a pas satisfaite, (ETP − ETR du sol)+ ; faux, elle s'ajoute sans plafond (comportement antérieur au 2026-11-18)."),
     # -- Routage et calcul ----------------------------------------------------------------
     "routing.muskingum_k_hours": Setting("MEANDRE_KMUSK", tuple, (4.0, 48.0, 24.0), "Temps de transfert de Muskingum, en heures : borne basse, borne haute, valeur initiale."),
@@ -227,6 +229,7 @@ SCHEMA: dict[str, Setting] = {
     "field_constraints.log_center_k_lat_3": Setting("MEANDRE_CHAMP_CENTRE_KLAT3", float, 1.0 / 24.0, "Valeur donnée par une sortie brute nulle pour k_lat_3, conductivité latérale de la couche 3, en m/h (1 m/j)."),
     "field_constraints.log_center_c_conn_3": Setting("MEANDRE_CHAMP_CENTRE_CCONN3", float, 10.0, "Valeur donnée par une sortie brute nulle pour c_conn_3, exposant de connectivité des pores de la couche 3."),
     "field_constraints.log_center_hillslope_factor": Setting("MEANDRE_CHAMP_CENTRE_FACTEUR_VERSANT", float, 100.0, "Valeur donnée par une sortie brute nulle pour hillslope_factor, multiplicateur sans dimension de K_sat qui représente la conductivité effective du versant."),
+    "field_constraints.log_center_K_aquifer": Setting("MEANDRE_CHAMP_CENTRE_KAQUIFERE", float, 10.0, "Valeur donnée par une sortie brute nulle pour K_aquifer, conductivité effective de l'aquifère de versant, en m/j ; 10 m/j redonne la loi de nappe de la recette (1,5 mm/j à 2 m de charge) pour la longueur de versant médiane du GRHQ (241 m)."),
     "field_constraints.log_center_k_sub": Setting("MEANDRE_CHAMP_CENTRE_KSUB", float, 1.0e-3 / 24.0, "Valeur donnée par une sortie brute nulle pour k_sub, en m/h (1 mm/j)."),
     "field_constraints.literature_weight_shrink": Setting("MEANDRE_CHAMP_RETRECISSEMENT", float, 0.1, "Facteur appliqué aux poids de la couche de sortie du champ à l'initialisation par la littérature : tous les tronçons partent près des mêmes valeurs."),
     "physical_prior_weights.K_sat": Setting("MEANDRE_PRIOR_POIDS_KSAT", float, 0.3, "Poids relatif, dans le prior de la littérature ([training] w_prior), de l'écart de la moyenne du log de K_sat de chaque couche."),

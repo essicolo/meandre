@@ -52,6 +52,27 @@ def _interp1d(x, xp, fp):
     return torch.where(x >= xp[-1], fp[-1], y)
 
 
+_HILLSLOPE_LENGTH_CACHE: dict = {}
+
+
+def hillslope_length_at(node_coords):
+    """Longueur de versant (m) de chaque troncon, lue dans groundwater.hillslope_length_table et appariee aux
+    coordonnees [lon, lat] arrondies a 1e-4 degre ; un troncon absent ou un lac prend la mediane de la table."""
+    import numpy as np
+    import polars as pl
+    path = settings.get("groundwater.hillslope_length_table")
+    if not path:
+        raise ValueError("groundwater.dupuit_boussinesq demande groundwater.hillslope_length_table")
+    path = os.path.expandvars(str(path).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
+    if path not in _HILLSLOPE_LENGTH_CACHE:
+        t = pl.read_parquet(path).filter(pl.col("longueur_versant_grhq_m").is_finite())
+        keys = np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)
+        _HILLSLOPE_LENGTH_CACHE[path] = (dict(zip(keys.tolist(), t["longueur_versant_grhq_m"].to_numpy().tolist())), float(t["longueur_versant_grhq_m"].median()))
+    table, median = _HILLSLOPE_LENGTH_CACHE[path]
+    c = node_coords.detach().cpu().double().numpy()
+    keys = np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)
+    return torch.tensor([table.get(k, median) for k in keys.tolist()], dtype=torch.float32)
+
 @dataclass
 class HydrotelColumnState:
     """État interne de la colonne (plus riche que HydroState : la neige a 3
@@ -669,6 +690,14 @@ class HydrotelColumn(nn.Module):
         appliquée en dehors de la colonne. Les paramètres sont toujours relus du champ,
         qui a bougé entre deux blocs.
         """
+        # NAPPE DE DUPUIT-BOUSSINESQ PAR TRONCON (2026-11-19, groundwater.dupuit_boussinesq). Le debit de base
+        # d'un aquifere de versant de longueur L, conductivite K, charge moyenne h au-dessus du lit, vaut
+        # q = 2 K h^2 / L^2 par unite de surface ; la loi uniforme k_b (h / h_ref)^2 en est le cas ou K / L^2
+        # est le meme partout. K vient du champ (K_aquifer, m/j), L du GRHQ (groundwater.hillslope_length_table).
+        self._boussinesq_coeff = None
+        if settings.get("groundwater.dupuit_boussinesq"):
+            length = hillslope_length_at(node_coords).to(spatial_params.K_aquifer.device, spatial_params.K_aquifer.dtype)
+            self._boussinesq_coeff = 2.0 * spatial_params.K_aquifer / length.pow(2)
         self.params_from_nerf(spatial_params, territorial, node_coords)
         n = init_state.theta1.shape[0]
         dev, dt = init_state.theta1.device, init_state.theta1.dtype
@@ -801,6 +830,11 @@ class HydrotelColumn(nn.Module):
                 else:
                     _kb_t = torch.tensor(p["k_b"], dtype=pb.dtype, device=pb.device)
                     _ef_t = torch.tensor(p["e_frac"], dtype=pb.dtype, device=pb.device)
+                _h_ref = p["h_ref"]
+                if getattr(self, "_boussinesq_coeff", None) is not None:
+                    # q = 2 K h^2 / L^2 : coefficient par troncon, charge de reference 1 m, exposant 2.
+                    _kb_t, _h_ref = self._boussinesq_coeff.to(pb.dtype), 1.0
+                    self.free_water_table.exponent = 2.0
                 e_max = torch.clamp(diag["etp"], min=0.0) * _ef_t / 1000.0
                 # Plafond par la demande restante (2026-11-18) : l'extraction s'ajoutait a l'ETR du sol sans regarder
                 # la demande deja satisfaite, si bien que l'ETR totale pouvait depasser l'ETP.
@@ -826,7 +860,7 @@ class HydrotelColumn(nn.Module):
                     recharge_mm = pb + _divert
                 z_new, q_m, e_m = self.free_water_table(
                     z, (pb + _divert) / 1000.0, sy, torch.ones_like(pb) * _kb_t,
-                    torch.full_like(pb, p["z_riv"]), torch.full_like(pb, p["h_ref"]),
+                    torch.full_like(pb, p["z_riv"]), torch.full_like(pb, _h_ref),
                     e_max, torch.full_like(pb, p["z_ext"]), withdrawal=prel)
                 Q_bf = q_m * 1000.0
                 # MEMOIRE DU DEFICIT (2026-11-10, R528) : le stock peut devenir negatif quand le pompage

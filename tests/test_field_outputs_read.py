@@ -21,7 +21,7 @@ from meandre.vertical import soil_processes
 NEVER_READ = {"theta_fc_2", "theta_wp_2", "theta_wp_3", "manning_n", "k_gw", "T_gw", "K_atm", "vg_n", "dT_canopee_feu", "dT_canopee_conif"}
 DARCY_OUTPUTS = {"k_vert_3", "k_lat_3", "c_conn_3"}
 # Facteur de la loi de versant sature (BASE_HILLSLOPE_SATURATED, 2026-11-19), lu seulement quand elle est declaree.
-HILLSLOPE_OUTPUTS = {"hillslope_factor"}
+HILLSLOPE_OUTPUTS = {"hillslope_factor", "K_aquifer"}
 
 PROVINCIAL_PROFILE = {"layers": 3, "process": [
     {"layer": 2, "kind": "lateral", "form": "BASE_LINEAR"},
