@@ -102,7 +102,9 @@ def _memmap_forcing(parts, names, device):
     T = parts[0]["train_data"].forcing.shape[0]
     C = parts[0]["train_data"].forcing.shape[2]
     N = sum(p["n_nodes"] for p in parts)
-    rep = f"{_mpaths_root()}/quebec/cache"
+    # MEANDRE_CACHE_DOMAINE : emplacement de machine du cache du forcage fusionne (6 Go pour la province), quand le
+    # disque des donnees est plein ; absent, le dossier quebec/cache des donnees.
+    rep = os.environ.get("MEANDRE_CACHE_DOMAINE") or f"{_mpaths_root()}/quebec/cache"
     os.makedirs(rep, exist_ok=True)
     # LA VARIANTE DE FORCAGE DOIT ENTRER DANS LA CLE. Sans elle, changer
     # JOINT_FX_SUFFIX relit silencieusement le cache de l'autre variante : meme
