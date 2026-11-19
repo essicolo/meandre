@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 537 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 538 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -539,3 +539,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R594 | 2026-11-19 | ÉTABLI | routage | Les lacs hors réseau portent une bonne part de la lenteur des décrues simulées
 - R595 | 2026-11-19 | ÉTABLI | routage | Ni une nappe de Boussinesq à transmissivité uniforme ni les constantes des lacs hors réseau n'expliquent ou ne corrigent la lenteur des décrues
 - R596 | 2026-11-19 | ÉTABLI | nappe | Nappe de Dupuit-Boussinesq par tronçon (`groundwater.dupuit_boussinesq`)
+- R597 | 2026-11-19 | ÉTABLI | routage | L'effet conjoint de R583 (1,192) venait de la loi de versant au facteur 100, pas de l'interception ni des bornes de K_c

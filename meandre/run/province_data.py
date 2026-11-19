@@ -134,7 +134,12 @@ def _memmap_forcing(parts, names, device):
         print(f"[domaine] forcage ecrit sur disque : {f} ({T * N * C * 4 / 1e9:.1f} Go)")
     else:
         print(f"[domaine] forcage repris du cache disque : {os.path.basename(f)}")
-    return HostSeries(np.load(f, mmap_mode="r"), device)
+    try:
+        return HostSeries(np.load(f, mmap_mode="r"), device)
+    except OSError as error:
+        # Sous Windows la projection en memoire du forcage provincial (6 Go) echoue (WinError 8) : lecture entiere en memoire vive.
+        print(f"[domaine] projection en memoire refusee ({error}) : forcage lu en entier en memoire vive")
+        return HostSeries(np.load(f), device)
 
 
 class SparseWithdrawals:
