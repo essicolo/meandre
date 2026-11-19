@@ -1,0 +1,534 @@
+# Index du registre des hypothèses
+
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 530 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+
+- R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
+- R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
+- R59 | 2026-09-02 | sans statut | champ | Sept sorties du champ spatial ne sont lues par personne
+- R60 | 2026-09-03 | sans statut | routage | La surface d'un lac était lue comme une longueur d'écoulement
+- R61 | 2026-09-03 | sans statut | champ | Les modèles retenus déploient quatre à cinq paramètres figés sans le dire
+- R62 | 2026-09-03 | sans statut | routage | Le temps de transfert de Muskingum vaut quinze à vingt-six fois le temps physique
+- R63 | 2026-09-03 | sans statut | données | Un forçage demandé et introuvable basculait en silence sur un autre
+- R64 | 2026-09-03 | sans statut | autre | L'entraînement anéantit l'état riche tous les 45 jours
+- R65 | 2026-09-03 | sans statut | autre | L'hydrogramme simulé est plat un tiers à une moitié du temps
+- R66 | 2026-09-03 | sans statut | champ | Le champ provincial est une mosaïque de quinze champs disjoints
+- R67 | 2026-09-03 | sans statut | perte | Le KGE de la perte portait sur 45 jours, celui de la sélection sur trois ans
+- R68 | 2026-09-03 | OUVERT | routage | Le bassin du lac Abitibi n'a pas un défaut d'appariement, mais une couverture tardive
+- R69 | 2026-09-03 | sans statut | perte | Les deux correctifs d'entraînement débloquent l'hiver, et le KGE annuel ne le voit pas
+- R70 | 2026-09-03 | sans statut | neige-gel | L'amplitude de fonte saisonnière a été calée sous une boucle qui effaçait le manteau
+- R71 | 2026-09-03 | sans statut | autre | REQUALIFICATION
+- R72 | 2026-09-03 | sans statut | évaporation | Le mode d'évapotranspiration est le plus gros levier du bilan d'eau
+- R73 | 2026-09-03 | sans statut | évaporation | L'équation d'évapotranspiration n'est pas le sujet, une seule constante l'est
+- R74 | 2026-09-04 | sans statut | champ | Avec les paramètres d'Hydrotel, méandre reproduit Hydrotel
+- R75 | 2026-09-04 | sans statut | neige-gel | La validation du trainer démarrait sans manteau neigeux
+- R76 | 2026-09-04 | sans statut | autre | Rabotage et platitude, séparés
+- R77 | 2026-09-04 | sans statut | champ | Un seul bloc à gradient NaN mettait à zéro l'apprentissage du champ pour toute l'époque
+- R78 | 2026-09-04 | sans statut | autre | Le trainer ne fait qu'UN pas d'optimisation par époque, après cinq époques de réchauffement
+- R79 | 2026-09-04 | sans statut | perte | Le banc de sous-bassin optimisait le KGE du bloc seul
+- R80 | 2026-09-04 | sans statut | perte | Un bloc de quinze jours n'a aucune perte de débit, et le pas se fait alors sur le prior seul
+- R81 | 2026-09-05 | sans statut | routage | Le pilote lisait la profondeur des lacs comme leur surface
+- R82 | 2026-09-05 | sans statut | perte | Le KGE à historique détaché avait un gradient cent fois trop faible
+- R83 | 2026-09-05 | sans statut | sol | Les plateaux d'été sont créés par l'apprentissage, portés par la troisième couche du sol, et la perte les tolère
+- R84 | 2026-09-05 | sans statut | sol | La colonne n'est pas convergée
+- R85 | 2026-09-05 | sans statut | sol | Deux entraînements de la même recette diffèrent d'un facteur 40 sur la conductivité qui commande l'écoulement hypodermique
+- R86 | 2026-09-05 | sans statut | autre | Les plateaux d'été ont DEUX causes distinctes, et elles ne sont pas les mêmes selon le modèle
+- R87 | 2026-09-05 | sans statut | autre | Le plateau survit à la convergence numérique
+- R88 | 2026-09-05 | sans statut | données | GRACE est innocentée
+- R89 | 2026-09-05 | sans statut | perte | Le KGE n'est pas nécessaire dans la perte, et il coûte des pointes
+- R90 | 2026-09-05 | sans statut | perte | Le terme de variations en valeur absolue est aveugle à un étiage figé
+- R91 | 2026-09-08 | sans statut | données | Les prélèvements et rejets de deux ingestions étaient empilés dans les bases
+- R92 | 2026-09-08 | sans statut | perte | La cause du gradient non fini
+- R93 | 2026-09-10 | sans statut | données | Le fichier de prélèvements ajoute trois fois plus d'eau qu'il n'en retire, et un tiers de cet ajout est reconstruit
+- R94 | 2026-09-10 | sans statut | autre | L'export des quantiles de la Gaspésie ne provient pas du modèle présenté
+- R95 | 2026-09-10 | MESURÉ | autre | Coût de la rétropropagation mesuré
+- R96 | 2026-09-10 | sans statut | autre | Le seuil de dé-crachinage de 0,3 mm/h n'est dérivé de rien
+- R97 | 2026-09-10 | sans statut | autre | Ce que le calage du volume par le bilan suppose vraiment, et ce qu'il coûte
+- R98 | 2026-09-10 | sans statut | autre | L'hiver observé sur lequel le modèle s'entraîne est lui-même une reconstruction, et elle est bien plus plate que les mesures
+- R99 | 2026-09-10 | sans statut | autre | Jugé sur des mesures réelles, le défaut de platitude hivernale disparaît dans sept régions sur huit
+- R100 | 2026-09-10 | sans statut | autre | La seconde règle du verdict de forme n'est PAS un artefact
+- R101 | 2026-09-15 | ÉTABLI | données | Le double comptage des rejets portait presque toute la dissymétrie du fichier de prélèvements
+- R102 | 2026-09-15 | ÉTABLI | routage | L'ancrage géométrique du routage corrige les pointes et dégrade tout le reste
+- R103 | 2026-09-15 | ÉTABLI | routage | Le correctif de la longueur des lacs, écrit le 3 septembre, n'a jamais atteint les données
+- R104 | 2026-09-15 | ÉTABLI | autre | Le biais de volume du modèle est organisé par le matériau parental, que le modèle ne reçoit pas
+- R105 | 2026-09-15 | ÉTABLI | autre | Le rabotage des pointes n'existe que dans les basses-terres ; ailleurs le modèle est trop nerveux
+- R106 | 2026-09-15 | ÉTABLI | perte | Le terme des variations d'un jour est le seul qui ne préfère jamais une série lissée
+- R107 | 2026-09-15 | ÉTABLI | neige-gel | Les plateaux d'hiver ne sont pas récompensés par la perte
+- R108 | 2026-09-15 | ÉTABLI | perte | Le terme des variations d'un jour règle les plateaux d'hiver et relève le KGE, au prix des pointes là où elles étaient bonnes
+- R109 | 2026-09-16 | ÉTABLI | autre | Les modèles de référence du 15 septembre et leur première tête de quantiles n'ont fait qu'un pas d'optimisation par époque
+- R110 | 2026-09-16 | ÉTABLI | autre | Le croisement de l'IRDA surestimait la couverture, et l'information du matériau parental est plus modeste qu'annoncé
+- R111 | 2026-09-17 | ÉTABLI | champ | SIIGSOL et l'indice d'humidité topographique sont en grande partie redondants avec les attributs du champ
+- R112 | 2026-09-17 | ÉTABLI | nappe | Les niveaux du réseau de suivi des eaux souterraines couvrent nos régions et portent une information que le débit n'a pas
+- R113 | 2026-09-18 | ÉTABLI | neige-gel | Le manteau simulé est juste en Outaouais, trop épais en Gaspésie et trop mince au Saguenay
+- R114 | 2026-09-18 | ÉTABLI | nappe | Le réservoir souterrain du modèle ne respire pas
+- R115 | 2026-09-18 | ÉTABLI | champ | La géologie du socle de SIGÉOM entre par le cadre commun, et sa lithologie n'est pas prédictible par les attributs actuels
+- R116 | 2026-09-18 | ÉTABLI | sol | La couche 3 du sol est saturée en permanence
+- R117 | 2026-09-18 | ÉTABLI | routage | En Outaouais, le temps de parcours du routage est collé à sa borne supérieure et retarde la crue de deux mois sur les grands tronçons
+- R118 | 2026-09-18 | ÉTABLI | neige-gel | Aucun réglage du drainage profond ne déplace la recharge vers le printemps ; la porte de gel est innocentée
+- R119 | 2026-09-18 | ÉTABLI | sol | Au plafond de sous-pas employé, le ruissellement de surface de la colonne est un artefact de discrétisation
+- R120 | 2026-09-18 | ÉTABLI | nappe | La saison de la recharge simulée est le négatif de la troncature de la boucle de sous-pas
+- R121 | 2026-09-18 | ÉTABLI | nappe | Ce n'est pas le temps de séjour de l'aquifère qui interdit le battement mesuré, c'est la forme de la recharge
+- R122 | 2026-09-18 | ÉTABLI | nappe | Une nappe libre branchée sur la recharge actuelle redresse le cycle, mais seule une recharge en impulsion le cale
+- R123 | 2026-09-18 | ÉTABLI | nappe | Les puits identifient la présence du mécanisme souterrain, pas la valeur de ses paramètres
+- R124 | 2026-09-19 | ÉTABLI | sol | La dose de percolation supprime aussi la troncature
+- R125 | 2026-09-19 | ÉTABLI | nappe | La couche 3 retient en permanence 289 à 465 mm d'eau gravitaire, et c'est la cause de la recharge inerte
+- R126 | 2026-09-19 | ÉTABLI | nappe | La nappe libre ne coûte rien au débit, et le couplage par étranglement ne peut rien guérir
+- R127 | 2026-09-19 | ÉTABLI | sol | Drainer l'eau gravitaire de la couche 3 fait tomber les trois défauts ensemble, au prix du volume
+- R128 | 2026-09-19 | ÉTABLI | nappe | Le réservoir souterrain n'était pas le problème, sa nourriture l'était
+- R129 | 2026-09-19 | ÉTABLI | sol | L'écoulement hypodermique du modèle n'existe pas
+- R130 | 2026-09-19 | ÉTABLI | sol | Il fallait trois pièces, et la troisième est une sortie latérale à la couche profonde
+- R131 | 2026-09-19 | ÉTABLI | sol | Le modèle de référence produit 86 pour cent de son débit en ruissellement de surface
+- R132 | 2026-09-19 | ÉTABLI | autre | Les trois chemins de l'eau entrent dans leurs plages, et la variabilité du débit s'effondre
+- R133 | 2026-09-19 | ÉTABLI | autre | L'indice d'écoulement de base observé vaut 0,58 et 0,54 ; le modèle en produit 0,10 et 0,13
+- R134 | 2026-09-19 | ÉTABLI | sol | Structure de variance mesurée sur les observations, et l'hypodermique rapide rend la nervosité
+- R135 | 2026-09-19 | ÉTABLI | routage | Le routage de l'Outaouais absorbe les trois quarts de la variabilité produite
+- R136 | 2026-09-19 | ÉTABLI | nappe | Configuration retenue
+- R137 | 2026-09-19 | ÉTABLI | nappe | Ce n'est pas la nappe libre qui fait respirer l'aquifère, c'est la recharge saisonnière
+- R138 | 2026-09-19 | ÉTABLI | autre | Optimiser sur le débit seul DÉGRADE activement la physique
+- R139 | 2026-09-19 | CADUC | sol | La géologie et les sols expliquent un dixième de la variance de l'indice d'écoulement de base
+- R140 | 2026-09-20 | RÉFUTÉ | nappe | La contrainte sur les niveaux de nappe
+- R141 | 2026-09-20 | RÉFUTÉ | routage | La colonne corrigée demande PLUS de retard de routage, non moins
+- R142 | 2026-09-20 | ÉTABLI | autre | Huit époques d'affinage donnent un résultat non reproductible
+- R143 | 2026-09-20 | ÉTABLI | autre | L'affinage de la physique corrigée est BISTABLE
+- R144 | 2026-09-20 | ÉTABLI | autre | La bistabilité de l'affinage est un artefact du pas d'optimisation, et le taux en cause est 5e-4, non 1e-4
+- R145 | 2026-09-20 | ÉTABLI | sol | La texture du sol prédit l'indice d'écoulement de base, la géologie du socle ne le fait pas
+- R146 | 2026-09-20 | ÉTABLI | autre | Le carré physique contre contrainte
+- R147 | 2026-09-20 | ÉTABLI | nappe | Les récessions observées réclament un réservoir NON LINÉAIRE, pas une pile de compartiments
+- R148 | 2026-09-20 | ÉTABLI | perte | Les contraintes auxiliaires coûtent trois centièmes de KGE et divisent par quatre la dispersion entre tirages
+- R149 | 2026-09-20 | ÉTABLI | nappe | Les attributs de terrain prédisent COMBIEN d'eau passe par le souterrain, pas à quelle vitesse elle revient
+- R150 | 2026-09-20 | ÉTABLI | perte | Le terme de pics PAIE le modèle pour aplatir, et le KGE est le seul terme qui l'en empêche
+- R151 | 2026-09-20 | ÉTABLI | perte | La perte voit un prélèvement, mais par le seul terme qui est à poids nul
+- R152 | 2026-09-20 | ÉTABLI | nappe | La contrainte sur les puits coûte au modèle de référence et rapporte à la physique corrigée
+- R153 | 2026-09-21 | ÉTABLI | autre | Le modèle de référence occupe à demeure le seul état où son schéma numérique ne converge pas
+- R154 | 2026-09-21 | ÉTABLI | perte | Trois termes de forme répondaient au SECOND ordre, donc presque aveugles aux petites erreurs
+- R155 | 2026-09-21 | ÉTABLI | autre | La loi en carré de la charge est une valeur centrale défendable, et l'exposant se mesure territoire par territoire
+- R156 | 2026-09-21 | ÉTABLI | perte | Audit de l'ORDRE de réponse de tous les termes
+- R157 | 2026-09-21 | ÉTABLI | perte | Les poids de la perte posés par équilibrage mesuré
+- R158 | 2026-09-21 | ÉTABLI | sol | Le champ apprend un plafond qui varie, mais par la POSITION et non par la texture
+- R159 | 2026-09-21 | ÉTABLI | autre | Aucune covariable disponible ne prédit la variation INTRA-territoriale de l'écoulement de base
+- R160 | 2026-09-21 | ÉTABLI | champ | L'indice d'écoulement de base n'est pas une observation mais une sortie de filtre, et tout ce qui en dépend finement s'effondre quand on change de filtre
+- R161 | 2026-09-21 | ÉTABLI | autre | Seule la recette équilibrée pousse vers l'écoulement de base ; mesuré en une passe avant-arrière
+- R162 | 2026-09-21 | ÉTABLI | nappe | La recharge est identifiable en PHASE et en ordre de grandeur, pas en valeur ni en répartition spatiale
+- R163 | 2026-09-21 | ÉTABLI | nappe | La fluctuation de nappe est reproduite SANS avoir été mise dans la perte
+- R164 | 2026-09-21 | ÉTABLI | perte | Un terme sur la vitesse de vidange, seul à identifier la partition sans passer par le volume
+- R165 | 2026-09-21 | ÉTABLI | perte | Cinq poids de perte déclarés, imprimés, et jamais posés sur la perte
+- R166 | 2026-09-21 | ÉTABLI | perte | Le bilan de perte mélangeait des sommes et des moyennes, d'un facteur deux cents
+- R167 | 2026-09-21 | ÉTABLI | neige-gel | NEISIM arbitre la neige là où le réseau au sol se tait, et désigne un seul territoire fautif
+- R168 | 2026-09-21 | ÉTABLI | perte | La recette de perte équilibrée perd à l'entraînement, y compris sur ce pour quoi elle était faite
+- R169 | 2026-09-21 | RÉFUTÉ | perte | Le KGE monte et la partition de l'eau se dégrade, sur cinq modèles de la même lignée
+- R170 | 2026-09-22 | ÉTABLI | neige-gel | La contrainte de neige à 6 % de la perte ne déplace pas le manteau d'un millimètre
+- R171 | 2026-09-22 | ÉTABLI | perte | Aux poids de la ronde, les contraintes auxiliaires n'empêchent pas la dérive, elles empêchent l'apprentissage
+- R172 | 2026-09-22 | ÉTABLI | neige-gel | NEISIM ne gagne rien en identifiabilité là où le réseau au sol existe, et tout là où il n'existe pas
+- R173 | 2026-09-22 | ÉTABLI | autre | Toutes observations confondues, l'Outaouais porte environ 28 directions indépendantes, et les produits sur grille en donnent 4
+- R174 | 2026-09-22 | sans statut | autre | Les trois produits sur grille n'ajoutent AUCUNE direction à ce que portent les trois réseaux de points
+- R175 | 2026-09-22 | ÉTABLI | autre | L'affaissement de l'indice d'écoulement de base est aux trois quarts une réponse du FILTRE à la variabilité
+- R176 | 2026-09-22 | ÉTABLI | autre | L'altimétrie SWOT porte plus du double de l'information indépendante de tout ce qui est employé aujourd'hui
+- R177 | 2026-09-22 | ÉTABLI | autre | Les trois leviers, mesurés contre un témoin identique
+- R178 | 2026-09-22 | ÉTABLI | champ | Dix des quarante-trois champs du NeRF n'ont AUCUNE influence sur aucune observation
+- R179 | 2026-09-22 | ÉTABLI | champ | Déduire la capacité au champ de la courbe imposée ne coûte rien
+- R180 | 2026-09-22 | ÉTABLI | sol | La courbe de rétention imposée par la loi des ancrages n'est pas une propriété de texture
+- R181 | 2026-09-22 | ÉTABLI | autre | Le rang effectif ne permet pas de comparer des sources, le témoin de bruit le montre
+- R182 | 2026-09-22 | ÉTABLI | données | La recette de la ronde apprend de nouveau une fois GRACE éteint
+- R183 | 2026-09-23 | ÉTABLI | nappe | Un poids de puits mesuré sur un territoire prend la moitié de la perte sur un autre
+- R184 | 2026-09-23 | ÉTABLI | nappe | La classe de drainage prédit la part souterraine du débit aussi bien que la texture, d'un seul attribut, là où elle existe
+- R185 | 2026-09-23 | ÉTABLI | nappe | Le terme des puits transfère à des puits jamais vus, et le paie en débit sur une année d'entraînement
+- R186 | 2026-09-23 | ÉTABLI | nappe | Seule la classe de drainage établie au terrain prédit la part souterraine ; ni la classe photo-interprétée, ni les propriétés hydrauliques tabulées
+- R187 | 2026-09-24 | RÉFUTÉ | sol | La classe de drainage de terrain ne se reconstruit pas à partir des couches disponibles
+- R188 | 2026-09-24 | ÉTABLI | sol | Le champ spatial reçoit une texture qui ne prédit rien, et la texture qui prédit n'y entre pas
+- R189 | 2026-09-25 | ÉTABLI | champ | Les dix-huit attributs SIIGSOL donnés au champ font diverger l'apprentissage une graine sur deux
+- R190 | 2026-09-25 | ÉTABLI | autre | Le banc rapide est bistable par lui-même
+- R191 | 2026-09-25 | ÉTABLI | nappe | La texture SoilGrids, produit mondial prédit au 250 m, ne prédit pas la part souterraine ; la texture SIIGSOL, produit québécois prédit au 100 m, la prédit
+- R192 | 2026-09-25 | ÉTABLI | données | Prélèvements et rejets réingérés depuis la reconstruction corrigée d'io-eau
+- R193 | 2026-09-25 | ÉTABLI | champ | Tri de toutes les covariables par gradient boosting
+- R194 | 2026-09-25 | ÉTABLI | nappe | La position seule prédit la part souterraine d'un territoire tenu de côté mieux que tous les attributs du champ
+- R195 | 2026-09-25 | ÉTABLI | champ | L'instabilité du banc rapide vient des têtes à taux multiplié, pas de la position ni du taux commun
+- R196 | 2026-09-26 | ÉTABLI | champ | Au taux commun, les graines convergent vers des plateaux différents
+- R197 | 2026-09-26 | ÉTABLI | sol | Le gradient explose à travers l'humidité du sol
+- R198 | 2026-09-28 | ÉTABLI | sol | Le schéma semi-implicite du sol rend l'apprentissage reproductible
+- R199 | 2026-09-28 | ÉTABLI | sol | Sur le banc corrigé, la texture SIIGSOL dans le champ gagne un centième de KGE, avec la même reproductibilité
+- R200 | 2026-09-28 | ÉTABLI | sol | Avec le schéma de sol corrigé, des graines différentes retrouvent les mêmes cartes de paramètres ; avant, leurs cartes étaient sans rapport
+- R201 | 2026-09-28 | ÉTABLI | routage | En Outaouais, le correctif rend le sol identifiable mais le routage reste libre et porte la dispersion restante
+- R202 | 2026-09-28 | ÉTABLI | évaporation | Sur la Châteauguay, il n'y a pas de surplus de précipitation à absorber
+- R203 | 2026-09-28 | ÉTABLI | évaporation | MOD16 en niveau par tronçon ferme le volume et rend à chaque paramètre son rôle ; le mode « bassin » n'est pas un mode de niveau
+- R204 | 2026-09-28 | ÉTABLI | sol | Le ruissellement d'été du banc rapide est un artefact de sa boucle de sous-pas tronquée ; à 64 sous-pas l'étiage d'été est à peu près juste
+- R205 | 2026-09-28 | ÉTABLI | routage | Geler le routage de Muskingum à une valeur uniforme rend le sous-bassin de l'Outaouais reproductible, et le KGE monte
+- R206 | 2026-09-28 | ÉTABLI | évaporation | La phénologie se cale sur l'indice foliaire MODIS sans simulation, et la photopériode l'emporte sur les degrés-jours pour l'automne
+- R207 | 2026-09-28 | ÉTABLI | évaporation | La formule de Linacre inverse la saison de l'évapotranspiration ; Penman en reproduit la forme
+- R208 | 2026-09-28 | ÉTABLI | évaporation | Penman avec la phénologie calée sur MODIS corrige l'automne et l'hiver sans rien perdre au printemps ni à l'été
+- R209 | 2026-09-28 | ÉTABLI | neige-gel | La porte de gel tout ou rien fait ruisseler la pluie de novembre ; une porte continue la rend au sol
+- R210 | 2026-09-28 | ÉTABLI | neige-gel | Physique de la ronde, schéma semi-implicite, Penman, phénologie calée sur MODIS et porte de gel continue
+- R211 | 2026-09-28 | ÉTABLI | neige-gel | En Outaouais, les trois corrections ne se transfèrent pas telles quelles
+- R212 | 2026-09-28 | ÉTABLI | neige-gel | Aucune des trois portes de gel ne convient aux deux bassins, et l'opposition tient sur les seuls jours mesurés
+- R213 | 2026-09-29 | ÉTABLI | données | L'exposant de vidange d'un sous-bassin n'est pas celui de son territoire, et il change avec la saison
+- R214 | 2026-09-29 | ÉTABLI | autre | La part de feuillus d'un tronçon prédit l'amplitude de la chute foliaire MODIS en Outaouais ; en Montérégie tout tombe et rien ne contraste
+- R215 | 2026-09-29 | ÉTABLI | perte | Le plancher d'étiage d'été n'est pas général, et le terrain ne prédit le soutien d'août qu'à 9 %
+- R216 | 2026-09-29 | ÉTABLI | champ | Le bassin réel retient 70 % de la pluie de septembre-octobre partout, et cette rétention ne suit aucun attribut de terrain
+- R217 | 2026-09-29 | ÉTABLI | nappe | Août se règle par la nappe, pas par le sol
+- R218 | 2026-09-29 | ÉTABLI | nappe | Le terme de soutien d'étiage ne remonte pas août
+- R219 | 2026-09-29 | ÉTABLI | évaporation | La phénologie ne doit s'appliquer qu'aux classes qui perdent leurs feuilles
+- R220 | 2026-09-29 | ÉTABLI | sol | L'exposant de Boussinesq uniforme est gratuit ; c'est le plafond de percolation qui achète le stockage saisonnier en aplatissant la réponse journalière
+- R221 | 2026-09-29 | ÉTABLI | neige-gel | La porte de gel sous la neige relève l'hiver de l'Outaouais et détruit la Châteauguay ; le partage vertical-latéral de la couche profonde ne lève pas l'aplat...
+- R222 | 2026-09-29 | ÉTABLI | évaporation | Recette retenue entraînée
+- R223 | 2026-09-29 | ÉTABLI | sol | Une sortie latérale profonde en puissance de l'excès, à l'échelle de quelques millimètres, rend les pointes que le plafond de percolation avait prises, en ga...
+- R224 | 2026-09-29 | ÉTABLI | neige-gel | La pluie sur sol gelé fait monter le débit 1,8 fois plus, sur 83 % des stations et sur les deux sous-bassins du banc ; la règle tout ou rien est fausse en am...
+- R225 | 2026-09-29 | ÉTABLI | champ | Entraînée, la sortie latérale en puissance relève toutes les saisons de l'Outaouais sur les jours mesurés et donne à la Châteauguay un hiver à 0,90, mais ell...
+- R226 | 2026-09-29 | ÉTABLI | neige-gel | Entraînée, la porte de gel continue active sous la neige aplatit l'Outaouais et ne change rien à la Châteauguay
+- R227 | 2026-09-29 | ÉTABLI | perte | Sortie latérale en puissance et plafond à 2 mm/j, entraînés
+- R228 | 2026-09-29 | ÉTABLI | routage | Sur un troisième sous-bassin riche en lacs, toutes les recettes sont plates
+- R229 | 2026-09-30 | ÉTABLI | perte | Recette de la nuit du 29 au 30 septembre, entraînée avec la loi bornée
+- R230 | 2026-09-30 | ÉTABLI | routage | La pluie d'été de CaSR n'explique pas le surplus d'été
+- R231 | 2026-09-30 | ÉTABLI | évaporation | Sur les années jamais vues 2020-2024, la recette de la nuit relève toutes les corrélations saisonnières des deux bassins ; le KGE ne suit pas, égal en Outaou...
+- R232 | 2026-09-30 | ÉTABLI | évaporation | Avec MOD16 en forme, la recette de la nuit passe de 0,59 à 0,80 de KGE sur les années jamais vues de la Châteauguay, l'hiver de 0,40 à 0,79
+- R233 | 2026-09-30 | ÉTABLI | perte | Les prélèvements réels ne changent presque rien à l'étiage simulé ; un prélèvement de test de 5 % du débit moyen laisse une signature vingt fois plus grande ...
+- R234 | 2026-09-30 | ÉTABLI | nappe | Le plancher d'étiage se règle par la nappe, et chaque bassin veut un réglage différent
+- R235 | 2026-09-30 | ÉTABLI | nappe | Les puits, en corrélation mensuelle, ne séparent pas les réglages de nappe que le débit ne sépare pas non plus ; et ces réglages sont des constantes, que rie...
+- R236 | 2026-09-30 | ÉTABLI | évaporation | En mode rapide, le terme MOD16 centré laisse le volume libre
+- R237 | 2026-09-30 | ÉTABLI | nappe | Rendus apprenables, la conductance, l'extraction et l'exposant de la nappe ne bougent pas sous les termes de débit, terme d'étiage compris
+- R238 | 2026-09-30 | sans statut | autre | Le pilote régional tourne à zéro époque avec la configuration complète du 30 septembre et pose chaque pièce déclarée ; deux défauts qui auraient faussé un la...
+- R239 | 2026-09-30 | ÉTABLI | nappe | L'ancre de récession mesurée par station, pente et ordonnée, ne corrige pas l'étiage
+- R240 | 2026-09-30 | ÉTABLI | routage | Après un orage d'été, le modèle produit l'eau mais le débit simulé à l'exutoire ne monte presque pas
+- R241 | 2026-09-30 | ÉTABLI | routage | Routage court entraîné
+- R242 | 2026-09-30 | ÉTABLI | routage | En mode rapide, ni le terme sur les logarithmes du débit ni le routage libre ne déplacent l'étiage
+- R243 | 2026-09-30 | ÉTABLI | routage | Avec le taux des têtes du champ relevé et l'étiage dans la perte, l'étiage de l'Outaouais est rendu en mode rapide ; et le banc ignorait l'initialisation du ...
+- R244 | 2026-09-30 | ÉTABLI | routage | Sur la longue fenêtre, le taux des têtes × 100 et le routage à deux sous-pas précipitent le temps de transfert dans un état absorbant sous 7,5 h ; premier la...
+- R245 | 2026-09-30 | ÉTABLI | routage | Sur les années jamais vues 2020-2024, la perte d'étiage corrige l'étiage de l'Outaouais ; le routage libre à sous-pas fins s'effondre sur une heure et abîme ...
+- R246 | 2026-10-01 | ÉTABLI | routage | Au routage du pilote aussi, le temps de transfert de l'Outaouais s'effondre sur sa borne basse et l'été se dégrade ; au poids actuel, la perte d'étiage coûte...
+- R247 | 2026-10-01 | RÉFUTÉ | routage | À routage gelé à 24 h, l'effet de la perte d'étiage sur l'Outaouais dépend de la graine
+- R248 | 2026-10-01 | ÉTABLI | perte | Divisée par 3, la perméabilité de surface rend exactement la réponse observée aux orages d'été, sans entraînement ; mais elle gonfle le volume d'été de moitié
+- R249 | 2026-10-01 | ÉTABLI | routage | Entraîné avec la perméabilité de surface divisée par 3, le champ spatial annule la division
+- R250 | 2026-10-01 | sans statut | neige-gel | Le gel des sorties du champ ne tenait pas en départ à chaud ; corrigé par un gel par valeur. Le premier départ à chaud, KGE 0,762, n'est pas interprétable su...
+- R251 | 2026-10-01 | ÉTABLI | neige-gel | Surface imposée moins perméable, départ à chaud
+- R252 | 2026-10-01 | ÉTABLI | neige-gel | Audit des 43 sorties du champ sur les trois modèles de référence
+- R253 | 2026-10-01 | ÉTABLI | neige-gel | La fonte ramenée au calage rend le manteau mais ni l'hiver ni la crue ; ralentir la nappe ne retient pas l'automne ; la constante latérale d'environnement es...
+- R254 | 2026-10-01 | ÉTABLI | neige-gel | Le banc de sous-bassin ne lisait pas la neige du pilote
+- R255 | 2026-10-01 | ÉTABLI | sol | Le surplus de volume du modèle réentraîné est porté par certaines années ; la pluie d'été de CaSR est 15 % au-dessus des stations au sol en moyenne, mais ell...
+- R256 | 2026-10-01 | ÉTABLI | données | Le forçage utilisé depuis juillet, décrachiné puis recalé sur Budyko, gonfle de 24 % les grosses pluies d'été ; le CaSR brut colle aux stations et règle les ...
+- R257 | 2026-10-01 | ÉTABLI | perte | Huit sorties du champ en borne dure passées en borne douce, bornes dans une table unique remplaçable par le TOML ; la validation calcule enfin la perte et le...
+- R258 | 2026-10-02 | ÉTABLI | perte | Après entraînement, à réglages égaux, le CaSR brut divise par deux à trois l'excès d'été et d'automne et ramène le volume à 1 à 5 %, pour 0,02 à 0,03 de KGE ...
+- R259 | 2026-10-02 | ÉTABLI | perte | Le modèle n'a pas régressé
+- R260 | 2026-10-02 | sans statut | évaporation | Hors du calage d'Hydrotel, la colonne n'évaporait que la part de sol fois l'ET calculée
+- R261 | 2026-10-02 | ÉTABLI | routage | Le banc de sous-bassin rapportait le stock des lacs à l'aire drainée du nœud, 37 fois la surface du plan d'eau
+- R262 | 2026-10-02 | ÉTABLI | routage | Sur le bassin à lacs du Saint-Laurent nord-ouest, la seule surface des lacs fait passer le minimum de sept jours de 2,51 à 1,15 fois l'observé et le KGE 2024...
+- R263 | 2026-10-02 | ÉTABLI | perte | Avec les trois corrections du jour, le banc entraîné rend l'été et l'étiage de l'Outaouais
+- R264 | 2026-10-02 | ÉTABLI | routage | Freiner la transpiration par la température du sol, continûment, ramène l'ET annuelle du bassin à lacs sur MOD16 et le KGE 2024 de 0,63 à 0,75 en passe avant...
+- R265 | 2026-10-02 | ÉTABLI | routage | Faire voir le couvert nival à Penman réduit l'ET d'hiver et de printemps et porte le KGE 2024 du bassin à lacs de 0,63 à 0,69 ; combiné au frein du sol froid...
+- R266 | 2026-10-02 | ÉTABLI | données | Le déficit de mai-juillet est partagé par Hydrotel calé
+- R267 | 2026-10-02 | ÉTABLI | routage | Sur le bassin du Saint-Laurent nord-ouest, la rivière observée garde 30 à 50 % plus d'eau que meandre deux à trois semaines après la fin de la fonte, alors q...
+- R268 | 2026-10-02 | ÉTABLI | routage | Un réservoir de lacs hors réseau replace la crue du bassin 052805
+- R269 | 2026-10-02 | ÉTABLI | routage | Entraînés deux époques, les lacs hors réseau gardent le calendrier de la crue du bassin 052805 mais laminent trop les orages d'été sur les deux bassins ; k e...
+- R270 | 2026-10-02 | ÉTABLI | routage | Partie d'une part traversante faible avec un taux fort, l'apprentissage monte la part à 69 % sur 052805, mais la vidange des lacs s'effondre à 0,0003 sur l'O...
+- R271 | 2026-10-02 | ÉTABLI | routage | Avec un temps de séjour borné, les lacs hors réseau apprennent des valeurs stables et différentes par bassin
+- R272 | 2026-10-02 | ÉTABLI | évaporation | Sur 052805, l'ET trop basse du modèle entraîné vient d'un K_c resté à 0,63 alors que le KGE, l'étiage et le biais de volume poussent tous à le monter
+- R273 | 2026-10-02 | sans statut | évaporation | DÉFAUT DU TERME MOD16 CENTRÉ, dans le trainer commun au banc et au pilote
+- R274 | 2026-10-03 | ÉTABLI | routage | Avec le centrage corrigé, les lacs hors réseau apprennent une part traversante modeste (30 % sur 052805, 21 % sur l'Outaouais) et un séjour de 10 à 12 jours ...
+- R275 | 2026-10-03 | ÉTABLI | perte | À deux époques depuis zéro, le niveau d'ET et l'étiage du banc dépendent de la graine plus que de tout mécanisme essayé cette semaine
+- R276 | 2026-10-03 | ÉTABLI | perte | Têtes au taux commun, initialisation par la littérature, huit époques, centrage corrigé
+- R277 | 2026-10-03 | ÉTABLI | routage | Troisième graine de la configuration de R276
+- R278 | 2026-10-03 | ÉTABLI | neige-gel | Le terme MOD16 centré tire K_c vers le bas à cause des mois enneigés
+- R279 | 2026-10-03 | RÉFUTÉ | routage | Dans la configuration reproductible de R276, les lacs hors réseau dégradent le modèle entraîné sur deux graines
+- R280 | 2026-10-03 | ÉTABLI | neige-gel | Entraîné avec le terme MOD16 pondéré hors neige, le modèle de 052805 ferme le bilan (ET 1,42 contre 1,41 pour P − Q observé) et gagne partout
+- R281 | 2026-10-04 | ÉTABLI | neige-gel | Sur trois graines (052805) et deux graines (Outaouais), le terme MOD16 pondéré hors neige fixe le niveau d'ET au bilan observé et divise par sept sa dispersi...
+- R282 | 2026-10-04 | ÉTABLI | neige-gel | CORRIGE R281
+- R283 | 2026-10-04 | ÉTABLI | neige-gel | Taux de départ réduit de 5e-4 à 2e-4 au banc
+- R284 | 2026-10-04 | ÉTABLI | neige-gel | Référence convergée du banc
+- R285 | 2026-10-04 | ÉTABLI | routage | L'excès d'étiage du modèle convergé vient de l'eau libre
+- R286 | 2026-10-04 | ÉTABLI | évaporation | Réentraînée avec l'évaporation de l'eau libre par temps sec, la référence convergée garde son KGE et corrige l'étiage sur les deux bassins
+- R287 | 2026-10-04 | RÉFUTÉ | évaporation | Faire passer la pluie nette sur l'eau libre par un réservoir, avec l'évaporation prise dans ce seul stock, défait le gain d'étiage de R286
+- R288 | 2026-10-04 | sans statut | routage | DÉFAUT
+- R289 | 2026-10-04 | ÉTABLI | évaporation | Montérégie (sous-bassin 030905, 0,8 % d'eau libre)
+- R290 | 2026-10-04 | ÉTABLI | neige-gel | Au pilote régional, le poids hors neige et l'évaporation de l'eau libre améliorent un peu l'étiage (Q7min médian 1,22 → 1,12 aux 16 stations) mais les deux b...
+- R291 | 2026-10-04 | ÉTABLI | routage | Le temps de transfert juste dépend du bassin
+- R292 | 2026-10-04 | ÉTABLI | données | L'excès de débit du modèle régional n'est pas un artefact des débits d'hiver reconstruits
+- R293 | 2026-10-05 | ÉTABLI | perte | Prolongé de huit époques (seize en tout), le modèle régional de l'Outaouais passe à 0,705 de KGE médian aux 16 stations et règle son volume d'été (août-septe...
+- R294 | 2026-10-05 | ÉTABLI | neige-gel | Au pilote régional aussi, le choix par la validation coûte cher
+- R295 | 2026-10-05 | ÉTABLI | neige-gel | Relever le seuil pluie-neige ne règle pas l'excès d'hiver du modèle régional
+- R296 | 2026-10-05 | ÉTABLI | routage | Le drainage agricole déclaré (Hooghoudt sur la couche 2, part drainée des terres agricoles) rend la Montérégie reproductible
+- R297 | 2026-10-05 | ÉTABLI | routage | Une tête linéaire du temps de transfert sur les seize attributs du tronçon, à taux propre (× 100) et routage à 24 sous-pas d'une heure, apprend vraiment
+- R298 | 2026-10-05 | ÉTABLI | routage | Tête du temps de transfert et drainage agricole ensemble, Montérégie, graine 1234
+- R299 | 2026-10-05 | ÉTABLI | routage | Sur deux graines par bassin, le temps de transfert appris par le terrain l'emporte
+- R300 | 2026-10-05 | ÉTABLI | routage | Au pilote régional, la tête du temps de transfert au taux du banc (× 100) déstabilise le modèle en une époque
+- R301 | 2026-10-05 | ÉTABLI | perte | Le modèle régional convergé est extrêmement sensible
+- R302 | 2026-10-05 | ÉTABLI | champ | L'excès régional des bassins du nord est un défaut de régionalisation, pas de physique
+- R303 | 2026-10-05 | ÉTABLI | évaporation | Le champ régional n'est pas trop géographique dans l'ensemble (les attributs portent 60 à 98 % de la variation entre tronçons), mais il a appris pour K_c un ...
+- R304 | 2026-10-05 | ÉTABLI | évaporation | Recalculé sans position, à poids figés, K_c baisse partout et le volume monte au sud comme au nord (040110 1,00 → 1,14 ; 040841 1,42 → 1,41 ; KGE médian 0,75...
+- R305 | 2026-10-05 | ÉTABLI | routage | Narval reproduit le poste à la quatrième décimale ; l'écart du premier contrôle (0,7497 contre 0,7550) venait de la base de l'Outaouais d'Ubuntu, restée à l'...
+- R306 | 2026-10-05 | sans statut | routage | Au pilote régional, la tête du temps de transfert était remise à zéro par le départ à chaud
+- R307 | 2026-10-05 | ÉTABLI | évaporation | Sur le bassin 040841, le plus excédentaire du nord (volume 1,32 fois l'observé), les quatre cibles de la perte poussent K_c vers le haut sous le modèle régio...
+- R308 | 2026-10-05 | ÉTABLI | données | Tous les modèles ont été entraînés et validés SANS prélèvements ni rejets
+- R309 | 2026-10-05 | ÉTABLI | évaporation | À chaque lancement, la première époque fait chuter K_c du champ régional (0,72 → 0,41 sur l'Outaouais en une époque d'affinage, 1,0 → 0,34 au départ à froid)...
+- R310 | 2026-10-06 | ÉTABLI | évaporation | Le terme MOD16 centré du pilote pousse K_c vers le bas partout, avec une force cinquante fois supérieure à celle de tous les autres termes réunis
+- R311 | 2026-10-06 | ÉTABLI | évaporation | CORRIGE R309 ET R310
+- R312 | 2026-10-06 | ÉTABLI | évaporation | Le code corrigé supprime la chute de première époque, mais K_c dérive encore vers le bas, plus vite au nord ; la poussée vient des bassins trop nerveux, où l...
+- R313 | 2026-10-06 | ÉTABLI | évaporation | Réentraîné avec les deux correctifs (prélèvements dans l'entraînement, référence du terme MOD16), le modèle régional de l'Outaouais gagne 0,04 de KGE et ramè...
+- R314 | 2026-10-06 | ÉTABLI | sol | Le modèle corrigé reproduit l'indice d'écoulement de base des bassins ordinaires de l'Outaouais à 0,05 près, mais plafonne vers 0,60 là où l'observation atte...
+- R315 | 2026-10-06 | ÉTABLI | champ | Les dépôts quaternaires du SIGEOM distinguent en partie les bassins à fort écoulement de base de l'Outaouais (040840
+- R316 | 2026-10-06 | ÉTABLI | neige-gel | L'excès d'hiver du modèle corrigé a deux mécanismes distincts
+- R317 | 2026-10-06 | ÉTABLI | routage | La Montérégie entière, recette du socle et code corrigé, sort à 0,549 de KGE médian aux 23 stations sur 2022-2024, volume juste (1,04) mais étés à moitié vid...
+- R318 | 2026-10-06 | ÉTABLI | neige-gel | Une porte de gel sur la vidange de la nappe (débit de référence multiplié par 0,3 quand le gel atteint 30 cm) ramène l'hiver des bassins du nord sur l'observ...
+- R319 | 2026-10-06 | ÉTABLI | neige-gel | CORRIGE LA LECTURE DE R316 AU SUD
+- R320 | 2026-10-06 | ÉTABLI | neige-gel | La sublimation de Kuzmin, rejetée le 22 août sous l'ancien forçage parce qu'elle effondrait le manteau (R36), ramène sous CaSR brut le manteau du nord exacte...
+- R321 | 2026-10-06 | ÉTABLI | données | CaSR brut n'est pas juste partout ni en toute saison
+- R322 | 2026-10-06 | ÉTABLI | perte | Chaîne provinciale, code corrigé, dernière époque, 2022-2024
+- R323 | 2026-10-06 | ÉTABLI | routage | Le remède du banc ne se transfère PAS à la Montérégie entière
+- R324 | 2026-10-06 | ÉTABLI | neige-gel | Gaspésie, code corrigé, arrêt anticipé à l'époque 13
+- R325 | 2026-10-07 | ÉTABLI | données | CORRIGE R321
+- R326 | 2026-10-07 | ÉTABLI | sol | L'été à moitié vide de la Montérégie n'est pas un déficit de ligne de base mais d'événements
+- R327 | 2026-10-07 | ÉTABLI | routage | Un bassin de l'Outaouais recevait +19 L/s (jusqu'à 99) sans point visible
+- R328 | 2026-10-07 | ÉTABLI | données | En Montérégie, CaSR brut manque surtout les gros jours de pluie d'été
+- R329 | 2026-10-07 | ÉTABLI | sol | L'été à moitié vide de la Montérégie EXISTE AVANT TOUT APPRENTISSAGE
+- R330 | 2026-10-07 | RÉFUTÉ | sol | L'excès d'infiltration sous-journalier (hortonien, canal de durée d'orage ou excès horaire réel de CaSR) est RÉFUTÉ depuis juin 2026 et ne se rejoue pas
+- R331 | 2026-10-07 | ÉTABLI | évaporation | Saint-Laurent sud-ouest, code corrigé, recette du socle sans MOD16 ni GRACE (sa base ne les porte pas), seize époques, dernière époque
+- R332 | 2026-10-07 | RÉFUTÉ | perte | La sublimation activée (`ETL_SUBLIM=1`) réentraînée sur l'Outaouais entier, recette du socle, seize époques, dernière époque
+- R333 | 2026-10-07 | ÉTABLI | neige-gel | Porte de gel de la nappe (`ETL_NAPPE_GEL=0.3`) avec sublimation, réentraînée sur l'Outaouais entier, seize époques, dernière époque
+- R334 | 2026-10-08 | RÉFUTÉ | routage | Les attributs de dépôts quaternaires SIGEOM dans le champ spatial (`ETL_ATTRIBUTS_DEPOTS=1`, six colonnes) ne changent rien d'identifiable
+- R335 | 2026-10-08 | ÉTABLI | évaporation | L'été vide de la Montérégie N'EST PAS le forçage
+- R336 | 2026-10-08 | ÉTABLI | évaporation | Réduire l'évaporation uniformément remplit l'été de la Montérégie mais déborde partout ailleurs
+- R337 | 2026-10-08 | ÉTABLI | évaporation | Comment Hydrotel obtient l'été de la Montérégie
+- R338 | 2026-10-08 | ÉTABLI | évaporation | TABLE PROVINCIALE
+- R339 | 2026-10-08 | ÉTABLI | évaporation | LA ZONE RACINAIRE N'EST JAMAIS LIMITÉE EN EAU
+- R340 | 2026-10-08 | RÉFUTÉ | évaporation | Ramener les conductivités profondes à la littérature ne sèche pas la zone racinaire
+- R341 | 2026-10-08 | ÉTABLI | évaporation | La demande n'est pas le levier
+- R342 | 2026-10-08 | ÉTABLI | sol | Les drains de Hooghoudt déclarés rendent l'eau d'été en passe avant, mais sous la mauvaise forme, et l'entraînement les éteint
+- R343 | 2026-10-08 | ÉTABLI | évaporation | Vidanger l'eau gravitaire de la deuxième couche en UN jour est la première variante qui RELÈVE la corrélation en Montérégie
+- R344 | 2026-10-08 | ÉTABLI | perte | Ce qu'un jour de décalage coûte sur les hydrogrammes observés eux-mêmes
+- R345 | 2026-10-08 | ÉTABLI | sol | La constante de la vidange rapide de la couche 2 ne règle pas le volume et dégrade la forme en s'allongeant
+- R346 | 2026-10-08 | ÉTABLI | sol | Les drains de Hooghoudt déclarés ne peuvent pas rendre une réponse d'événement
+- R347 | 2026-10-08 | ÉTABLI | évaporation | Le chemin d'événement restreint aux terres cultivées (sortie en un jour de l'eau gravitaire de la deuxième couche, `cover = "agri"`, part 1,0, passe avant) g...
+- R348 | 2026-10-08 | ÉTABLI | évaporation | L'éponge de la deuxième couche n'est identifiable que par les PUITS, pas par GRACE
+- R349 | 2026-10-08 | ÉTABLI | sol | La pédologie SIIGSOL contraste la plaine argileuse que PHYSITEL ne voit pas, et les conductivités apprises lui sont CONTRAIRES
+- R350 | 2026-10-08 | ÉTABLI | nappe | Le terme des puits ne peut pas tenir la conductivité profonde contre l'hydrogramme
+- R351 | 2026-10-09 | ÉTABLI | évaporation | Borné par la texture SIIGSOL (facteur 3), l'optimiseur enlève l'éponge mais garde l'été vide
+- R352 | 2026-10-09 | ÉTABLI | évaporation | Pourquoi le sud de l'Outaouais fonctionne et pas la Montérégie
+- R353 | 2026-10-09 | RÉFUTÉ | neige-gel | RÉFUTE l'hypothèse d'un excès de printemps qui bloquerait l'été en Montérégie
+- R354 | 2026-10-09 | ÉTABLI | perte | Les prélèvements déclarés réingérés le 8 octobre ne bougent pas l'étiage de la Montérégie (minimum de sept jours 1,46 à 1,42 fois l'observé, KGE 0,549 inchan...
+- R355 | 2026-10-09 | ÉTABLI | évaporation | L'ÉTÉ DE LA MONTÉRÉGIE N'EST PAS BIAISÉ SUR 25 ANS
+- R356 | 2026-10-09 | ÉTABLI | neige-gel | Sans amplitude saisonnière de fonte, le modèle entraîné de la Montérégie gagne 0,034 de KGE en passe avant
+- R357 | 2026-10-09 | ÉTABLI | perte | Périodes déclarées dans le TOML (`[period]`) et KGE par année dans l'évaluation ; le découpage JOINT_SPLIT, lu à l'import de `joint_data`, était ignoré quand...
+- R358 | 2026-10-09 | ÉTABLI | sol | Le réseau et les cartes physiques de la Montérégie ne sont pas brisés
+- R359 | 2026-10-09 | ÉTABLI | évaporation | CLÔT LA RECHERCHE D'UN DÉFAUT PROPRE À LA MONTÉRÉGIE
+- R360 | 2026-10-09 | ÉTABLI | évaporation | L'excès de volume de 6 à 17 % n'est pas du bruit, c'est une évapotranspiration annuelle trop basse
+- R361 | 2026-10-09 | ÉTABLI | évaporation | L'ancrage annuel de l'ET (`MEANDRE_W_ET_NIVEAU`, rapport par nœud de l'ET simulée moyenne de l'époque précédente à la moyenne MOD16 de la période d'entraînem...
+- R362 | 2026-10-09 | ÉTABLI | sol | L'humidité du sol satellitaire C3S (ESA CCI combinée, 0,25°, 2005-2024) ne montre qu'un faible assèchement d'été et ne départage pas les variantes de sol
+- R363 | 2026-10-09 | ÉTABLI | évaporation | La configuration du 8 octobre (bornes de conductivité par texture, ancrage annuel de l'ET, entraînement 2000-2015) perd contre le témoin du 6 octobre sur la ...
+- R364 | 2026-10-09 | ÉTABLI | sol | Le plafond de percolation de la couche 3 (2 mm/j uniforme) est le levier le plus fort de l'étiage en passe avant, mais sa valeur préférée change d'un territo...
+- R365 | 2026-10-09 | ÉTABLI | nappe | DÉFAUTS DE LA PERTE D'ENTRAÎNEMENT
+- R366 |  | RETIRÉ | données | Modèle figé au 10 octobre (décision d'Essi, 2026-10-10, 17 h 30)
+- R367 | 2026-10-11 | ÉTABLI | sol | La texture PHYSITEL était lue avec une classe de décalage
+- R368 | 2026-10-11 | ÉTABLI | autre | Recalcul par segments
+- R369 | 2026-10-12 | ÉTABLI | sol | Les données ouvertes prédisent l'indice d'écoulement de base observé, la texture PHYSITEL presque pas
+- R370 | 2026-10-12 | ÉTABLI | sol | Le plafond de percolation préféré par station
+- R371 | 2026-10-12 | ÉTABLI | sol | Plafond de percolation par la classe de drainage des Pédo-paysages, règle unique pour tout le Québec
+- R372 | 2026-10-13 | ÉTABLI | données | Les biais de volume annuel par territoire ne viennent pas de la précipitation de CaSR
+- R373 | 2026-10-13 | ÉTABLI | routage | Le Québec entier tient dans une carte de 8 Go une fois l'opérateur de routage découpé en bassins
+- R374 | 2026-10-14 | ÉTABLI | autre | Un seul modèle pour le Québec, entraîné de zéro, perd contre les modèles territoriaux sur douze territoires sur quatorze
+- R375 | 2026-10-14 | ÉTABLI | champ | Le réseau du champ spatial a la capacité de porter les quatorze champs territoriaux ; le modèle unique ne les trouve pas
+- R376 | 2026-10-14 | MESURÉ | champ | Les bassins de station tirent le champ partagé dans des directions surtout indépendantes, peu opposées
+- R377 | 2026-10-15 | ÉTABLI | champ | Trois fois plus de mises à jour suffisent presque
+- R378 | 2026-10-15 | ÉTABLI | neige-gel | L'écoulement d'hiver du modèle unique est la vidange de la nappe remplie à l'automne par une évapotranspiration trop basse ; la porte de gel sur la nappe eff...
+- R379 | 2026-10-15 | ÉTABLI | évaporation | Sur le modèle unique, le déficit d'été est général et la deuxième couche reste une éponge ; le chemin d'événement de la couche 2 (sortie en un jour de l'eau ...
+- R380 | 2026-10-15 | ÉTABLI | nappe | Le terme d'étiage, moitié de la perte du modèle unique, porte une erreur SPATIALE
+- R381 | 2026-10-16 | ÉTABLI | neige-gel | L'entraînement reconstruit l'hiver plat même avec la porte de gel sur la nappe, parce qu'aucun terme de la recette ne voit la platitude ; le terme des variat...
+- R382 | 2026-10-16 | ÉTABLI | perte | Un terme de perte ciblé sur la part de jours plats voit la platitude que les autres termes ignorent
+- R383 | 2026-10-16 | ÉTABLI | nappe | L'hiver plat n'est ni dans les observations ni dans le forçage
+- R384 | 2026-10-16 | ÉTABLI | sol | La conductivité corrigée par la viscosité de l'eau, seul levier physique de la journée qui abaisse la perte en passe avant
+- R385 | 2026-10-16 | ÉTABLI | autre | La platitude d'hiver se mesure presque entièrement contre des débits RECONSTITUÉS sous la glace ; sur les jours d'hiver mesurés, le modèle baisse comme la ri...
+- R386 | 2026-10-16 | ÉTABLI | sol | Ruissellement par aire contributive variable (forme VIC/TOPMODEL)
+- R387 | 2026-10-17 | ÉTABLI | sol | Entraînement de zéro avec bornes de texture et viscosité, sans l'éponge de couche 2
+- R388 | 2026-10-18 | ÉTABLI | neige-gel | Tête de quantiles sur le modèle provincial gelé
+- R389 | 2026-10-22 | ÉTABLI | routage | Correcteur récurrent en aval de la physique
+- R390 | 2026-10-23 | ÉTABLI | routage | Routage operator contre operator-lagged à poids gelés sur l'Outaouais
+- R391 | 2026-10-23 | ÉTABLI | nappe | Vidange souterraine
+- R392 | 2026-10-23 | ÉTABLI | neige-gel | Fonte contre l'ablation mesurée par CanSWE, saison de fonte, 50 sites
+- R393 | 2026-10-23 | ÉTABLI | neige-gel | La réponse du débit aux pluies d'automne croît de façon continue avec l'indice de gel du sol, de 1,00 à 2,74 fois la réponse sur sol non gelé entre 0 et 200 ...
+- R394 | 2026-10-23 | ÉTABLI | sol | Orages d'été
+- R395 | 2026-10-23 | ÉTABLI | sol | Entre 58 paires de stations emboîtées, le modèle provincial propage au bon jour (0,19 contre 0,17 jour) mais atténue deux fois moins que l'observé (hausse sp...
+- R396 | 2026-10-23 | ÉTABLI | sol | La forme de la réponse rapide varie plus d'un orage à l'autre que du modèle à l'observé
+- R397 | 2026-10-23 | OUVERT | neige-gel | Porte de gel
+- R398 | 2026-10-23 | ÉTABLI | neige-gel | Porte de gel contre l'état simulé, trois territoires
+- R399 | 2026-10-23 | ÉTABLI | neige-gel | Amplitude de la porte de gel
+- R400 | 2026-10-24 | ÉTABLI | perte | Le déficit d'été du sud est un effet de l'excès de pluie d'hiver de CaSR sur l'apprentissage
+- R401 | 2026-10-24 | RÉFUTÉ | évaporation | Un calendrier phénologique propre aux cultures (émergence au jour 190) ne corrige pas le déficit d'été une fois l'apprentissage fait
+- R402 | 2026-10-25 | OUVERT | neige-gel | Étés d'orages record de la Montérégie (2022-2024)
+- R403 | 2026-10-25 | ÉTABLI | neige-gel | Le modèle provincial amortit l'écart entre étés secs et humides
+- R404 | 2026-10-25 | ÉTABLI | neige-gel | Les épaisseurs des couches 2 et 3 du modèle provincial sont collées à leurs bornes basses (0,30 et 0,50 m sur 84 et 89 % des 27 834 tronçons), les porosités ...
+- R405 | 2026-10-25 | ÉTABLI | sol | Relâcher les bornes du sol (couches 2 et 3 à partir de 0,10 et 0,20 m, porosité bornée à 0,50) et réaffiner fait baisser la perte de 7,3 % en Montérégie et d...
+- R406 | 2026-10-26 | ÉTABLI | neige-gel | L'écart entre machines est une donnée d'entrée
+- R407 | 2026-10-26 | ÉTABLI | perte | Rendre un gradient aux sorties collées (plancher de la dérivée de la sigmoïde) et prolonger la borne basse des épaisseurs à valeurs de départ conservées fait...
+- R408 | 2026-10-26 | ÉTABLI | neige-gel | Champs morts du modèle provincial gelé (Montérégie, un an, sensibilité des six résumés d'observables à un facteur multiplicatif par champ)
+- R409 | 2026-10-26 | ÉTABLI | sol | La texture ne dit de la conductivité qu'un ordre de grandeur, et rien au nord
+- R410 | 2026-10-27 | ÉTABLI | routage | Au point du modèle gelé, crue et étiage ne sont pas en conflit en Montérégie
+- R411 | 2026-10-27 | ÉTABLI | routage | Le conflit crue contre étiage de l'Outaouais vient des stations influencées par des barrages, pas d'une saisonnalité physique
+- R412 | 2026-10-27 | ÉTABLI | perte | Le taux d'apprentissage pèse autant que les bornes, et les priors échangent l'étiage contre la crue
+- R413 | 2026-10-27 | ÉTABLI | sol | Libérer seulement l'eau gravitaire de la couche 3 reproduit l'échange des priors
+- R414 | 2026-10-27 | ÉTABLI | neige-gel | Une vidange lente de l'eau disponible de la couche 3 vers la nappe, ajoutée au modèle gelé sans réentraîner, ne déplace pas l'eau du printemps vers l'été
+- R415 | 2026-10-27 | ÉTABLI | neige-gel | La direction du gradient sur la couche 3 dépend de l'horizon
+- R416 | 2026-10-27 | ÉTABLI | neige-gel | Tirer les sorties de la couche 3 du sol (Darcy le long du versant pour le latéral, K(theta) sous le plafond du substratum pour la percolation) déplace l'eau ...
+- R417 | 2026-10-27 | ÉTABLI | sol | Des blocs de 365 jours au lieu de 90 abaissent la perte des deux bras de la Montérégie d'environ 2 % et effacent l'essentiel de l'échange crue contre étiage ...
+- R418 | 2026-10-27 | ÉTABLI | neige-gel | La couche 3 tirée du sol a une amplitude qui marche
+- R419 | 2026-10-27 | ÉTABLI | neige-gel | Le modèle provincial gelé fait MIEUX sur 2019-2024 en Montérégie (perte 1,2588) que tous les affinages de six époques à blocs de 90 jours, témoins compris (5e-5
+- R420 | 2026-10-27 | RÉFUTÉ | neige-gel | L'extraction profonde par la profondeur racinaire (× 1,5 et × 2,5, passe avant du modèle gelé) ne forme pas le déficit d'automne
+- R421 | 2026-10-27 | ÉTABLI | routage | Couche 3 tirée du sol à l'échelle du till, blocs de 365 jours, deux époques
+- R422 | 2026-10-27 | ÉTABLI | sol | La conductivité du substratum tirée de la classe de drainage, prise telle quelle comme valeur à saturation de la courbe K(theta) de la couche 3 (médiane 1,47...
+- R423 | 2026-10-28 | ÉTABLI | routage | L'amplitude de la vidange de la couche 3 est identifiable par le débit
+- R424 | 2026-10-28 | ÉTABLI | neige-gel | Au Saint-Laurent sud-ouest le prior du dépôt n'arrange rien
+- R425 | 2026-10-28 | RÉFUTÉ | neige-gel | La couche 3 hybride (latéral à seuil d'origine, percolation de Darcy au millième) est pire que ses deux parents au Saint-Laurent sud-ouest
+- R426 | 2026-10-28 | RÉFUTÉ | nappe | La couche 3 anisotrope (percolation de Darcy à la conductivité du substratum, latéral de Darcy au millième) perd aussi au Saint-Laurent sud-ouest
+- R427 | 2026-10-28 | RÉFUTÉ | sol | Latéral de Darcy au millième avec la percolation à seuil d'origine
+- R428 | 2026-10-28 | ÉTABLI | neige-gel | Sous le prior du dépôt, la conductivité apprise de la couche 3 suit les dépôts
+- R429 | 2026-10-28 | ÉTABLI | neige-gel | Aucun rapport d'aires n'était appliqué entre station et tronçon
+- R430 | 2026-10-28 | ÉTABLI | données | Rattachement station-tronçon refait de façon systématique par la géographie du modèle
+- R431 | 2026-10-28 | ÉTABLI | neige-gel | Ligne de base refaite avec les règles de stations (rapport d'aires, table de rattachement, 02E901 exclue)
+- R432 | 2026-10-28 | ÉTABLI | neige-gel | Choisir la forme de la couche 3 par tronçon selon la classe de drainage (loi à seuil d'origine sur les classes 5 à 7, Darcy ailleurs et sans classe) résout l...
+- R433 | 2026-10-28 | ÉTABLI | sol | Où reste l'erreur de la couche 3 par classe de drainage (R432), et ce que la pointe de printemps doit au forçage
+- R434 | 2026-10-28 | sans statut | neige-gel | Recette provinciale de novembre (`modele-provincial-2026-11.toml`)
+- R435 |  | OUVERT | perte | Les débits reconstitués sont retirés de la perte et de l'évaluation dans la recette de novembre (décision d'Essi, 2026-10-28, clôt la question laissée ouvert...
+- R436 | 2026-10-28 | ÉTABLI | neige-gel | Témoin à jour
+- R437 | 2026-10-28 | ÉTABLI | neige-gel | Sans affinage, la recette de novembre partie du modèle gelé PERD contre lui sur tous les territoires éprouvés ; elle ne gagne qu'apprise
+- R438 | 2026-10-28 | ÉTABLI | neige-gel | CHIFFRES ANNULÉS le 2026-10-29
+- R439 | 2026-10-29 | ÉTABLI | neige-gel | Le jour de retard de la réponse aux pluies de printemps et d'automne vient de l'épaisseur de la couche 1, fixée en dur à 15 cm
+- R440 | 2026-10-29 | OUVERT | sol | Couche 1 d'épaisseur apprise par tronçon
+- R441 | 2026-10-29 | OUVERT | neige-gel | Une couche 1 mince, poreuse ET rétentive bat le modèle gelé sans aucun entraînement
+- R442 | 2026-10-29 | RÉFUTÉ | neige-gel | La couche 1 organique imposée (5 cm, porosité 0,85, rétention relevée) ne se transfère pas à l'Outaouais
+- R443 | 2026-10-29 | OUVERT | neige-gel | Couche 1 libre par tronçon (épaisseur apprise, porosité sous prior sans saturation), affinage de deux époques depuis le gelé
+- R444 | 2026-10-29 | RÉFUTÉ | neige-gel | L'aire contributive commandée par la saturation des couches 1 et 2 (pondérées par l'épaisseur) au lieu de la couche 1 seule ne change rien
+- R445 | 2026-10-29 | ÉTABLI | neige-gel | Le stress hydrique de la transpiration jugeait toute la zone racinaire sur la capacité au champ et le point de flétrissement de la COUCHE 1 (fidèle à Hydrote...
+- R446 | 2026-10-29 | OUVERT | sol | Affinages de deux époques avec le stress racinaire par couche (R445)
+- R447 | 2026-10-30 | ÉTABLI | neige-gel | Sur les observations seules (175 stations, 14 380 épisodes de pluie de juin à octobre, 2000-2024), le coefficient de ruissellement d'épisode croît avec la ta...
+- R448 | 2026-10-30 | RÉFUTÉ | neige-gel | Le ruissellement par distribution de capacités (INF_PDM) branché sur le stock des couches 1 et 2 aplatit la réponse au lieu de la courber
+- R449 | 2026-10-30 | ÉTABLI | neige-gel | Pourquoi le sol ne sèche pas
+- R450 | 2026-10-30 | RÉFUTÉ | nappe | Une nappe dix fois plus rapide, une couche 2 dix fois plus conductrice, ou les deux, ne déplacent pas l'étiage vers la nappe
+- R451 | 2026-10-30 | ÉTABLI | neige-gel | En forêt, la couche qui soutient l'étiage est celle qui évapore le plus l'été
+- R452 | 2026-10-30 | RÉFUTÉ | neige-gel | Le ruissellement par distribution de capacités de stockage (INF_PDM sur les couches 1-2) est RÉFUTÉ en passe avant, comme l'aire saturée seule commandée par ...
+- R453 | 2026-10-30 | ÉTABLI | neige-gel | Ce qui aplatit la réponse de meandre aux averses
+- R454 | 2026-10-30 | ÉTABLI | neige-gel | Ne verser directement à la rivière que la pluie d'une part des surfaces de la classe « imperméable » de PHYSITEL, le reste allant au sol voisin, redonne au m...
+- R455 | 2026-10-30 | ÉTABLI | perte | La classe « imperméable » de PHYSITEL est une classe d'usage urbain qui compte environ trois fois le bâti mesuré par ESA WorldCover 2021 (5,4 % contre 2,4 % ...
+- R456 | 2026-10-30 | ÉTABLI | évaporation | Bac à sable, suite
+- R457 | 2026-10-30 | ÉTABLI | perte | Province, poids figés, 2019-2024, 144 stations
+- R458 | 2026-10-30 | ÉTABLI | neige-gel | Affinages provinciaux de deux époques depuis le gelé (graine 1234, 2e-4)
+- R459 | 2026-10-30 | ÉTABLI | sol | Province, poids figés, 2019-2024
+- R460 | 2026-10-31 | OUVERT | neige-gel | Entraînement provincial complet (de zéro, arrêt anticipé à l'époque 28, retenue l'époque 20) avec le bâti WorldCover et les porosités sous prior de texture
+- R461 | 2026-10-31 | OUVERT | neige-gel | Deuxième graine (7) de la recette corrigée (bâti WorldCover, porosités de texture), entraînement provincial complet
+- R462 | 2026-10-31 | ÉTABLI | neige-gel | VERDICT, deux graines par recette, entraînement provincial complet de zéro
+- R463 | 2026-11-01 | ÉTABLI | perte | Prélèvement racinaire selon la densité continue de Jackson et al. (1996) au lieu du prorata de l'épaisseur (`column.root_beta`)
+- R464 | 2026-11-02 | ÉTABLI | perte | Après entraînement complet, la densité racinaire de Jackson (β 0,97) n'apporte rien de mesurable à la recette corrigée
+- R465 | 2026-11-02 | RÉFUTÉ | sol | Le déficit des grosses averses n'est PAS lié à la porosité profonde gonflée par l'optimiseur
+- R466 | 2026-11-02 | ÉTABLI | routage | Le déficit des grosses averses n'a pas la même cause selon le territoire
+- R467 | 2026-11-02 | ÉTABLI | neige-gel | Le retard est juste, l'atténuation trop faible entre stations emboîtées
+- R468 | 2026-11-02 | OUVERT | sol | Porosités, capacité au champ et point de flétrissement des trois couches ramenés à 68 % de leur valeur apprise, à poids figés (« p68 »), sur la recette corri...
+- R469 |  | RÉFUTÉ | perte | Le terme d'atténuation entre stations emboîtées, entraîné sur la province, dégrade le modèle sans corriger l'atténuation
+- R470 | 2026-11-03 | ÉTABLI | routage | Banc fictif provincial (météo fabriquée identique sur les 27 834 tronçons, modèle corrigé graine 7)
+- R471 | 2026-11-03 | ÉTABLI | sol | Au banc fictif, le ruissellement hortonien (capacité d'infiltration K_sat_1 × durée d'orage) est le premier levier qui fait croître la réponse avec la pluie ...
+- R472 | 2026-11-03 | OUVERT | sol | Au pilote provincial, à poids figés (modèle corrigé graine 7, 2019-2024), le ruissellement hortonien nourri par la durée d'averse du CaSR horaire, avec le ré...
+- R473 | 2026-11-03 | ÉTABLI | perte | Décomposition de R472 à poids figés (2019-2024, province)
+- R474 | 2026-11-03 | ÉTABLI | sol | Tableau des leviers au banc fictif (un levier à la fois, 27 834 tronçons, modèle corrigé graine 7)
+- R475 | 2026-11-03 | ÉTABLI | évaporation | Pourquoi l'épaisseur du sol reste collée à sa borne basse
+- R476 | 2026-11-03 | ÉTABLI | sol | L'exposant de Campbell (2,7 appris, une valeur pour la province) n'est pas le levier de découplage
+- R477 | 2026-11-03 | OUVERT | sol | La loi de Mualem-van Genuchten coupe le lien entre eau d'orage et eau d'étiage dans la couche 2, mais à poids figés le sol appris pour Campbell est déséquili...
+- R478 | 2026-11-04 | ÉTABLI | perte | Entraînée seule, la loi de Mualem-van Genuchten améliore la perte mais ne découple pas
+- R479 | 2026-11-04 | ÉTABLI | routage | Les débits observés ne soutiennent pas le ruissellement hortonien
+- R480 | 2026-11-04 | ÉTABLI | nappe | La relation stockage-débit du modèle corrigé est proche de l'observée, et la dépendance des orages à l'humidité antérieure ne s'explique pas station par stat...
+- R481 | 2026-11-04 | ÉTABLI | sol | Dans les débits observés, la part de la pluie qui devient crue est commandée par le stock LENT du bassin, pas par l'humidité récente du sol ; le modèle y est...
+- R482 | 2026-11-04 | ÉTABLI | sol | Le stock lent simulé suit le stock lent réel, et la réponse observée ne montre pas de branche sèche
+- R483 | 2026-11-04 | RÉFUTÉ | nappe | L'aire saturée commandée par la nappe (TOPMODEL, réglages de R452
+- R484 | 2026-11-04 | ÉTABLI | données | Les crues observées préfèrent une porte à seuil à une part proportionnelle
+- R485 | 2026-11-04 | RÉFUTÉ | évaporation | Un stock peu profond de remplissage-débordement (distribution de capacités de Moore, capacité moyenne 30 mm, vidé par l'ETR et une fuite de 5 à 20 % par jour...
+- R486 | 2026-11-04 | ÉTABLI | nappe | Une porte à seuil commandée par la nappe, ajoutée à la réponse du modèle, rend les trois signatures dans le bon sens
+- R487 | 2026-11-04 | ÉTABLI | routage | La dépendance des crues au stock lent est commune à tous les paysages, sauf qu'elle s'atténue avec les lacs ; interaction stock lent × attribut du bassin (ce...
+- R488 | 2026-11-04 | ÉTABLI | nappe | Dans le modèle, à poids figés, la porte SPILL_GW (capacité 40 mm, référence 60 mm sur le stock de nappe) rend la forme des crues mais creuse l'étiage
+- R489 | 2026-11-04 | ÉTABLI | nappe | Hors modèle, un seuil franc commandé par le stock lent atteint les deux signatures observées en ne prenant qu'environ 20 mm d'eau par été ; une distribution ...
+- R490 | 2026-11-04 | ÉTABLI | neige-gel | Le défaut de calendrier (avril-mai trop d'eau, juin-juillet pas assez) n'est pas une fonte précoce mais une décrue de printemps trop rapide
+- R491 | 2026-11-04 | ÉTABLI | routage | Hors modèle, un stockage de type lacs hors réseau corrige le calendrier mais amortit les orages, ce que la porte commandée par la nappe peut compenser ; une ...
+- R492 | 2026-11-04 | ÉTABLI | routage | Hors modèle, la porte commandée par la nappe et un stockage de type lacs hors réseau agissent chacun sur leur défaut
+- R493 | 2026-11-04 | ÉTABLI | nappe | Réglée par l'émulateur (capacité 65 mm, référence 80 mm), la porte commandée par la nappe améliore les quatre signatures de la réponse aux orages sans dégrad...
+- R494 | 2026-11-04 | sans statut | routage | Dans le vrai modèle, les lacs hors réseau (part de la production 0,31, séjour 30 jours, linéaires) ne reproduisent pas l'émulation
+- R495 | 2026-11-04 | sans statut | routage | DÉFAUT CORRIGÉ
+- R496 | 2026-11-04 | ÉTABLI | routage | Une fois corrigés, les lacs hors réseau (part de la production 0,31, séjour 30 jours, linéaires) ajoutés à la porte commandée par la nappe (65 mm, 80 mm) fon...
+- R497 | 2026-11-05 | ÉTABLI | routage | Le séjour des lacs hors réseau découple la crue et l'étiage, la porte ne le fait pas
+- R498 | 2026-11-05 | ÉTABLI | routage | Allonger le séjour des lacs hors réseau baisse encore la perte jusqu'à 120 jours, mais en posant un plancher d'étiage plutôt qu'en rendant l'été
+- R499 | 2026-11-05 | ÉTABLI | routage | Le minimum de la perte en fonction du séjour des lacs hors réseau (part 5) est plat entre 120 et 180 jours
+- R500 | 2026-11-05 | ÉTABLI | routage | Sans la porte, les lacs hors réseau seuls baissent davantage la perte, mais la réponse aux orages perd tout lien avec le stock lent
+- R501 | 2026-11-05 | ÉTABLI | routage | Les lacs hors réseau seuls atteignent leur minimum à séjour court
+- R502 | 2026-11-05 | ÉTABLI | routage | Faire traverser les lacs par le débordement de la porte ne rattrape qu'une petite part de son coût
+- R503 | 2026-11-05 | ÉTABLI | routage | Autour de son minimum, la perte des lacs hors réseau seuls est plate
+- R504 |  | RETIRÉ | autre | Options retirées du code le 2026-11-05, sur décision d'Essi
+- R505 | 2026-11-05 | ÉTABLI | routage | Déduit par tronçon du volume des lacs, T = D f / (rd R) (D hauteur d'eau mobilisable, f fraction d'eau libre, rd part de la production qui traverse les lacs,...
+- R506 | 2026-11-05 | RÉFUTÉ | sol | L'entraînement provincial complet qui ajoutait à van Genuchten le ruissellement hortonien, le réservoir de la pluie sur l'eau libre et l'aire contributive en...
+- R507 | 2026-11-06 | ÉTABLI | routage | Entraînés, les lacs hors réseau à séjour déduit du volume tiennent leur gain
+- R508 | 2026-11-06 | ÉTABLI | routage | Deuxième épreuve, partie du modèle de la recette corrigée entraîné avec la graine 1234
+- R509 | 2026-11-08 | ÉTABLI | routage | La recette provinciale de novembre, avec lacs hors réseau et mise en régime, entraînée de zéro (32 époques, blocs de 90 jours, graine 7, Ubuntu, 7-8 novembre...
+- R510 | 2026-11-08 | ÉTABLI | routage | La recette corrigée avec lacs hors réseau, entraînée de zéro avec le code actuel (mise en régime de 2000, champ à 30 sorties ; 32 époques, blocs de 90 jours,...
+- R511 | 2026-11-08 | ÉTABLI | routage | Entraînée de zéro avec le code actuel, la recette corrigée sans lacs donne 2022-2024 une perte de 0,874, un terme d'étiage de 0,373, un KGE médian de 0,704 (...
+- R512 | 2026-11-08 | ÉTABLI | routage | Témoin de l'affinage
+- R513 | 2026-11-09 | OUVERT | routage | Sur le code actuel, l'affinage avec lacs hors réseau ne gagne plus
+- R514 | 2026-11-09 | ÉTABLI | routage | De zéro sur le code actuel, les lacs hors réseau gagnent quand leurs deux réglages sont FIXÉS aux valeurs de l'affinage (part 6,7, hauteur mobilisable 171 mm...
+- R515 | 2026-11-09 | RÉFUTÉ | routage | La connectivité versant-rivière proportionnelle à la charge de la nappe prédisait, sans paramètre, une pente des crues d'orage sur le stock lent égale à 1/n ...
+- R516 | 2026-11-09 | ÉTABLI | routage | Sur le modèle du code actuel entraîné de zéro sans lacs (R511), les lacs hors réseau ajoutés à poids figés baissent toujours la perte
+- R517 | 2026-11-09 | RÉFUTÉ | routage | Ni la rétroaction de transmissivité ni l'échange souterrain ne changent la réponse aux orages
+- R518 | 2026-11-09 | RÉFUTÉ | routage | La connectivité versant-rivière (part min(1, h / h_c) de l'écoulement hypodermique vers la rivière, le reste vers la nappe) n'apporte pas la dépendance au st...
+- R519 | 2026-11-09 | sans statut | champ | CAUSE DE L'ÉCART ENTRE MACHINES
+- R520 | 2026-11-09 | ÉTABLI | champ | La distribution de l'indice topographique ln(a / tan β) prédit, sans paramètre, une pente du coefficient d'orage sur le stock lent de l'ordre de l'observée, ...
+- R521 | 2026-11-09 | RÉFUTÉ | routage | Les lacs et les milieux humides n'expliquent pas les écarts de la dépendance des orages au stock lent entre stations ; l'agriculture l'accompagne
+- R522 | 2026-11-09 | ÉTABLI | routage | Le modèle porte la dépendance des orages au stock lent à la production et la perd en chemin
+- R523 | 2026-11-10 | ÉTABLI | neige-gel | La recette du modèle gelé d'octobre, réentraînée de zéro sur les données corrigées (distance à l'exutoire juste, R519 ; code 66b3bf2, 32 époques, blocs de 90...
+- R524 | 2026-11-10 | RÉFUTÉ | routage | Sur ce modèle propre, ni une aire contributive de surface plus raide, ni des lacs routés plus rapides, ni un routage plus rapide ne rendent la dépendance des...
+- R525 | 2026-11-10 | ÉTABLI | routage | Sur le modèle propre (R523), la chaîne de R522 se confirme
+- R526 | 2026-11-10 | ÉTABLI | perte | Témoin d'isolement
+- R527 | 2026-11-10 | ÉTABLI | nappe | Préalables de l'analyse de sensibilité sur la Châteauguay seule (030905, 214 tronçons, modèle de R523)
+- R528 | 2026-11-10 | ÉTABLI | évaporation | La nappe libre crée de l'eau quand elle descend sous le lit de la rivière
+- R529 | 2026-11-10 | ÉTABLI | routage | La pluie sur l'eau libre hors lacs routés, passée par un réservoir au lieu d'aller à la rivière le jour même, baisse la perte à poids figés et relève un peu ...
+- R530 | 2026-11-10 | ÉTABLI | évaporation | Mémoire du déficit de la nappe libre (décision d'Essi, commit f8d25b8)
+- R531 | 2026-11-10 | RÉFUTÉ | évaporation | Le terme MOD16 comparait la simulation avec une semaine de retard, sans que le modèle l'ait absorbé
+- R532 | 2026-11-10 | ÉTABLI | nappe | Famille A de l'analyse de sensibilité, essai sur la Châteauguay seule (030905, 7 stations, modèle de R523 avec mémoire du déficit, 2010-2024, poids figés, fa...
+- R533 | 2026-11-10 | ÉTABLI | neige-gel | Une fenêtre de calendrier (mai à octobre) rend presque le même terme MOD16 que le poids NEISIM
+- R534 | 2026-11-10 | MESURÉ | neige-gel | MOD16 retiré de la perte (décision d'Essi, 2026-11-10)
+- R535 | 2026-11-10 | ÉTABLI | évaporation | Une phénologie propre aux grandes cultures (levée à 500 degrés-jours base 10, au lieu de la forme des feuillus de l'Outaouais, levée à 57) renverse le contra...
+- R536 | 2026-11-10 | ÉTABLI | évaporation | Réadaptée, la phénologie propre aux grandes cultures est neutre sur la perte et ne dégrade rien
+- R537 | 2026-11-10 | ÉTABLI | perte | La perte de la dépendance des orages au stock lent n'est pas un artefact de la mesure
+- R538 | 2026-11-11 | ÉTABLI | routage | Plan de retrait un par un
+- R539 | 2026-11-11 | ÉTABLI | routage | À perte égale, les lacs fixés et la porte rendent les champs de sol reproductibles entre graines, la phénologie des cultures non
+- R540 | 2026-11-11 | ÉTABLI | nappe | Sur le modèle figé, les trois graines s'accordent sur le volume, la crue de printemps et les prélèvements, et divergent sur l'étiage d'été sous un climat mod...
+- R541 | 2026-11-11 | ÉTABLI | routage | Occupation du sol en physique seule sur le modèle figé
+- R542 | 2026-11-11 | ÉTABLI | évaporation | Le modèle figé ne reproduit pas le contraste d'évapotranspiration entre cultures et forêt que voit ECOSTRESS, quelle que soit la graine
+- R543 | 2026-11-11 | ÉTABLI | évaporation | La phénologie des cultures n'a jamais agi dans les entraînements du plan de retrait ni dans le modèle figé
+- R544 | 2026-11-11 | ÉTABLI | évaporation | Le vent de tous les forçages CaSR était en nœuds
+- R545 | 2026-11-11 | ÉTABLI | perte | meandre tolère un forçage réduit à P, Tmin et Tmax si le rayonnement net et la pression de vapeur sont reconstruits par FAO-56 et recalés par tronçon et par ...
+- R546 | 2026-11-11 | ÉTABLI | autre | Un GAM (splines pénalisées
+- R547 | 2026-11-12 | ÉTABLI | évaporation | Modèle provincial figé le 2026-11-12
+- R548 | 2026-11-12 | ÉTABLI | neige-gel | Tête de quantiles du modèle figé du 12 novembre (règle de R388, 12 époques à 3e-2 sur la physique gelée de la graine 7, 38 min sur Ubuntu)
+- R549 | 2026-11-12 | ÉTABLI | évaporation | La conductivité de surface du modèle figé est collée à sa borne basse de texture sur tout le domaine
+- R550 | 2026-11-12 | ÉTABLI | perte | Un ensemble de forçage PyGMET seul est très sous-dispersé et ne remplace pas la tête de quantiles
+- R551 | 2026-11-13 | ÉTABLI | données | L'ensemble PyGMET est à peu près calibré aux stations météo, donc la sous-dispersion des débits vient du modèle et non du forçage
+- R552 | 2026-11-13 | RÉFUTÉ | perte | Le terme temporel de la tête de quantiles (montée et baisse du logarithme du débit simulé) dégrade la calibration
+- R553 | 2026-11-13 | ÉTABLI | autre | La sous-couverture de la tête de quantiles est un défaut régional de forme, stable dans le temps, et une recalibration conforme par territoire le corrige
+- R554 | 2026-11-13 | ÉTABLI | sol | Le correctif de texture de R367 n'a jamais atteint les tables lues par le modèle
+- R555 | 2026-11-13 | ÉTABLI | sol | SIIGSOL absent de huit bases, chargé dans des copies
+- R556 | 2026-11-13 | ÉTABLI | autre | Aucun milieu humide isolé en Montérégie ni au Saint-Laurent nord-ouest
+- R557 | 2026-11-13 | ÉTABLI | évaporation | Défauts mineurs des attributs du champ
+- R558 | 2026-11-13 | ÉTABLI | sol | Données corrigées du 14 novembre (texture R367, SIIGSOL dans les 14 territoires, milieux humides isolés de MONT et SLNO repris des membres MG24HQ et MG24HS, ...
+- R559 | 2026-11-14 | ÉTABLI | perte | Réaffiner le modèle figé sur les données corrigées à 2e-4 le dégrade sur 2022-2024, alors que les poids figés y gagnent sur les trois graines
+- R560 | 2026-11-15 | ÉTABLI | nappe | Sur les données corrigées, tout réaffinage du modèle figé améliore la validation 2019-2021 et dégrade 2022-2024, et ce n'est pas un défaut de la boucle
+- R561 | 2026-11-16 | ÉTABLI | perte | Le terme des bas débits ne vise le Q2-7 d'été qu'à moitié, et le minimum de chaque été le suit
+- R562 | 2026-11-16 | ÉTABLI | données | Avec le recalcul par segments de 10 jours, la mémoire de la carte au gradient ne dépend presque plus de la longueur du bloc
+- R563 | 2026-11-16 | ÉTABLI | perte | Banc des recettes de perte (chantier 10 sexies), 79 stations à au moins 95 % de jours observés, 2001-2021
+- R564 | 2026-11-16 | ÉTABLI | sol | La règle du plafond de percolation par classe de drainage ne touche que 9 316 tronçons sur 27 834 (les autres à 2 mm/j déclarés) et vaut 0,010 de perte au mo...
+- R565 | 2026-11-16 | ÉTABLI | sol | Couche 3 par Darcy à paramètres appris (percolation `K_v · Se^c`, latéral `K_h · Se^c · sin(pente) · z3`, Se = θ/θs, sans seuil ni constante de temps), passe...
+- R566 | 2026-11-16 | ÉTABLI | perte | Un LSTM avec deux CNN (ERA5, température moyenne et précipitation, huit attributs statiques, MERIT-DEM), entraîné sur 161 bassins et testé sur cinq bassins j...
+- R567 | 2026-11-16 | ÉTABLI | routage | Banc jumeau de la couche 3 par Darcy
+- R568 | 2026-11-16 | ÉTABLI | perte | Le NSE* pris comme perte unique (Kratzert et al. 2019, HESS 23 ; perte des collègues dont le LSTM est comparé en R566) est aveugle à l'étiage d'été et préfèr...
+- R569 | 2026-11-17 | ÉTABLI | sol | Entraînés de zéro dans le même montage (province, données du 17 novembre, blocs d'un an calés au 1er octobre, graine 7), la couche 3 par Darcy à paramètres a...
+- R570 | 2026-11-17 | ÉTABLI | sol | Entraînée de zéro dans le montage de R569 (Ubuntu, 30 époques demandées, arrêt après 11), la couche 3 par Darcy avec la saturation comptée au-dessus de la ca...
+- R571 | 2026-11-17 | ÉTABLI | neige-gel | Sur le modèle figé (27 834 tronçons, champ sans code libre par tronçon), aucun des 30 paramètres appris n'est dominé par la position
+- R572 | 2026-11-17 | ÉTABLI | perte | Le modèle figé vit dans cinq directions de son champ spatial
+- R573 | 2026-11-17 | MESURÉ | routage | Sur le modèle figé, le gradient de la perte par rapport à la sortie brute du champ (64 blocs de 90 jours, 2001-2016, sans pas d'optimisation) tombe à 80 % ho...
+- R574 | 2026-11-18 | MESURÉ | évaporation | Sur le modèle figé, chaque sortie du champ multipliée uniformément par 1,2 puis par 0,8 après les contraintes (passe avant, perte 2022-2024, référence 0,8454)
+- R575 | 2026-11-18 | ÉTABLI | sol | Entraînée de zéro pendant 30 époques (nuit du 17, Ubuntu, graine 7), la couche 3 par Darcy au-dessus de la capacité au champ atteint une perte 2022-2024 de 0...
+- R576 |  | MESURÉ | routage | Revue critique de la physique sous la recette provinciale (lecture du code, cinq composantes, 2026-11-18)
+- R580 |  | ÉTABLI | routage | Continuité du débit entre deux blocs d'entraînement (tests/test_block_continuity.py)
+- R581 | 2026-11-18 | RÉFUTÉ | routage | Retard en jours entiers par tronçon, delay = round(K / 1 jour), présenté comme « K = longueur / célérité » (commit 7cde753 du 2026-11-18, retiré par c0141e5)
+- R582 | 2026-11-18 | ÉTABLI | routage | Quatre correctifs de physique issus de la revue (R576), chacun derrière un réglage déclaré dont le défaut garde le modèle antérieur, chacun avec son banc, et...
+- R583 | 2026-11-18 | sans statut | évaporation | Effet conjoint du versant L3, de l’interception et des bornes de K_c à poids figés
+- R584 | 2026-11-19 | sans statut | nappe | Le versant saturé avec double correction de viscosité prolonge la recharge et ralentit la décrue en Montérégie à poids figés
+- R585 | 2026-11-19 | ÉTABLI | nappe | Le ralentissement des décrues par la loi de versant saturé (R584) s'explique sans simulation
+- R586 | 2026-11-19 | ÉTABLI | nappe | Avec la densité de drainage du GRHQ (cours d'eau linéaires au 1:20 000, intermittents compris, 30 % de la longueur en ordre 1), la longueur de versant de la ...
+- R587 | 2026-10-30 | ÉTABLI | sol | Bac à sable, une seule physique (Campbell, Darcy vertical et latéral par K(θ)), sans calage
+- R588 | 2026-11-02 | ÉTABLI | sol | Les porosités que l'optimiseur pousse au-dessus de la texture nuisent au sud
+- R589 | 2026-11-04 | OUVERT | nappe | Le débordement commandé par la nappe (`SPILL_GW`, capacité 40 mm, référence 60 mm, à la place de l'aire contributive, eau libre en réservoir) est le premier ...
