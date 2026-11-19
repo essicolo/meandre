@@ -48,6 +48,7 @@ for base in sorted(glob.glob(base_dir + "/*.duckdb")):
     tau1 = np.full(len(nodes), np.nan)
     # Géométrie seule, sans paramètre appris : L / sin(pente), en mètres.
     geometry = np.full(len(nodes), np.nan)
+    length_grhq = np.full(len(nodes), np.nan)
     for i, k in enumerate(k_nodes):
         j = field_at.get(k)
         L = length_at.get(k)
@@ -58,6 +59,7 @@ for base in sorted(glob.glob(base_dir + "/*.duckdb")):
         if sinb > 0:
             tau1[i] = drain * L / (cache["param_K_sat_3"][j] * sinb)
             geometry[i] = L / sinb
+        length_grhq[i] = L if L is not None else np.nan
     stations = con.sql("select station_id, node_idx, drainage_area_km2 from stations where node_idx is not null").pl()
     for sid, node, area in stations.iter_rows():
         # Bassin amont : le tronçon de la station et tout ce qui s'y déverse.
@@ -73,6 +75,8 @@ for base in sorted(glob.glob(base_dir + "/*.duckdb")):
         t1 = t1[np.isfinite(t1)]
         geo = geometry[idx]
         geo = geo[np.isfinite(geo)]
+        lg = length_grhq[idx]
+        lg = lg[np.isfinite(lg)]
         lake_share = float(np.mean(nodes["is_lake"].to_numpy()[idx])) if idx else np.nan
         q = con.sql("select date, discharge from observations where station_id = ? and not coalesce(reconstructed, false) and discharge > 0 order by date", params=[sid]).pl()
         if q.height < 365 or t1.size == 0:
@@ -96,7 +100,7 @@ for base in sorted(glob.glob(base_dir + "/*.duckdb")):
             continue
         rows.append(dict(territoire=territory, station=sid, aire_km2=area, sequences=count, part_lacs=lake_share,
                          k_debut=float(np.median(early)), k_fin=float(np.median(late)),
-                         tau1_median_j=float(np.median(t1)), geometrie_m=float(np.median(geo)), troncons=int(t1.size)))
+                         tau1_median_j=float(np.median(t1)), geometrie_m=float(np.median(geo)), longueur_grhq_m=float(np.median(lg)) if lg.size else np.nan, troncons=int(t1.size)))
     print(territory, sum(r["territoire"] == territory for r in rows), "stations", flush=True)
 
 out = pl.DataFrame(rows).with_columns(
