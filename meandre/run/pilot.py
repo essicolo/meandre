@@ -814,6 +814,19 @@ if _settings.raw("evaporation.open_water", "0") == "1":
 if "ETL_WARM_FROM" in os.environ:
     model.load(os.environ["ETL_WARM_FROM"])
     print(f"[etl] départ à chaud depuis {os.path.basename(os.environ['ETL_WARM_FROM'])}")
+if _settings.get("column.deep_retention_pedotransfer"):
+    from meandre.data.pedotransfer import saxton_rawls
+
+    _retention = {}
+    for _layer in (2, 3):
+        _sand, _clay = (r["domain"].texture_fractions or {}).get(
+            _layer, (np.full(n_nodes, np.nan), np.full(n_nodes, np.nan)))
+        _known = np.isfinite(_sand) & np.isfinite(_clay)
+        _props = saxton_rawls(np.where(_known, _sand, 0.40), np.where(_known, _clay, 0.20))
+        _retention[_layer] = {k: torch.as_tensor(_props[k], device=DEVICE)
+                             for k in ("theta_fc", "theta_wp")}
+        print(f"[etl] pédotransfert L{_layer} : {_known.sum()}/{n_nodes} textures, repli loam ailleurs")
+    model.vertical_column.deep_retention = _retention
 # PRIORS PAR TRONCON (etape 3, 2026-10-26). Centres tires du domaine (texture par couche, epaisseur
 # des depots) ; les valeurs du modele charge sont conservees exactement a l'adoption. Un point de
 # reprise deja affine sous prior porte ses centres et decalages : on les relit, sans recalculer.
@@ -1563,8 +1576,10 @@ if os.environ.get("ETL_DUMP_STATIONS"):
             _ix = np.fromiter(_vus, int)
             _W[_k, _ix] = _area[_ix] / _area[_ix].sum()
         _Wt = torch.from_numpy(_W.T)
+        # Pluie et neige du forçage, moyennées sur la même aire que les flux.
+        _outputs["basin_precipitation"] = (FORCING[_i0:_i1, :, 0].detach().cpu().float() @ _Wt).numpy()
         for _att in ("theta1", "theta2", "theta3", "prod_surf", "prod_hypo", "prod_base", "q_baseflow",
-                     "lateral_mm", "swe", "recharge", "s_gw", "etr", "etr1", "etr2", "etr3", "frost_depth_cm", "snowmelt"):
+                     "lateral_mm", "layer3_lateral", "swe", "recharge", "s_gw", "etr", "etr1", "etr2", "etr3", "frost_depth_cm", "snowmelt"):
             _v = getattr(_dg_st, _att, None)
             if _v is None or not hasattr(_v, "shape") or _v.shape[-1] != n_nodes:
                 print(f"[etl] diagnostics aux stations : {_att} absent")

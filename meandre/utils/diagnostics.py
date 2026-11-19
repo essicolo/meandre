@@ -92,6 +92,7 @@ class SimDiagnostics:
     sublimation: Tensor | None = None  # (T, N) mm/day
     prod_surf: Tensor | None = None
     prod_hypo: Tensor | None = None
+    layer3_lateral: Tensor | None = None
     prod_base: Tensor | None = None
     # ETR par couche, en mm/j sur le troncon (mm/j) ; leur somme plus l'evaporation de l'eau libre
     # vaut etr.
@@ -136,6 +137,7 @@ class SimDiagnostics:
             "lateral_mm": self.lateral_mm,
             **({"prod_surf": self.prod_surf} if self.prod_surf is not None else {}),
             **({"prod_hypo": self.prod_hypo} if self.prod_hypo is not None else {}),
+            **({"layer3_lateral": self.layer3_lateral} if self.layer3_lateral is not None else {}),
             **({"prod_base": self.prod_base} if self.prod_base is not None else {}),
             "recharge": self.recharge,
             "q_baseflow": self.q_baseflow,

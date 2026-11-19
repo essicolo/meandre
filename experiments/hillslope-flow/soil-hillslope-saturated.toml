@@ -1,0 +1,28 @@
+# Profil isolé pour la passe avant : seule la sortie latérale de la couche 3
+# diffère du modèle provincial gelé. La conductivité effective de versant est
+# le facteur `hillslope_factor` du champ, borné et centré à 100.
+
+[[soil.process]]
+layer = 2
+kind = "lateral"
+form = "BASE_LINEAR"
+
+[[soil.process]]
+layer = 3
+kind = "lateral"
+form = "BASE_HILLSLOPE_SATURATED"
+factor = "hillslope_factor"
+
+[[soil.process]]
+layer = 3
+kind = "percolation"
+form = "PERC_THRESH_POWER"
+tau_days = 2.0
+ceiling_mm_per_day = 2.0
+
+[[soil.process]]
+layer = 1
+kind = "runoff"
+form = "SPILL_GW"
+capacity_mm = 65.0
+reference_mm = 80.0

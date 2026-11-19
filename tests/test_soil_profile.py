@@ -54,6 +54,19 @@ def test_layer_without_declared_process_produces_no_flux():
     assert torch.all(step_output[2] == 0.0), "aucune percolation declaree : la base doit etre nulle"
 
 
+def test_layer3_trace_recovers_all_interflow_when_layer2_has_no_outlet(monkeypatch):
+    p, theta, rain, et = _entrees()
+    p["thetacc3"] = torch.full_like(rain, 0.30)
+    p["soil_profile"] = sp.SoilProfile(layers=3, processes=(
+        sp.SoilProcess(layer=3, kind="lateral", form="BASE_THRESH_POWER", params={"tau": 72.0}),))
+    original = _run_pass(p, theta, rain, et)
+    monkeypatch.setenv("MEANDRE_DIAG_KEEP", "layer3_lateral")
+    traced = _run_pass(p, theta, rain, et)
+    assert torch.all(traced[1] > 0)
+    torch.testing.assert_close(traced[-1]["layer3_lateral"], traced[1])
+    assert all(torch.equal(a, b) for a, b in zip(original[:4], traced[:4]))
+
+
 def test_deep_lateral_output_is_a_catalogue_form():
     """La loi ecrite a la main le 2026-09-19 est BASE_THRESH_POWER d'exposant un."""
     ctx = {"theta": torch.tensor([0.40]), "theta_fc": torch.tensor([0.30]),

@@ -22,3 +22,10 @@ def test_time_constant_drainage_follows_viscosity():
 def test_base_linear_does_not_double_the_correction():
     p = SoilProcess(layer=2, kind="lateral", form="BASE_LINEAR")
     assert torch.allclose(p.flux(_ctx(0.6)), p.flux(_ctx()))
+
+
+def test_saturated_hillslope_uses_temperature_corrected_ks_once():
+    process = SoilProcess(layer=3, kind="lateral", form="BASE_HILLSLOPE_SATURATED", params={"factor": 100})
+    warm = _ctx() | {"k_sat": torch.tensor([0.01]), "hillslope_length_m": torch.tensor([1200.])}
+    cold = warm | {"k_sat": 0.6 * warm["k_sat"], "visc": torch.tensor([0.6])}
+    torch.testing.assert_close(process.flux(cold), 0.6 * process.flux(warm))

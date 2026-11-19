@@ -389,6 +389,14 @@ class HydrotelColumn(nn.Module):
         ps1 = self._sig(self.psis1_raw, self._psis_bounds); ps2 = self._sig(self.psis2_raw, self._psis_bounds); ps3 = self._sig(self.psis3_raw, self._psis_bounds)
         o1, m1, n1 = self._spline(b1, ps1); o2, m2, n2 = self._spline(b2, ps2); o3, m3, n3 = self._spline(b3, ps3)
         ob = lambda v: v * torch.ones_like(like)
+        hillslope_length = gp("hillslope_length_m")
+        if hillslope_length is None:
+            # Les caches plus anciens portent deja longueur de troncon et aire locale.
+            # Le calcul ici les rend utilisables sans reconstruire chaque territoire.
+            reach_length = gp("reach_length_m")
+            local_area = gp("area_km2_local")
+            if reach_length is not None and local_area is not None:
+                hillslope_length = local_area * 1e6 / (2.0 * torch.clamp(reach_length, min=1.0))
         z1_node = getattr(sp, "Z1", None)
         p_soil = dict(z1=torch.full_like(like, self.z1) if z1_node is None else z1_node, z2=sp.Z2, z3=sp.Z3,
                       thetas1=sp.porosity_1, thetas2=sp.porosity_2, thetas3=sp.porosity_3,
@@ -404,14 +412,23 @@ class HydrotelColumn(nn.Module):
                       # scalaire krec_raw est RETIRE : le laisser en repli en aurait
                       # fait une quatorzieme sortie morte (dette #5 du registre).
                       krec=sp.krec,
-                      slope=slope, cin=torch.full_like(like, float(settings.get("column.courant_variation"))),
+                      slope=slope, hillslope_length_m=hillslope_length,
+                      canopy_forest_fraction=torch.clamp(f_forest, 0.0, 1.0),
+                      canopy_agriculture_fraction=torch.clamp(z("f_agriculture_raw", 0.0), 0.0, 1.0),
+                      cin=torch.full_like(like, float(settings.get("column.courant_variation"))),
                       fsa=fsa, fse=fse, fsi=fsi, coef_recharge=torch.zeros_like(like))
         # MUALEM-VAN GENUCHTEN (column.retention = "van_genuchten", 2026-11-03) : n est la sortie
         # vg_n du champ ; theta_r et alpha font passer la courbe par la capacite au champ et le
         # point de fletrissement de chaque couche. Sans le reglage, Campbell (clone fidele).
+        fc2, wp2, wp3 = sp.theta_fc_2, sp.theta_wp_2, sp.theta_wp_3
+        deep = getattr(self, "deep_retention", None)
+        if deep is not None:
+            fc2 = torch.minimum(deep[2]["theta_fc"].to(like), sp.porosity_2 - 1e-4)
+            wp2 = torch.minimum(deep[2]["theta_wp"].to(like), fc2 - 1e-4)
+            wp3 = torch.minimum(deep[3]["theta_wp"].to(like), sp.theta_fc_3 - 1e-4)
         if settings.get("column.retention") == "van_genuchten":
             from meandre.hydrotel.bv3c2 import vg_through
-            for _i, (_ths, _fc, _wp) in enumerate(((sp.porosity_1, sp.theta_fc_1, sp.theta_wp_1), (sp.porosity_2, sp.theta_fc_2, sp.theta_wp_2), (sp.porosity_3, sp.theta_fc_3, sp.theta_wp_3)), start=1):
+            for _i, (_ths, _fc, _wp) in enumerate(((sp.porosity_1, sp.theta_fc_1, sp.theta_wp_1), (sp.porosity_2, fc2, wp2), (sp.porosity_3, sp.theta_fc_3, wp3)), start=1):
                 _thr, _alpha = vg_through(_ths, _fc, _wp, sp.vg_n)
                 p_soil[f"vg_n{_i}"], p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"] = sp.vg_n, _thr, _alpha
         # PROFIL DE SOL DECLARE (2026-09-20). Quand une section `[soil]` a ete lue, elle
@@ -427,22 +444,29 @@ class HydrotelColumn(nn.Module):
             # que la declaration ait a connaitre le champ.
             _field = {"k_sub": getattr(sp, "k_sub", None), "krec": sp.krec,
                       "k_gw": getattr(sp, "k_gw", None), "k_vert_3": getattr(sp, "k_vert_3", None),
-                      "k_lat_3": getattr(sp, "k_lat_3", None), "c_conn_3": getattr(sp, "c_conn_3", None)}
+                      "k_lat_3": getattr(sp, "k_lat_3", None), "c_conn_3": getattr(sp, "c_conn_3", None),
+                      "hillslope_factor": getattr(sp, "hillslope_factor", None)}
             _field = {k: v for k, v in _field.items() if v is not None}
             for _field_name in getattr(self, "_soil_learn_names", ()):
                 _field[_field_name] = torch.exp(getattr(self, _field_name))
             p_soil["soil_profile"] = _profile.resolved(_field)
+            if any(proc.form == "BASE_HILLSLOPE_SATURATED" for proc in _profile.processes):
+                if hillslope_length is None or not torch.all(torch.isfinite(hillslope_length) & (hillslope_length > 0)):
+                    raise ValueError("la longueur de versant doit etre finie et strictement positive")
+                # La géométrie est fixe pendant la simulation. La vérifier ici évite
+                # une synchronisation du GPU à chaque sous-pas du sol.
+                p_soil["hillslope_length_checked"] = True
             # Part agricole brute du troncon, lue par le drainage agricole declare (2026-10-04).
             _lca = getattr(self, "_land_cover", None) or {}
             if "f_agriculture_raw" in _lca:
                 p_soil["agri_frac"] = torch.as_tensor(_lca["f_agriculture_raw"]).to(like)
-            p_soil["thetacc2"] = sp.theta_fc_2
+            p_soil["thetacc2"] = fc2
             p_soil["thetacc3"] = sp.theta_fc_3
             # Points de fletrissement des couches 2 et 3, lus par la vidange lente au-dessus
             # du point de fletrissement (2026-10-02) ; sorties du champ jusque-la mortes.
             p_soil["thetapf1"] = sp.theta_wp_1
-            p_soil["thetapf2"] = sp.theta_wp_2
-            p_soil["thetapf3"] = sp.theta_wp_3
+            p_soil["thetapf2"] = wp2
+            p_soil["thetapf3"] = wp3
         # COUPLAGE NAPPE-COLONNE (opt-in, 2026-09-19). La percolation au bas du profil
         # suppose un gradient unitaire, ce qui n'a de sens que si la surface libre est
         # NETTEMENT plus bas. Quand la nappe remonte jusqu'a la base du sol, le gradient
@@ -532,11 +556,25 @@ class HydrotelColumn(nn.Module):
         # prior vers 0.85). Multiplie l'ETP → corrige la sur-évaporation McGuinness
         # et laisse le NeRF caler le volume (β) par nœud. Levier de découplage.
         kc = sp.K_c if hasattr(sp, "K_c") else torch.ones_like(like)
+        # K_c reste un coefficient de vegetation : ses bornes peuvent suivre le couvert
+        # reel du troncon. Une mosaïque reçoit la moyenne ponderee de ses plages ; les
+        # eaux libres lisent deja leur propre demande de reference.
+        if settings.get("column.kc_bounds_by_cover"):
+            agri = z("f_agriculture_raw", 0.0)
+            forest = torch.clamp(f_forest, 0.0, 1.0)
+            agri = torch.minimum(torch.clamp(agri, min=0.0), 1.0 - forest)
+            other = 1.0 - forest - agri
+            flo, fhi = settings.get("column.kc_forest_bounds")
+            alo, ahi = settings.get("column.kc_agriculture_bounds")
+            olo, ohi = settings.get("column.kc_other_bounds")
+            lo = forest * float(flo) + agri * float(alo) + other * float(olo)
+            hi = forest * float(fhi) + agri * float(ahi) + other * float(ohi)
+            kc = torch.clamp(kc, min=lo, max=hi)
         p_etr = dict(thetacc=sp.theta_fc_1, thetapf=sp.theta_wp_1, alpha=alpha * torch.ones_like(like),
                      des=torch.full_like(like, float(settings.get("column.etr_des"))), coef_assech=torch.full_like(like, float(settings.get("column.etr_drying_coefficient"))),
                      z11=z11, z22=z22, z33=z33, classes=et_classes, K_c=kc, class_names=list(self._pheno_names))
         if settings.get("column.root_zone_stress") == "layered":
-            p_etr["layered"] = ((sp.theta_fc_2, sp.theta_wp_2), (sp.theta_fc_3, sp.theta_wp_3))
+            p_etr["layered"] = ((fc2, wp2), (sp.theta_fc_3, wp3))
 
         # milieu humide isolé : actif SI le territorial porte la géométrie par nœud
         # (wet_a_raw). Sinon None (colonne sol seul, ex SLSO). Masqué + sûr gradient.
@@ -680,6 +718,29 @@ class HydrotelColumn(nn.Module):
                 a.wet_vol = a.wet_vol.detach()
         P, tmin, tmax = enriched[:, 0], enriched[:, 1], enriched[:, 2]
         Rn, u2, ea = enriched[:, 3], enriched[:, 4], enriched[:, 5]
+        canopy_new = state.canopy_storage
+        canopy_available = None
+        rain_for_snow = snow_for_snow = None
+        if settings.get("column.canopy_interception"):
+            # Le stockage est rapporte a tout le troncon. La pluie qui ne tient pas
+            # dans le couvert rejoint le sol le jour meme; l'eau retenue s'evapore
+            # avant le sol a la demande de Penman, puis le reste est conserve.
+            soil = self._static["soil"]
+            f_forest = soil.get("canopy_forest_fraction")
+            f_agri = soil.get("canopy_agriculture_fraction")
+            if f_forest is None or f_agri is None:
+                raise RuntimeError("interception activee sans fractions de couvert")
+            capacity = (f_forest * float(settings.get("column.canopy_forest_capacity_mm"))
+                        + f_agri * float(settings.get("column.canopy_agriculture_capacity_mm")))
+            # On reprend exactement la partition de phase de forward(). Intercepter
+            # la precipitation totale aurait aussi retire de la neige lors d'un pas
+            # mixte, ce qui est une perte de masse et une mauvaise physique.
+            rain_for_snow, snow_for_snow = self._split_precip(P, tmin, tmax, ea=ea)
+            cover = torch.clamp(f_forest + f_agri, 0.0, 1.0)
+            captured = torch.minimum(rain_for_snow * cover, torch.clamp(capacity - state.canopy_storage, min=0.0))
+            rain_for_snow = rain_for_snow - captured
+            canopy_new = state.canopy_storage + captured
+            canopy_available = (canopy_new, cover)
         # Fonte ETI : courte longueur d'onde incidente brute = canal FB (index 6).
         sw_in = enriched[:, self.sw_channel] if self.sw_channel is not None else None
         # Facteur de gradient pour le drainage profond, lu sur la nappe de la veille.
@@ -698,7 +759,11 @@ class HydrotelColumn(nn.Module):
         # une nappe qui tient l'etiage haut elargit l'aire ruisselante. Pose avant l'appel au sol.
         self._day_s_gw = state.S_gw if self._water_table is not None else None
         prod, a, diag = self.forward(P, tmin, tmax, Rn, u2, ea,
-                                     doy if doy is not None else 1, a, sw_in=sw_in)
+                                     doy if doy is not None else 1, a, sw_in=sw_in,
+                                     rain=rain_for_snow, snow_part=snow_for_snow, canopy_available=canopy_available)
+        if canopy_available is not None:
+            canopy_new = canopy_new - diag["etr_canopy"]
+            diag["canopy_storage"] = canopy_new
         self._aux = a
         # Prélèvements/rejets SOUTERRAINS. La colonne Hydrotel fidèle n'a pas de
         # réservoir d'aquifère restituant (cf. C++ : la recharge fuit, le baseflow
@@ -793,7 +858,7 @@ class HydrotelColumn(nn.Module):
         new_state = HydroState(
             theta1=a.theta1, theta2=a.theta2, theta3=a.theta3,
             swe=diag["couvert_nival_mm"], t_soil=a.frost_profile[:, 0],
-            canopy_storage=state.canopy_storage, wetland_storage=state.wetland_storage,
+            canopy_storage=canopy_new, wetland_storage=state.wetland_storage,
             S_gw=S_gw_new, T_water=state.T_water,
             cold_content=state.cold_content, gdd_cum=state.gdd_cum)
         return ColumnOutput(
@@ -966,7 +1031,7 @@ class HydrotelColumn(nn.Module):
         return self._pheno_cache
 
     def forward(self, P, tmin, tmax, Rn, u2, ea, doy, state: HydrotelColumnState,
-                tmin_j=None, tmax_j=None, sw_in=None) -> tuple[Tensor, HydrotelColumnState, dict]:
+                tmin_j=None, tmax_j=None, sw_in=None, rain=None, snow_part=None, canopy_available=None) -> tuple[Tensor, HydrotelColumnState, dict]:
         """Un pas de temps. P/tmin/tmax/Rn/u2/ea : forçage (n_nodes,). doy : jour
         julien (scalaire ou n_nodes). Retourne (prod_totale_mm, new_state, diag)."""
         assert self._static is not None, "appeler set_static() avant forward()"
@@ -978,7 +1043,8 @@ class HydrotelColumn(nn.Module):
                  else torch.tensor(float(doy), dtype=P.dtype, device=P.device))
 
         # 1. split pluie/neige → fonte neige → apport
-        rain, snow_part = self._split_precip(P, tmin, tmax, ea=ea)
+        if rain is None or snow_part is None:
+            rain, snow_part = self._split_precip(P, tmin, tmax, ea=ea)
         apport, snow_new = self.snow(tmin, tmax, rain, snow_part, doy_t, state.snow, ps, sw_in=sw_in)
 
         # ── SUBLIMATION du manteau (opt-in, R32, 2026-08-22) ─────────────────
@@ -1091,6 +1157,15 @@ class HydrotelColumn(nn.Module):
             etp_classes.append(_etp_cl * pct / 1000.0)
             roots.append(_interp1d(d, jbp_t, root_t).expand_as(P))
             leaves.append(_interp1d(d, jbp_t, leaf_t).expand_as(P))
+        if canopy_available is not None:
+            # Toutes les demandes de classe sont déjà pondérées par leur superficie.
+            # Répartir la demande résiduelle au prorata conserve la phénologie du sol.
+            stored, cover = canopy_available
+            soil_demand = sum(etp_classes).clamp_min(0.0) * 1000.0
+            wet_leaf_demand = etp_ref * cover * float(settings.get("column.canopy_evaporation_coefficient"))
+            canopy_evap = torch.minimum(stored, torch.minimum(wet_leaf_demand.clamp_min(0.0), soil_demand))
+            residual = 1.0 - canopy_evap / soil_demand.clamp_min(1e-12)
+            etp_classes = [demand * residual for demand in etp_classes]
         e1, e2, e3 = calcule_etr(state.theta1, state.theta2, state.theta3,
                                  etp_classes, roots, leaves, pe["thetacc"], pe["thetapf"],
                                  pe["alpha"], pe["z11"], pe["z22"], pe["z33"], pe["des"], pe["coef_assech"],
@@ -1162,6 +1237,12 @@ class HydrotelColumn(nn.Module):
         if getattr(self, "_day_s_gw", None) is not None:
             pso = dict(pso)
             pso["s_gw"] = self._day_s_gw / 1000.0
+        # Facteur de gradient du drainage profond, calcule chaque jour sur la nappe de la veille. Il n'etait lu
+        # que par les parametres statiques, batis une fois par simulation avant le premier jour : le couplage
+        # nappe-colonne n'agissait jamais (2026-11-19).
+        if getattr(self, "_l3_gradient", None) is not None:
+            pso = dict(pso)
+            pso["l3_gradient"] = self._l3_gradient
         ps_surf, ph, pb, rech, (t1, t2, t3), sdiag = self.soil(
             state.theta1, state.theta2, state.theta3, apport, etp, frost_depth_cm, cover_mm, pso,
             etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water)
@@ -1236,10 +1317,15 @@ class HydrotelColumn(nn.Module):
         # dans la physique mais n'etaient rendus par aucune sortie, ce qui rendait le
         # bilan d'eau infermable)
         # pluie nette sur l'eau libre, partie du ruissellement de surface (2026-10-04)
+        if canopy_available is not None:
+            diag["etr_canopy"] = canopy_evap
+            diag["etr"] = diag["etr"] + canopy_evap
         if "ruiss_eau_mm" in sdiag:
             diag["ruiss_eau_mm"] = sdiag["ruiss_eau_mm"]
         if "ruiss_declare_mm" in sdiag:
             diag["ruiss_declare_mm"] = sdiag["ruiss_declare_mm"]
+        if "layer3_lateral" in sdiag:
+            diag["layer3_lateral"] = sdiag["layer3_lateral"]
         if _etr_mh is not None:
             diag["etr_mh_mm"] = _etr_mh
             diag["wet_vol_mm"] = _wvol_mm

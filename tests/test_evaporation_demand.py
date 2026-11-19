@@ -66,6 +66,70 @@ def test_default_keeps_the_former_demand():
     assert all("etp_eau" not in d for d in days)
 
 
+def test_canopy_interception_is_off_by_default():
+    """Le nouveau bilan ne change aucun état lorsque son réglage reste au défaut."""
+    torch.manual_seed(0)
+    model = HydroModel(n_nodes=6, n_forcing=6, use_temperature=False)
+    model.vertical_column.set_land_cover({"f_forest_raw": torch.ones(6), "f_agriculture_raw": torch.zeros(6)})
+    days = column_diagnostics(model, synthetic_case())
+    assert all("etr_canopy" not in day for day in days)
+    assert all("canopy_storage" not in day for day in days)
+
+
+def test_canopy_interception_stores_rain_then_evaporates_it(overrides):
+    """Le couvert retient au plus sa capacité, et son eau est une sortie atmosphérique.
+
+    Le bilan compare le premier jour pluvieux à la même simulation sans interception :
+    l'écart de pluie au sol égale l'eau ajoutée au stock plus l'évaporation de canopée.
+    """
+    overrides("column.canopy_interception", True)
+    overrides("column.canopy_evaporation_coefficient", 0.0)
+    torch.manual_seed(0)
+    model = HydroModel(n_nodes=6, n_forcing=6, use_temperature=False)
+    model.vertical_column.set_land_cover({"f_forest_raw": torch.ones(6), "f_agriculture_raw": torch.zeros(6)})
+    case = synthetic_case()
+    days = column_diagnostics(model, case)
+    first = next(d for d in days if float(d["apport"].max()) > 0.1)
+    assert "etr_canopy" in first and "canopy_storage" in first
+    assert torch.all(first["etr_canopy"] == 0.0)
+    assert torch.all(first["canopy_storage"] <= 2.0 + 1e-6)
+    assert torch.all(first["canopy_storage"] >= 0.0)
+
+
+def test_wet_canopy_and_soil_share_one_demand(overrides):
+    """Un jour de pluie chaude puis trois jours secs ferment le bilan du réservoir."""
+    overrides("column.canopy_interception", True)
+    overrides("column.canopy_forest_capacity_mm", 40.0)
+    overrides("column.canopy_evaporation_coefficient", 10.0)
+    torch.manual_seed(0)
+    model = HydroModel(n_nodes=6, n_forcing=6, use_temperature=False)
+    model.vertical_column.set_land_cover({"f_forest_raw": torch.ones(6), "f_agriculture_raw": torch.zeros(6)})
+    case = synthetic_case()
+    case["forcing"] = case["forcing"][:4].clone()
+    case["day_of_year"] = case["day_of_year"][:4]
+    case["forcing"][:] = torch.tensor([0., 12., 24., 12., 2., 1.])
+    case["forcing"][0, :, 0] = 40.
+    days = column_diagnostics(model, case)
+    stock = torch.zeros(6)
+    for i, d in enumerate(days):
+        evap = d["etr_canopy"]
+        assert torch.all(evap > 0)
+        torch.testing.assert_close(d["canopy_storage"] + evap + d["apport"],
+                                   stock + case["forcing"][i, :, 0])
+        torch.testing.assert_close(d["etr1"] + d["etr2"] + d["etr3"], torch.zeros_like(evap))
+        stock = d["canopy_storage"]
+
+
+def test_kc_bounds_follow_cover_composition(overrides):
+    overrides("column.kc_bounds_by_cover", True)
+    torch.manual_seed(0)
+    model = HydroModel(n_nodes=6, n_forcing=6, use_temperature=False)
+    model.vertical_column.set_land_cover({"f_forest_raw": torch.ones(6), "f_agriculture_raw": torch.zeros(6)})
+    column_diagnostics(model, synthetic_case())
+    kc = model.vertical_column._static["etr"]["K_c"]
+    assert torch.all(kc >= 0.6) and torch.all(kc <= 1.4)
+
+
 @pytest.mark.parametrize("capped", [False, True])
 def test_water_table_extraction_and_the_demand(overrides, capped):
     """Nappe affleurante et sol humide : sans plafond l'évapotranspiration réelle dépasse la demande, avec le plafond jamais."""

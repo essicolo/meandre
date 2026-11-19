@@ -331,7 +331,14 @@ def load_domain(names: list[str], lcfg: dict, device: str = "cuda", schema_names
         phys_keys &= set(p["territorial"].physical)
         union |= set(p["territorial"].physical)
     if schema_names:
-        phys_keys &= _common_physical(schema_names)
+        # Certains attributs physiques sont reconstitues a la lecture depuis
+        # le projet PHYSITEL, car les caches anciens ne les portaient pas.
+        # Ils sont presents dans *toutes* les parts ci-dessus mais absents de
+        # `_common_physical`, qui inspecte seulement les colonnes DuckDB.
+        # Les soustraire ici transformait silencieusement une loi de versant
+        # provinciale en `None`.
+        _reconstructed = {"hillslope_length_m", "reach_length_m"}
+        phys_keys &= (_common_physical(schema_names) | _reconstructed)
     lost = sorted(union - phys_keys)
     if lost:
         _owner = [p["name"] for p in parts if set(p["territorial"].physical) - phys_keys]

@@ -236,6 +236,10 @@ class BV3C2Clone(torch.nn.Module):
         cin = p["cin"]
         t1, t2, t3 = theta1, theta2, theta3
         lruis = torch.zeros_like(t1); lhyp = torch.zeros_like(t1); lbase = torch.zeros_like(t1)
+        keep = settings.get("diagnostics.kept") or ""
+        trace_layer3 = "layer3_lateral" in (name.strip() for name in keep.split(","))
+        if trace_layer3:
+            lateral3 = torch.zeros_like(t1)
         froz_frac = torch.clamp(frozen_depth_cm / 100.0 / z1, 0.0, 1.0)
         # Le gel freine aussi le drainage de la couche 1 ; même amplitude que la porte d'infiltration.
         throttle = torch.where(frozen, torch.clamp(1.0 - _gate_amp * froz_frac, 0.0, 1.0), torch.ones_like(t1))
@@ -284,10 +288,12 @@ class BV3C2Clone(torch.nn.Module):
             if _profile is not None:
                 _ctx2 = {"theta": t2, "theta_fc": p.get("thetacc2"), "thickness": z2,
                          "conductivity": k2, "k_sat": ks2, "sin_slope": sin_slope, "porosity": ths2,
-                         "theta_wp": p.get("thetapf2"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc2")}
+                         "theta_wp": p.get("thetapf2"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc2"),
+                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False)}
                 _ctx3 = {"theta": t3, "theta_fc": p.get("thetacc3"), "thickness": z3,
                          "conductivity": k3, "k_sat": ks3, "sin_slope": sin_slope, "porosity": ths3,
-                         "theta_wp": p.get("thetapf3"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc3")}
+                         "theta_wp": p.get("thetapf3"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc3"),
+                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False)}
                 _zero = torch.zeros_like(q2)
                 _q2 = _profile.total(2, "lateral", _ctx2)
                 q2 = _zero if _q2 is None else _q2
@@ -455,6 +461,8 @@ class BV3C2Clone(torch.nn.Module):
             t3 = torch.clamp(t3, min=0.0)
             lruis = lruis + ruis_rate * dtc + ov1 * z1
             lhyp = lhyp + (q2 + q3_lat) * dtc
+            if trace_layer3:
+                lateral3 = lateral3 + q3_lat * dtc
             lbase = lbase + q3 * dtc
             tr = torch.clamp(tr - dtc, min=0.0)
             if not self.static:                      # break = synchro GPU + graph-break
@@ -519,6 +527,9 @@ class BV3C2Clone(torch.nn.Module):
                     # Ruissellement des processus declares (« runoff »), mm sur le troncon : les lacs
                     # hors reseau le laissent passer (2026-11-04, R492).
                     ruiss_declare_mm=_r_decl_out * fsa)
+        if trace_layer3:
+            # Flux latéral de L3 sortant du sol, pondéré par l'aire perméable.
+            diag["layer3_lateral"] = lateral3 * fsa * (1 - coef_rech) * 1000.0
         return (torch.clamp(prod_surf, min=0.0) * 1000.0,      # mm
                 torch.clamp(prod_hypo, min=0.0) * 1000.0,
                 torch.clamp(prod_base, min=0.0) * 1000.0,

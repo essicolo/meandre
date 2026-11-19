@@ -909,9 +909,23 @@ def _build_territorial(
         area_incremental[node] = cum_area[node] - sum(cum_area[u] for u in upstream_of[node])
         area_incremental[node] = max(area_incremental[node], 0.1)  # floor
 
+    # Longueur moyenne de versant : aire locale / (2 × longueur de riviere).
+    # Les petits cours d'eau et fosses manquent au reseau, donc cette longueur
+    # reste une approximation cartographique explicite, jamais une longueur de
+    # trajet de l'eau. Elle sert seulement au processus BASE_HILLSLOPE_SATURATED.
+    reach_length_m = np.full(n_nodes, np.nan, dtype=np.float64)
+    for reach in reaches:
+        idx = reach_idx.get(reach["id"])
+        if idx is not None:
+            reach_length_m[idx] = float(reach["length_m"])
+    if not np.isfinite(reach_length_m).all() or np.any(reach_length_m <= 0):
+        raise ValueError("longueur de riviere absente ou nulle : impossible de calculer la longueur de versant")
+    hillslope_length_m = area_incremental * 1e6 / (2.0 * reach_length_m)
+
     physical = {
         "area_km2_physical": _t_noscale(np.maximum(cum_area, 1e-3)),
         "area_km2_local": _t_noscale(np.maximum(area_incremental, 1e-3)),
+        "hillslope_length_m": _t_noscale(hillslope_length_m),
         "slope_fraction": _t_noscale(np.maximum(slope / 100.0, 1e-4)),
     }
     # Colonnes milieu humide isolé (raw → physical, lues par

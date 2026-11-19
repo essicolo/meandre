@@ -20,6 +20,7 @@ DEFAULT_PHYSICAL_COLUMNS = frozenset({
     "node_idx",
     "area_km2_physical",
     "area_km2_local",
+    "hillslope_length_m",
     "slope_fraction",
     "depth_to_bedrock_m",
     "reach_length_m",

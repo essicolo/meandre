@@ -23,6 +23,40 @@ def test_lateral_adds_slope_and_thickness():
     assert math.isclose(float(f(_ctx(0.2), {"k": 1e-2, "exponent": 2.0})), 1e-2 * 0.25 * 0.05 * 2.0, rel_tol=1e-5)
 
 
+def test_hillslope_saturated_recession_matches_its_analytic_solution():
+    """La nouvelle loi est lineaire en hauteur saturee : sa recession est exponentielle.
+
+    Une loi de Boussinesq quadratique demanderait q proportionnel a h². Ce banc evite
+    de donner ce nom a tort a la formule approuvee q = K_eff sin(pente) h / L.
+    """
+    f = FORMS["BASE_HILLSLOPE_SATURATED"][0]
+    dt_h = 1.0
+    k_sat = 2.4e-3  # m/h
+    factor = 100.0
+    slope = 0.05
+    length = 1000.0
+    porosity, fc, z = 0.45, 0.30, 2.0
+    theta = torch.tensor([0.40])
+    rate = factor * k_sat * slope / (length * (porosity - fc))
+    for _ in range(24):
+        ctx = {"theta": theta, "theta_fc": torch.tensor([fc]), "porosity": torch.tensor([porosity]),
+               "thickness": torch.tensor([z]), "k_sat": torch.tensor([k_sat]),
+               "sin_slope": torch.tensor([slope]), "hillslope_length_m": torch.tensor([length])}
+        q = f(ctx, {"factor": factor})
+        theta = theta - q * dt_h / z
+    expected = fc + (0.40 - fc) * math.exp(-rate * 24.0)
+    assert math.isclose(float(theta), expected, rel_tol=2e-3)
+
+
+def test_hillslope_saturated_uses_length_and_effective_conductivity_factor():
+    f = FORMS["BASE_HILLSLOPE_SATURATED"][0]
+    ctx = _ctx(0.35) | {"theta_fc": torch.tensor([0.30]), "k_sat": torch.tensor([1e-3]),
+                         "hillslope_length_m": torch.tensor([500.0])}
+    q = f(ctx, {"factor": 20.0})
+    expected = 20.0 * 1e-3 * 0.05 * ((0.35 - 0.30) * 2.0 / (0.4 - 0.30)) / 500.0
+    assert math.isclose(float(q), expected, rel_tol=1e-5)
+
+
 def test_gradient_with_respect_to_exponent_is_finite_in_a_dry_layer():
     c = torch.tensor([10.0], requires_grad=True)
     FORMS["PERC_POWER_LAW"][0](_ctx(0.0), {"k": 1e-3, "exponent": c}).sum().backward()
@@ -63,7 +97,7 @@ def test_field_outputs_start_at_center_and_move_one_decade_per_unit():
             p.zero_()
     coords, terr = torch.zeros(2, 2), torch.zeros(2, 3)
     sp = net(coords, terr)
-    for name in ("k_vert_3", "k_lat_3", "c_conn_3"):
+    for name in ("k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor"):
         center = float(settings.get(f"field_constraints.log_center_{name}"))
         assert torch.allclose(getattr(sp, name), torch.full((2,), center), rtol=1e-5), name
     # Pente au centre : une décade par unité de sortie brute, mesurée par différence finie.

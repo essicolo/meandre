@@ -560,7 +560,7 @@ class HydroModel(nn.Module):
                              # profond ne change plus rien. On ne pouvait meme pas
                              # verifier si le front simule est realiste (2026-08-27).
                              "prof_gel_cm", "temps_non_traite",
-                             "profondeur_nappe_m", "etr_nappe", "gw_withdrawal_mm")}
+                             "profondeur_nappe_m", "etr_nappe", "gw_withdrawal_mm", "layer3_lateral")}
             if return_diagnostics else {}
         )
         # Lake storage state (m3); only allocated when lake nodes exist.
@@ -839,7 +839,7 @@ class HydroModel(nn.Module):
                 step["etr"] = vc_out.diag["etr"]
                 step["snowmelt"] = vc_out.diag["snowmelt"]
                 for _k in ("etr_mh_mm", "wet_vol_mm", "subl_mm", "prof_gel_cm", "temps_non_traite",
-                           "profondeur_nappe_m", "etr_nappe", "gw_withdrawal_mm"):
+                           "profondeur_nappe_m", "etr_nappe", "gw_withdrawal_mm", "layer3_lateral"):
                     # La colonne nomme `untreated_time` ce que le fichier de sortie nomme `temps_non_traite` : depuis le
                     # renommage du 2026-10-28 ce diagnostic n'etait plus collecte (corrige le 2026-11-18).
                     _source = "untreated_time" if _k == "temps_non_traite" else _k
@@ -967,6 +967,7 @@ class HydroModel(nn.Module):
             frost_depth_cm=stack_diagnostic("prof_gel_cm"),
             prod_surf=stack_diagnostic("prod_surf"),
             prod_hypo=stack_diagnostic("prod_hypo"),
+            layer3_lateral=stack_diagnostic("layer3_lateral"),
             prod_base=stack_diagnostic("prod_base"),
             # ETR par couche (2026-10-02) : d'ou l'evapotranspiration prend son eau.
             etr1=stack_diagnostic("etr1"),

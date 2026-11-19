@@ -13,6 +13,7 @@ souterraine) sont inscrites au manifeste dès maintenant, et migreront ici à l'
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -191,6 +192,25 @@ def load_domain(name: str, date_start: str, date_end: str, device="cuda", observ
     cache = BasinCache(db_path)
     h = cache.load(device=device)
     graph, territorial = h["graph"], h["territorial"]
+    # Les caches DuckDB construits avant BASE_HILLSLOPE_SATURATED n'ont pas
+    # encore la longueur de versant. Ils portent toutefois l'aire locale, et
+    # le projet PHYSITEL demeure la source de la longueur du troncon : on
+    # reconstitue donc ce seul attribut physique sans changer les entrees du
+    # champ spatial ni reconstruire toutes les bases.
+    if territorial.get_physical("hillslope_length_m") is None:
+        from meandre.adapters.physitel.physitel_loader import _parse_reach
+        reaches = _parse_reach(Path(project_dir(name)) / "physitel" / "troncon.trl")
+        reach_lengths = {int(r["id"]): float(r["length_m"]) for r in reaches}
+        local_area = territorial.get_physical("area_km2_local")
+        if local_area is None:
+            raise ValueError(f"{name}: aire locale absente du cache, longueur de versant impossible")
+        length = torch.as_tensor([reach_lengths.get(int(rid), float("nan")) for rid in h["node_ids"]],
+                                 dtype=local_area.dtype, device=local_area.device)
+        if not torch.isfinite(length).all() or torch.any(length <= 0):
+            raise ValueError(f"{name}: longueur de riviere absente ou nulle, longueur de versant impossible")
+        territorial.physical["reach_length_m"] = length
+        territorial.physical["hillslope_length_m"] = local_area * 1e6 / (2.0 * length)
+        print(f"[domaine] {name}: longueur de versant reconstituee depuis le cache et troncon.trl")
     attribute_columns = list(territorial.columns) + list(territorial.physical)
     if _settings.raw("spatial.global_normalization", "0") == "1":
         territorial = _normalized_on_province(name, territorial, device, manifest)

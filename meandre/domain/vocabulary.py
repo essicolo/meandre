@@ -43,6 +43,7 @@ ATTRIBUTES: dict[str, Attribute] = {
     "lake_fraction": Attribute("1", "field", True, "Fraction de lacs du versant."),
     "area_km2_physical": Attribute("km2", "physical", True, "Aire du versant lue par la physique."),
     "area_km2_local": Attribute("km2", "physical", True, "Aire locale du tronçon, sans l'amont."),
+    "hillslope_length_m": Attribute("m", "physical", False, "Longueur moyenne de versant, aire locale divisée par deux fois la longueur de rivière."),
     "slope_fraction": Attribute("1", "physical", True, "Pente du versant en fraction, lue par la physique."),
     "reach_length_m": Attribute("m", "physical", False, "Longueur du tronçon."),
 }

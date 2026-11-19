@@ -159,6 +159,31 @@ def base_slope_power(ctx, prm):
     return prm["k"] * _relative_saturation(ctx, prm).pow(prm["exponent"]) * ctx["sin_slope"] * ctx["thickness"]
 
 
+def base_hillslope_saturated(ctx, prm):
+    """Ecoulement rapide dans un versant sature au-dessus du substratum.
+
+    ``q = f · K_sat · sin(pente) · h / L``. ``L`` est la longueur moyenne de
+    versant deduite de l'aire locale et de la longueur du cours d'eau, et ``f``
+    est un facteur sans dimension, borne et appris. Il represente la
+    conductivite effective des voies rapides (macropores, plans de litage), pas
+    la conductivite de matrice. La loi est donc distincte de BASE_SLOPE_POWER,
+    dont le parametre ``k`` amalgamait deja conductivite et longueur.
+
+    A pente et conductivite constantes, la recession de cette loi est
+    exponentielle. Ce fait est teste explicitement : la forme quadratique de
+    Boussinesq demanderait une autre declaration et ne doit pas etre invoquee
+    pour valider cette loi lineaire en hauteur saturee.
+    """
+    length = torch.as_tensor(ctx["hillslope_length_m"], dtype=ctx["thickness"].dtype,
+                             device=ctx["thickness"].device)
+    if not ctx.get("hillslope_length_checked", False):
+        if not torch.all(torch.isfinite(length) & (length > 0)):
+            raise ValueError("la longueur de versant doit etre finie et strictement positive")
+    h = _storage_above(ctx, prm) / torch.clamp(ctx["porosity"] - ctx["theta_fc"], min=1e-6)
+    return (prm["factor"] * ctx["k_sat"] * ctx["sin_slope"] * h
+            / torch.clamp(length, min=1.0))
+
+
 def spill_gw(ctx, prm):
     """Débordement commandé par la nappe (2026-11-04, R481 à R486).
 
@@ -190,10 +215,11 @@ FORMS = {
     "SPILL_GW": (spill_gw, ("capacity", "reference")),
     "PERC_POWER_LAW": (perc_power_law, ("k", "exponent")),
     "BASE_SLOPE_POWER": (base_slope_power, ("k", "exponent")),
+    "BASE_HILLSLOPE_SATURATED": (base_hillslope_saturated, ("factor",)),
 }
 
 FORMS_BY_KIND = {
-    KIND_LATERAL: ("BASE_LINEAR", "BASE_THRESH_POWER", "BASE_SLOPE_POWER"),
+    KIND_LATERAL: ("BASE_LINEAR", "BASE_THRESH_POWER", "BASE_SLOPE_POWER", "BASE_HILLSLOPE_SATURATED"),
     KIND_PERCOLATION: ("PERC_LINEAR", "PERC_THRESH_POWER", "PERC_GRAVITY", "PERC_POWER_LAW"),
     # Un processus « runoff » porte sur l'apport du jour, avant le sol ; sa manette est le stock
     # de nappe du contexte.
@@ -281,7 +307,7 @@ class SoilProcess:
         # VISCOSITE (R384) : les vidanges a constante de temps sont des ecoulements gravitaires,
         # proportionnels a la conductivite donc a l'inverse de la viscosite. Les formes qui lisent
         # deja la conductivite (BASE_LINEAR, PERC_GRAVITY) la recoivent corrigee.
-        if ctx.get("visc") is not None and self.form not in ("BASE_LINEAR", "PERC_GRAVITY"):
+        if ctx.get("visc") is not None and self.form not in ("BASE_LINEAR", "PERC_GRAVITY", "BASE_HILLSLOPE_SATURATED"):
             q = q * ctx["visc"]
         # FRACTION D'OCCUPATION (2026-10-08, R346) : `cover = "agri"` restreint le flux à la part
         # du tronçon portant cette occupation, multipliée par `share` (1 par défaut). Un chemin

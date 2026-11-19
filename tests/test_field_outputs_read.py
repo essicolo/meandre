@@ -20,6 +20,8 @@ from meandre.vertical import soil_processes
 # sans son option.
 NEVER_READ = {"theta_fc_2", "theta_wp_2", "theta_wp_3", "manning_n", "k_gw", "T_gw", "K_atm", "vg_n", "dT_canopee_feu", "dT_canopee_conif"}
 DARCY_OUTPUTS = {"k_vert_3", "k_lat_3", "c_conn_3"}
+# Facteur de la loi de versant sature (BASE_HILLSLOPE_SATURATED, 2026-11-19), lu seulement quand elle est declaree.
+HILLSLOPE_OUTPUTS = {"hillslope_factor"}
 
 PROVINCIAL_PROFILE = {"layers": 3, "process": [
     {"layer": 2, "kind": "lateral", "form": "BASE_LINEAR"},
@@ -35,10 +37,10 @@ DARCY_PROFILE = {"layers": 3, "process": [
     {"layer": 3, "kind": "percolation", "form": "PERC_POWER_LAW", "k": "k_vert_3", "exponent": "c_conn_3", "saturation": "field_capacity"}]}
 
 CASES = {
-    "sans profil, fonte uniforme": (False, None, NEVER_READ | DARCY_OUTPUTS | {"theta_fc_3", "C_f", "T_melt", "k_sub"}),
-    "profil provincial": (True, PROVINCIAL_PROFILE, NEVER_READ | DARCY_OUTPUTS | {"K_sat_3", "krec", "k_sub"}),
-    "plafond appris": (True, LEARNED_CEILING_PROFILE, NEVER_READ | DARCY_OUTPUTS | {"K_sat_3", "krec"}),
-    "couche 3 par Darcy": (True, DARCY_PROFILE, NEVER_READ | {"krec", "k_sub"}),
+    "sans profil, fonte uniforme": (False, None, NEVER_READ | DARCY_OUTPUTS | HILLSLOPE_OUTPUTS | {"theta_fc_3", "C_f", "T_melt", "k_sub"}),
+    "profil provincial": (True, PROVINCIAL_PROFILE, NEVER_READ | DARCY_OUTPUTS | HILLSLOPE_OUTPUTS | {"K_sat_3", "krec", "k_sub"}),
+    "plafond appris": (True, LEARNED_CEILING_PROFILE, NEVER_READ | DARCY_OUTPUTS | HILLSLOPE_OUTPUTS | {"K_sat_3", "krec"}),
+    "couche 3 par Darcy": (True, DARCY_PROFILE, NEVER_READ | HILLSLOPE_OUTPUTS | {"krec", "k_sub"}),
 }
 
 
