@@ -46,6 +46,14 @@ def wetland_geom_vec(wet_a_km2, wetdmax, frac, wetdnor):
     return A, B, wetnvol, wetmxvol
 
 
+def capped_wetland_demand(demand_mm, soil_etr_mm, c_ev):
+    """Demande passee au reservoir du milieu humide quand son evaporation est plafonnee par ce que le sol de la meme
+    surface n'a pas evapore (column.wetland_evaporation_capped_by_demand) : le reservoir evapore c_ev x demande, donc
+    la demande rendue vaut min(demande, (demande - ETR du sol)+ / c_ev), et sol plus reservoir ne depassent pas la demande."""
+    c = torch.clamp(torch.as_tensor(c_ev, dtype=demand_mm.dtype, device=demand_mm.device), min=1e-6)
+    return torch.minimum(demand_mm, torch.clamp(demand_mm - soil_etr_mm, min=0.0) / c)
+
+
 def calcul_milieu_humide_isole(wet_vol, apport_mm, evp_mm, prod_mm, hru_ha, wet_fr,
                                A, B, wetnvol, wetmxvol, wet_k, c_ev, c_prod, pdt=24):
     """Un pas de temps (bv3c2.cpp:1460). wet_vol [m3] = volume au DÉBUT du pas.

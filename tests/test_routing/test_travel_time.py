@@ -100,3 +100,22 @@ def test_model_sets_travel_time_from_graph_lengths():
         assert model.routing.muskingum.n_substeps == 1
     finally:
         settings.override("routing.scheme", "muskingum", force=True)
+
+
+def test_declared_celerity_scales_the_travel_time():
+    """`routing.celerity_m_per_s` : à célérité déclarée deux fois plus faible, le temps de transfert de chaque rivière double."""
+    def hours(celerity):
+        settings.override("routing.scheme", "travel_time", force=True)
+        settings.override("routing.celerity_m_per_s", celerity, force=True)
+        try:
+            torch.manual_seed(0)
+            model = HydroModel(n_nodes=6, n_forcing=6, use_temperature=False)
+            case = synthetic_case()
+            case["graph"].edge_attr[:, 0] = torch.tensor([500.0, 2000.0, 4000.0, 8000.0, 16000.0])
+            with torch.no_grad():
+                model.simulate(**case)
+                return model.spatial_encoder(case["node_coords"], case["territorial"].to_tensor()).K_musk_hours
+        finally:
+            settings.override("routing.scheme", "muskingum", force=True)
+            settings.override("routing.celerity_m_per_s", 1.0, force=True)
+    assert torch.allclose(hours(0.5), 2.0 * hours(1.0), rtol=1e-4)

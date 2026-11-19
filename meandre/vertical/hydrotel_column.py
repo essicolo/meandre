@@ -37,7 +37,7 @@ from meandre.hydrotel.snow import DegreJourModifie, init_ce, init_state as snow_
 from meandre.hydrotel.frost import Rankinen, n_intervalles
 from meandre.hydrotel.et import calcule_etr
 from meandre.hydrotel.bv3c2 import BV3C2Clone, make_params, SOIL_TEXTURES
-from meandre.hydrotel.wetland import init_wetland_geom, calcul_milieu_humide_isole
+from meandre.hydrotel.wetland import init_wetland_geom, calcul_milieu_humide_isole, capped_wetland_demand
 from meandre.vertical.aquifer import AquiferModule
 
 
@@ -1320,7 +1320,7 @@ class HydrotelColumn(nn.Module):
             # ce que le sol de la meme surface n'a pas deja evapore (2026-11-18 : les deux s'additionnaient).
             _wet_demand = etp if etp_water is None else etp_water
             if settings.get("column.wetland_evaporation_capped_by_demand"):
-                _wet_demand = torch.minimum(_wet_demand, torch.clamp(_wet_demand - (e1_soil + e2_soil + e3_soil) * 1000.0, min=0.0) / torch.clamp(torch.as_tensor(w["c_ev"], dtype=_wet_demand.dtype, device=_wet_demand.device), min=1e-6))
+                _wet_demand = capped_wetland_demand(_wet_demand, (e1_soil + e2_soil + e3_soil) * 1000.0, w["c_ev"])
             wet_vol_n, wsep, wflwi, wflwo, wprod, wev = calcul_milieu_humide_isole(
                 vol_in, apport_w, _wet_demand, prod, w["hru_ha"], w["wet_dra_fr"],
                 w["A"], w["B"], w["wetnvol"], w["wetmxvol"], w["wet_k"], w["c_ev"], w["c_prod"])

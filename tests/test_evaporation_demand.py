@@ -143,3 +143,18 @@ def test_water_table_extraction_and_the_demand(overrides, capped):
         assert excess <= 1e-5, f"l'évapotranspiration réelle dépasse la demande de {excess:.3f} mm/j"
     else:
         assert excess > 0.05, "le banc ne reproduit pas le dépassement qu'il doit attraper"
+
+
+def test_wetland_reservoir_and_soil_never_exceed_the_demand():
+    """`column.wetland_evaporation_capped_by_demand` : sol et réservoir du milieu humide n'évaporent pas ensemble plus que la demande."""
+    from meandre.hydrotel.wetland import capped_wetland_demand
+    demand = torch.tensor([4.0, 4.0, 4.0, 0.0])
+    soil = torch.tensor([0.0, 3.0, 5.0, 0.0])
+    c_ev = 0.6
+    capped = capped_wetland_demand(demand, soil, c_ev)
+    assert bool((soil.clamp(max=4.0) + c_ev * capped <= demand + 1e-6).all())
+    assert torch.allclose(capped, torch.tensor([4.0, 1.0 / 0.6, 0.0, 0.0]))
+
+
+def test_wetland_cap_setting_is_off_by_default():
+    assert settings.get("column.wetland_evaporation_capped_by_demand") is False
