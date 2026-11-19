@@ -71,7 +71,7 @@ Ce que le lecteur peut conclure, avec les conditions de validité. Comment c'est
 
 ## La passe de livraison, obligatoire
 
-1. Lancer `python .claude/skills/redaction/verifier.py <fichiers>`. Le script compte et localise, dans la prose : phrases de plus de 30 mots, sections de plus de 600 mots, segments répétés, remplissage, emphase, vocabulaire interne, titres en question, gras, italique, tirets. Dans le code : noms de fonctions vagues, blocs de commentaires, code commenté, majuscules d'insistance.
+1. Lancer `python .agents/skills/redaction/verifier.py <fichiers>`. Le script compte et localise, dans la prose : phrases de plus de 30 mots, sections de plus de 600 mots, segments répétés, remplissage, emphase, vocabulaire interne, titres en question, gras, italique, tirets. Dans le code : noms de fonctions vagues, blocs de commentaires, code commenté, majuscules d'insistance.
 2. Traiter chaque constat : corriger, ou l'assumer explicitement avec sa raison. Un constat qu'on ne sait pas justifier est une correction.
 3. Relire le document entier, une phrase à la fois, avec le test du lecteur externe. Un hydrologue qui n'a lu ni le registre ni les conversations comprend-il cette phrase seule ? Puis le test dimensionnel sur chaque définition, et le test de la figure seule sur chaque figure.
 4. Relancer le script. Livrer avec le nombre de constats restants et leur justification, jamais en silence.
