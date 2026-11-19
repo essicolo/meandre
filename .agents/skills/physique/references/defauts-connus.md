@@ -13,14 +13,14 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 
 - CORRIGÉ, `column.open_water_demand = "reference"` : K_c et la phénologie des feuillus multipliaient l'évaporation de l'eau libre, des lacs et des milieux humides. Banc `tests/test_evaporation_demand.py`.
 - CORRIGÉ, `groundwater.extraction_capped_by_demand` : l'extraction de la nappe s'ajoutait à l'ETR du sol sans plafond ; ETR > ETP possible.
-- CORRIGÉ, `column.wetland_evaporation_capped_by_demand` : le réservoir des milieux humides évaporait sur une surface déjà évaporée par le sol. Sans banc propre.
-- AJOUTÉ PAR CODEX, éteint : interception du couvert (`column.canopy_interception`), K_c borné par couvert (`column.kc_bounds_by_cover`). Effet conjoint avec le versant à poids figés : 1,192 (R583), à démêler.
+- CORRIGÉ, `column.wetland_evaporation_capped_by_demand` : le réservoir des milieux humides évaporait sur une surface déjà évaporée par le sol. Banc dans `tests/test_evaporation_demand.py`.
+- AJOUTÉ PAR CODEX, éteint : interception du couvert (`column.canopy_interception`, 0,862 seule en passe avant), K_c borné par couvert (`column.kc_bounds_by_cover`, 0,844). Le 1,192 de R583 venait de la loi de versant au facteur 100 (R597).
 - OUVERT : rayonnement net du forçage sans émissivité sur l'infrarouge incident et albédo de 0,23 sur conifères ; K_c absorbe le biais de précipitation de CaSR.
 
 ## Sol
 
 - CORRIGÉ, `column.interlayer_conductivity = "harmonic"` : la conductivité entre couches était celle de la plus conductrice ; une argile ne freinait jamais la descente (111 contre 6 mm/j au banc). Banc `tests/test_interlayer_conductivity.py`. Passe avant 0,8536.
-- DÉCISION, chemin rapide : l'écoulement latéral K·sin(pente)·z n'a pas de longueur de versant. La loi de versant saturé (`BASE_HILLSLOPE_SATURATED`, Codex) l'ajoute, mais avec le réseau de PHYSITEL (1 211 m) son temps de vidange vaut 47 jours au facteur 100 (R585) ; avec le GRHQ en Montérégie, 281 m et un facteur médian de 700 pour 3 jours (R586). Sur la plaine agricole, le chemin rapide est le drain : R342 à R347.
+- OUVERT, chemin rapide (les décrues observées vont à l'inverse de la géométrie du versant, R591) : l'écoulement latéral K·sin(pente)·z n'a pas de longueur de versant. La loi de versant saturé (`BASE_HILLSLOPE_SATURATED`, Codex) l'ajoute, mais avec le réseau de PHYSITEL (1 211 m) son temps de vidange vaut 47 jours au facteur 100 (R585) ; avec le GRHQ en Montérégie, 281 m et un facteur médian de 700 pour 3 jours (R586). Sur la plaine agricole, le chemin rapide est le drain : R342 à R347.
 - OUVERT : couche 3 vidée par des constantes déclarées (3 j, 2 j, plafond par classe de drainage) ; K_sat_3 n'est lu que par la conductivité d'interface.
 - OUVERT : une seule courbe de rétention de Campbell pour tous les tronçons, K_sat appris indépendamment.
 - MESURÉ, sans effet : les 64 sous-pas tronquent rarement la journée dans le modèle figé (aucun tronçon-jour au-dessus de 1 %).
@@ -29,13 +29,19 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 
 - CORRIGÉ, sans réglage : une nappe qui atteint la surface détruisait son excédent ; il sort en débit de base. Banc dans `tests/test_water_table_feedback.py`.
 - CORRIGÉ, sans réglage : le couplage nappe-colonne n'atteignait jamais le sol. Banc `tests/test_water_table_coupling.py`.
-- OUVERT : loi uniforme sur la province, 1,5 mm/j × (stock / 100 mm)² ; profondeur non comparable aux puits ; seuils de débordement 65 et 80 mm sans grandeur mesurable ; pompage sans plancher de stock.
+- CORRIGÉ, `groundwater.dupuit_boussinesq` : la loi uniforme 1,5 mm/j × (stock / 100 mm)² devient q = 2 K h² / L² par tronçon, K sortie `K_aquifer` du champ, L longueur de versant du GRHQ (R590, R596). Banc `tests/test_dupuit_boussinesq.py`.
+- OUVERT : porosité de drainage uniforme (0,05), à relier aux dépôts du SIGEOM ; profondeur à confronter aux puits ; seuils de débordement 65 et 80 mm sans grandeur mesurable ; pompage sans plancher de stock.
 
 ## Neige et gel
 
 - CORRIGÉ, `column.frost_scheme = "relaxed"` : le taux explicite de Rankinen diverge au-delà de α = 2,31e-7 m²/s et l'amortissement nival ramenait le sol profond à 0 °C. Banc `tests/test_frost_relaxed.py`. Passe avant 0,8397.
 - OUVERT : la porte de gel n'agit que sans neige (seuil de 10 mm), donc jamais pendant la crue de fonte ; à l'amplitude 1, 15 cm de gel ferment tout le profil.
 - OUVERT : facteur de fonte = taux global × C_f, non séparables ; prior de C_f sur un facteur qu'il n'est plus.
+
+## Décrues d'été
+
+- OUVERT : le modèle figé se vide en 25 jours contre 12,6 observés (143 stations, R592 à R595). Ni la forme de la couche 2, ni son intensité, ni la nappe, ni les constantes des lacs hors réseau, ni le routage n'en sont la cause unique ; sans lacs hors réseau, 18 jours. L'observé dépend de la part de lacs du bassin (pente 0,91), le simulé très peu (0,28).
+- OUVERT : lacs hors réseau à deux constantes calées (coefficient de part 6,7, hauteur mobilisable 171 mm), à tirer des lacs et du réseau du GRHQ.
 
 ## Champ spatial
 
