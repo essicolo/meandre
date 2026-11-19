@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 533 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 534 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -535,3 +535,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R590 | 2026-11-19 | ÉTABLI | sol | Sur la province, la densité de drainage du GRHQ (3,25 millions de km de cours d'eau, 28 % en ordre 1) donne une longueur de versant médiane de 241 m (5e-95e ...
 - R591 | 2026-11-19 | ÉTABLI | routage | Les décrues observées en temps sec contredisent la loi de versant saturé dans sa répartition spatiale
 - R592 | 2026-11-19 | ÉTABLI | routage | Le modèle figé se vide deux fois et demie trop lentement en été, et c'est la couche 2 qui le ralentit
+- R593 | 2026-11-19 | RÉFUTÉ | routage | Ni la forme ni l'intensité de l'écoulement latéral de la couche 2 ne règlent la vitesse des décrues simulées
