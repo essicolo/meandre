@@ -65,8 +65,19 @@ def _conductivity(ctx, prm):
 
 
 def base_linear(ctx, prm):
-    """Darcy le long du versant, forme d'Hydrotel pour la couche 2 : K(theta) · sin(pente) · z."""
-    return _conductivity(ctx, prm) * ctx["sin_slope"] * ctx["thickness"] * prm.get("factor", 1.0)
+    """Darcy le long du versant, forme d'Hydrotel pour la couche 2 : K(theta) · sin(pente) · z.
+
+    `exponent` (2026-11-19) remplace l'exposant de Campbell 2b + 3 de la conductivité relative,
+    K = K_sat · (theta / theta_s)^exponent, à conductivité à saturation inchangée. L'exposant de
+    Campbell (8,3 dans le modèle figé) fait décroître le flux d'autant plus lentement que la couche
+    s'assèche ; sans `exponent`, la courbe de Campbell d'origine."""
+    n = prm.get("exponent")
+    if n is None:
+        k = _conductivity(ctx, prm)
+    else:
+        se = torch.clamp(ctx["theta"] / torch.clamp(ctx["porosity"], min=1e-6), 0.0, 1.0)
+        k = ctx["k_sat"] * se.pow(n)
+    return k * ctx["sin_slope"] * ctx["thickness"] * prm.get("factor", 1.0)
 
 
 def base_thresh_power(ctx, prm):

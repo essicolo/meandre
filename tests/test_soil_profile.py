@@ -198,3 +198,17 @@ def test_declared_conductivity_rescales_k_theta_curve():
     assert torch.allclose(lat.flux(ctx), torch.tensor([2e-8, 4e-6]))
     without = sp.SoilProcess(layer=3, kind="lateral", form="BASE_LINEAR")
     assert torch.allclose(without.flux(ctx), torch.tensor([1e-5, 1e-3]))
+
+
+def test_layer2_exponent_replaces_campbell_shape():
+    """`exponent` sur BASE_LINEAR : même flux à saturation, et un flux relatif (q / q_sat) qui décroît comme Se^exponent."""
+    profile = sp.from_toml({"layers": 3, "process": [{"layer": 2, "kind": "lateral", "form": "BASE_LINEAR", "exponent": 2.0}]})
+    porosity = torch.full((3,), 0.4)
+    k_sat = torch.full((3,), 0.01)
+    theta = torch.tensor([0.4, 0.3, 0.2])
+    ctx = {"theta": theta, "porosity": porosity, "k_sat": k_sat, "conductivity": k_sat * (theta / porosity) ** 8.3, "sin_slope": torch.full((3,), 0.05), "thickness": torch.full((3,), 0.5)}
+    q = profile.total(2, "lateral", ctx)
+    expected = k_sat * (theta / porosity) ** 2.0 * 0.05 * 0.5
+    assert torch.allclose(q, expected)
+    campbell = sp.from_toml({"layers": 3, "process": [{"layer": 2, "kind": "lateral", "form": "BASE_LINEAR"}]}).total(2, "lateral", ctx)
+    assert torch.isclose(q[0], campbell[0]) and bool((q[1:] > campbell[1:]).all())
