@@ -1,0 +1,19 @@
+# Porosité de drainage par matériau de la carte écoforestière (sans dimension), valeurs moyennes de Johnson (1967,
+# USGS Water-Supply Paper 1662-D, tableau 29) : till à dominante silteuse 0,06, sableuse ou graveleuse 0,16, sable
+# fin 0,21 à grossier 0,27, gravier 0,22 à 0,25, argile 0,02, tourbe 0,44. Roc fracturé du Bouclier et des
+# Appalaches : 0,01, ordre de grandeur des porosités de fracture.
+[specific_yield]
+till = 0.06
+till_argileux = 0.04
+moraine_grossiere = 0.16
+fluvioglaciaire = 0.25
+fluviatile = 0.21
+sable = 0.26
+argile = 0.02
+organique = 0.44
+alteration = 0.06
+roc = 0.01
+mince_sur_roc = 0.01
+
+[fallback]
+specific_yield = 0.05

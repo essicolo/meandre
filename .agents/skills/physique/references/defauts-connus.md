@@ -30,7 +30,8 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 - CORRIGÉ, sans réglage : une nappe qui atteint la surface détruisait son excédent ; il sort en débit de base. Banc dans `tests/test_water_table_feedback.py`.
 - CORRIGÉ, sans réglage : le couplage nappe-colonne n'atteignait jamais le sol. Banc `tests/test_water_table_coupling.py`.
 - CORRIGÉ, `groundwater.dupuit_boussinesq` : la loi uniforme 1,5 mm/j × (stock / 100 mm)² devient q = 2 K h² / L² par tronçon, K sortie `K_aquifer` du champ, L longueur de versant du GRHQ (R590, R596). Banc `tests/test_dupuit_boussinesq.py`.
-- OUVERT : porosité de drainage uniforme (0,05), à relier aux dépôts du SIGEOM ; profondeur à confronter aux puits ; seuils de débordement 65 et 80 mm sans grandeur mesurable ; pompage sans plancher de stock.
+- RÉFUTÉ (R598) : une porosité de drainage par tronçon tirée des dépôts ; l'amplitude mesurée aux puits libres (0,8 m par an) ne dépend ni du type d'aquifère ni des dépôts du tronçon. Elle reste uniforme (0,05).
+- OUVERT : amplitude simulée de la nappe à confronter aux 0,8 m mesurés ; seuils de débordement 65 et 80 mm sans grandeur mesurable ; pompage sans plancher de stock.
 
 ## Neige et gel
 
