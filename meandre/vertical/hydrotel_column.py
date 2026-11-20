@@ -74,6 +74,26 @@ def hillslope_length_at(node_coords):
     keys = np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)
     return torch.tensor([table.get(k, median) for k in keys.tolist()], dtype=torch.float32)
 
+_ROCK_CACHE: dict = {}
+
+
+def rock_properties_at(node_coords):
+    """Conductivite (m/j) et porosite de drainage du roc de chaque troncon, lues dans groundwater.rock_table
+    (colonnes lon, lat, k_rock_m_per_day, drainable_porosity ; experiments/unified-profile/build_rock_table.py)
+    et appariees aux coordonnees [lon, lat] arrondies a 1e-4 degre ; un troncon absent prend la mediane de la table."""
+    import numpy as np
+    import pandas as pd
+    path = os.path.expandvars(str(settings.get("groundwater.rock_table")).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
+    if path not in _ROCK_CACHE:
+        t = pd.read_parquet(path, columns=["lon", "lat", "k_rock_m_per_day", "drainable_porosity"])
+        keys = (np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)).tolist()
+        _ROCK_CACHE[path] = (dict(zip(keys, zip(t["k_rock_m_per_day"].tolist(), t["drainable_porosity"].tolist()))), (float(t["k_rock_m_per_day"].median()), float(t["drainable_porosity"].median())))
+    table, median = _ROCK_CACHE[path]
+    c = node_coords.detach().cpu().double().numpy()
+    values = [table.get(k, median) for k in (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist()]
+    return torch.tensor([v[0] for v in values], dtype=torch.float32), torch.tensor([v[1] for v in values], dtype=torch.float32)
+
+
 @dataclass
 class HydrotelColumnState:
     """État interne de la colonne (plus riche que HydroState : la neige a 3
@@ -468,11 +488,18 @@ class HydrotelColumn(nn.Module):
                       "k_gw": getattr(sp, "k_gw", None), "k_vert_3": getattr(sp, "k_vert_3", None),
                       "k_lat_3": getattr(sp, "k_lat_3", None), "c_conn_3": getattr(sp, "c_conn_3", None),
                       "hillslope_factor": getattr(sp, "hillslope_factor", None)}
+            if getattr(self, "_rock_k", None) is not None:
+                _field["k_rock"] = self._rock_k / 24.0   # m/j vers m/h, unite interne du sol
             _field = {k: v for k, v in _field.items() if v is not None}
             for _field_name in getattr(self, "_soil_learn_names", ()):
                 _field[_field_name] = torch.exp(getattr(self, _field_name))
             p_soil["soil_profile"] = _profile.resolved(_field)
-            if any(proc.form == "BASE_HILLSLOPE_SATURATED" for proc in _profile.processes):
+            if any(proc.form == "BASE_DUPUIT" for proc in _profile.processes) and settings.get("groundwater.hillslope_length_table") and node_coords is not None:
+                # La loi de Dupuit lit la longueur de versant du reseau hydrographique detaille (GRHQ), celle de
+                # la nappe, et non celle du reseau de PHYSITEL, cinq fois plus longue.
+                hillslope_length = hillslope_length_at(node_coords).to(like.device, like.dtype)
+                p_soil["hillslope_length_m"] = hillslope_length
+            if any(proc.form in ("BASE_HILLSLOPE_SATURATED", "BASE_DUPUIT") for proc in _profile.processes):
                 if hillslope_length is None or not torch.all(torch.isfinite(hillslope_length) & (hillslope_length > 0)):
                     raise ValueError("la longueur de versant doit etre finie et strictement positive")
                 # La géométrie est fixe pendant la simulation. La vérifier ici évite
@@ -696,9 +723,17 @@ class HydrotelColumn(nn.Module):
         # q = 2 K h^2 / L^2 par unite de surface ; la loi uniforme k_b (h / h_ref)^2 en est le cas ou K / L^2
         # est le meme partout. K vient du champ (K_aquifer, m/j), L du GRHQ (groundwater.hillslope_length_table).
         self._boussinesq_coeff = None
+        # ROC TIRE DE LA LITHOLOGIE (2026-11-20, groundwater.rock_table) : la conductivite et la porosite de drainage
+        # du reservoir sous le sol sont celles du roc du troncon, lues dans une table et non apprises ; K_aquifer
+        # et la porosite de drainage uniforme ne servent plus.
+        self._rock_k = self._rock_porosity = None
+        if settings.get("groundwater.rock_table"):
+            _k, _sy = rock_properties_at(node_coords)
+            self._rock_k = _k.to(spatial_params.K_sat_1.device, spatial_params.K_sat_1.dtype)
+            self._rock_porosity = _sy.to(spatial_params.K_sat_1.device, spatial_params.K_sat_1.dtype)
         if settings.get("groundwater.dupuit_boussinesq"):
             length = hillslope_length_at(node_coords).to(spatial_params.K_aquifer.device, spatial_params.K_aquifer.dtype)
-            self._boussinesq_coeff = 2.0 * spatial_params.K_aquifer / length.pow(2)
+            self._boussinesq_coeff = 2.0 * (spatial_params.K_aquifer if self._rock_k is None else self._rock_k) / length.pow(2)
         self.params_from_nerf(spatial_params, territorial, node_coords)
         n = init_state.theta1.shape[0]
         dev, dt = init_state.theta1.device, init_state.theta1.dtype
@@ -777,7 +812,7 @@ class HydrotelColumn(nn.Module):
         self._l3_gradient = None
         if self._water_table is not None and self._water_table.get("coupling", 0.0) > 0.0:
             _p = self._water_table
-            _z_previous_day = _p["z_riv"] - state.S_gw / (1000.0 * _p["sy"])
+            _z_previous_day = _p["z_riv"] - state.S_gw / (1000.0 * (_p["sy"] if getattr(self, "_rock_porosity", None) is None else self._rock_porosity))
             # Profondeur de la base du sol, sous laquelle la nappe doit se tenir pour que
             # le drainage garde son gradient. `couplage` est l'epaisseur, en metres, sur
             # laquelle le facteur passe de 0 a 1 : c'est la frange capillaire effective.
@@ -820,7 +855,7 @@ class HydrotelColumn(nn.Module):
                 # affine : z = z_riv − S / (1000 Sy). Aucun champ d'état nouveau, donc les
                 # points de reprise restent lisibles.
                 p = self._water_table
-                sy = torch.full_like(pb, p["sy"])
+                sy = torch.full_like(pb, p["sy"]) if getattr(self, "_rock_porosity", None) is None else self._rock_porosity.to(pb.dtype)
                 z = torch.full_like(pb, p["z_riv"]) - state.S_gw / (1000.0 * sy)
                 # La demande atmosphérique vient de la colonne elle-même, pas d'une saison
                 # imposée : c'est la même ETP qui sèche le sol au-dessus.

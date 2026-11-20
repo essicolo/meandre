@@ -1,0 +1,44 @@
+# Propriétés hydrauliques du roc par classe de lithologie du SIGEOM (carte généralisée, huit classes, registre R115).
+# Lu par experiments/unified-profile/build_rock_table.py, qui en tire une conductivité et une porosité de drainage par tronçon.
+# Conductivité : centre géométrique de la plage publiée, en m/s. Porosité de drainage : fraction du volume de roc.
+# « verified = false » : valeur écrite de mémoire, à confirmer dans la source avant tout usage au-delà d'une passe d'essai.
+
+[gneiss]
+k_m_per_s = 1.0e-6 # roc igné et métamorphique fracturé, 1e-8 à 1e-4 m/s (Freeze et Cherry 1979, tableau 2.2)
+drainable_porosity = 0.01
+verified = { k = true, porosity = false }
+
+[intrusif_felsique]
+k_m_per_s = 1.0e-6
+drainable_porosity = 0.01
+verified = { k = true, porosity = false }
+
+[intrusif_mafique]
+k_m_per_s = 1.0e-6
+drainable_porosity = 0.01
+verified = { k = true, porosity = false }
+
+[volcanique]
+k_m_per_s = 1.0e-6 # métavolcaniques du Bouclier, traitées comme le roc cristallin fracturé
+drainable_porosity = 0.01
+verified = { k = false, porosity = false }
+
+[formation_de_fer]
+k_m_per_s = 1.0e-6
+drainable_porosity = 0.01
+verified = { k = false, porosity = false }
+
+[carbonate]
+k_m_per_s = 2.2e-7 # calcaire, 10^-8,4 à 10^-4,9 m/s ; le karst est exclu
+drainable_porosity = 0.02
+verified = { k = true, porosity = false }
+
+[clastique_grossier]
+k_m_per_s = 1.0e-8 # grès, 1e-10 à 1e-6 m/s
+drainable_porosity = 0.05
+verified = { k = false, porosity = false }
+
+[clastique_fin]
+k_m_per_s = 1.0e-11 # shale, 1e-13 à 1e-9 m/s
+drainable_porosity = 0.01
+verified = { k = false, porosity = false }

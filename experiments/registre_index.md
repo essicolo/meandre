@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 548 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 549 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -550,3 +550,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R605 | 2026-11-20 | ÉTABLI | routage | Le temps de décrue d'été du modèle ne dépend ni de la conductivité de l'aquifère ni de la célérité
 - R606 | 2026-11-20 | ÉTABLI | champ | Le bombement central du diagramme de rangs de la tête de quantiles vient d'une largeur qui ignore l'état de l'hydrogramme, pas de la recalibration
 - R607 | 2026-11-20 | ÉTABLI | routage | Entraînement depuis zéro de la recette provinciale avec la physique réparée complète (routage par temps de parcours à 0,7 m/s déclarés, nappe de Dupuit-Bouss...
+- R608 | 2026-11-20 | OUVERT | sol | Profil unifié du sous-sol, écrit

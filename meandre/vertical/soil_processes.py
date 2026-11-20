@@ -195,6 +195,37 @@ def base_hillslope_saturated(ctx, prm):
             / torch.clamp(length, min=1.0))
 
 
+def base_dupuit(ctx, prm):
+    """Ecoulement lateral de Dupuit sur la partie saturee de la couche (2026-11-20, profil unifie).
+
+    ``q = f · K_sat · h · (sin(pente) + 2 h / L) / L``, par unite de surface du versant. ``h`` est
+    l'epaisseur saturee, z (theta − theta_fc) / (theta_s − theta_fc) ; ``L`` la longueur du versant ;
+    ``f`` le rapport de la conductivite laterale a l'echelle du versant a la conductivite verticale de
+    la matrice (anisotropie et voies rapides ; un nombre, ou la sortie ``hillslope_factor`` du champ).
+    Le gradient hydraulique est la pente du terrain plus celle de la surface libre, 2 h / L : sur un
+    terrain plat la loi est celle de Dupuit-Boussinesq, 2 K h² / L², sur un versant raide l'ecoulement
+    cinematique K h sin(pente) / L. La meme forme sert a toutes les couches sous l'interface : seuls
+    leurs parametres different. Sous la capacite au champ la couche n'a pas d'ecoulement lateral."""
+    length = torch.clamp(torch.as_tensor(ctx["hillslope_length_m"], dtype=ctx["thickness"].dtype, device=ctx["thickness"].device), min=1.0)
+    if not ctx.get("hillslope_length_checked", False):
+        if not torch.all(torch.isfinite(length) & (length > 0)):
+            raise ValueError("la longueur de versant doit etre finie et strictement positive")
+    h = _storage_above(ctx, prm) / torch.clamp(ctx["porosity"] - ctx["theta_fc"], min=1e-6)
+    return prm["factor"] * ctx["k_sat"] * h * (ctx["sin_slope"] + 2.0 * h / length) / length
+
+
+def perc_interface(ctx, prm):
+    """Percolation vers le milieu du dessous, Darcy sous gradient unitaire (2026-11-20, profil unifie).
+
+    Le flux vaut la conductivite de l'interface, moyenne harmonique de K(theta) de la couche et de la
+    conductivite du milieu du dessous, ``k_below`` (m/h ; un nombre, ou une valeur par troncon comme
+    celle du roc tiree de la lithologie). Il est donc borne par le moins conducteur des deux : un roc
+    peu permeable retient l'eau dans le depot, un sol sec ne percole pas."""
+    k = _conductivity(ctx, prm)
+    below = torch.as_tensor(prm["k_below"], dtype=k.dtype, device=k.device)
+    return 2.0 * k * below / torch.clamp(k + below, min=1e-30)
+
+
 def spill_gw(ctx, prm):
     """Débordement commandé par la nappe (2026-11-04, R481 à R486).
 
@@ -227,11 +258,13 @@ FORMS = {
     "PERC_POWER_LAW": (perc_power_law, ("k", "exponent")),
     "BASE_SLOPE_POWER": (base_slope_power, ("k", "exponent")),
     "BASE_HILLSLOPE_SATURATED": (base_hillslope_saturated, ("factor",)),
+    "BASE_DUPUIT": (base_dupuit, ("factor",)),
+    "PERC_INTERFACE": (perc_interface, ("k_below",)),
 }
 
 FORMS_BY_KIND = {
-    KIND_LATERAL: ("BASE_LINEAR", "BASE_THRESH_POWER", "BASE_SLOPE_POWER", "BASE_HILLSLOPE_SATURATED"),
-    KIND_PERCOLATION: ("PERC_LINEAR", "PERC_THRESH_POWER", "PERC_GRAVITY", "PERC_POWER_LAW"),
+    KIND_LATERAL: ("BASE_LINEAR", "BASE_THRESH_POWER", "BASE_SLOPE_POWER", "BASE_HILLSLOPE_SATURATED", "BASE_DUPUIT"),
+    KIND_PERCOLATION: ("PERC_LINEAR", "PERC_THRESH_POWER", "PERC_GRAVITY", "PERC_POWER_LAW", "PERC_INTERFACE"),
     # Un processus « runoff » porte sur l'apport du jour, avant le sol ; sa manette est le stock
     # de nappe du contexte.
     KIND_RUNOFF: ("SPILL_GW",),
@@ -318,7 +351,7 @@ class SoilProcess:
         # VISCOSITE (R384) : les vidanges a constante de temps sont des ecoulements gravitaires,
         # proportionnels a la conductivite donc a l'inverse de la viscosite. Les formes qui lisent
         # deja la conductivite (BASE_LINEAR, PERC_GRAVITY) la recoivent corrigee.
-        if ctx.get("visc") is not None and self.form not in ("BASE_LINEAR", "PERC_GRAVITY", "BASE_HILLSLOPE_SATURATED"):
+        if ctx.get("visc") is not None and self.form not in ("BASE_LINEAR", "PERC_GRAVITY", "BASE_HILLSLOPE_SATURATED", "BASE_DUPUIT", "PERC_INTERFACE"):
             q = q * ctx["visc"]
         # FRACTION D'OCCUPATION (2026-10-08, R346) : `cover = "agri"` restreint le flux à la part
         # du tronçon portant cette occupation, multipliée par `share` (1 par défaut). Un chemin
