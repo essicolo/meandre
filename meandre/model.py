@@ -78,6 +78,28 @@ def drop_obsolete_init_kwargs(kw: dict) -> dict:
     return {k: v for k, v in kw.items() if k not in OBSOLETE_INIT_KEYS}
 
 
+def reset_routing_modulation(sd: dict, recorded: dict | None) -> bool:
+    """Remet au centre la sortie `K_musk_hours` d'un point de reprise entraine sous Muskingum et repris sous
+    `routing.scheme = "travel_time"` (en place) ; rend vrai si la ligne a ete remise a zero.
+
+    Sous Muskingum la sortie brute se lit entre deux bornes en heures ; sous travel_time elle module le temps de
+    parcours longueur / celerite d'un facteur exp(±1,5). Reprise telle quelle, la sortie du modele fige donnait une
+    celerite de 0,2 a 2,2 fois la celerite declaree selon le troncon (2026-11-19, R600). `recorded` est la recette
+    ecrite dans le point de reprise ; sans elle, le point de reprise est tenu pour entraine sous Muskingum."""
+    if settings.get("routing.scheme") != "travel_time":
+        return False
+    if ((recorded or {}).get("settings") or {}).get("routing.scheme") == "travel_time":
+        return False
+    row = [f.name for f in dataclasses.fields(SpatialParams)].index("K_musk_hours")
+    done = False
+    for key in ("spatial_encoder.fc_out.weight", "spatial_encoder.fc_out.bias", "spatial_encoder.static_params"):
+        if key in sd and sd[key].shape[0] > row:
+            sd[key] = sd[key].clone()
+            sd[key][row] = 0.0
+            done = True
+    return done
+
+
 def remap_field_outputs(sd: dict, stored_names, encoder) -> None:
     """Reprend, par leur NOM, les sorties du champ spatial d'un point de reprise (en place).
 
@@ -1292,6 +1314,8 @@ class HydroModel(nn.Module):
             # modeles retenus portaient 37 ou 38 sorties pour 42 attendues, et krec, diff_gel,
             # fs_neige et les retards de canopee y etaient des constantes non apprises).
             remap_field_outputs(sd, checkpoint.get("spatial_field_names"), self.spatial_encoder)
+            if reset_routing_modulation(sd, _rec):
+                print("[load] routage par temps de parcours : la sortie K_musk_hours du point de reprise, apprise sous Muskingum, est remise a zero ; chaque troncon repart de la celerite declaree")
 
             # Backward compatibility: pad fc1/fc2 if territorial features grew.
             # Use small Kaiming-scaled init (not zeros) so new features have
