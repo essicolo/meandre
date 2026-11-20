@@ -22,7 +22,7 @@ La perte dit si l'hydrogramme ressemble à l'observé. Elle ne dit pas si la phy
 
 ## Ce qui est interdit
 
-- Entraîner pour découvrir l'effet d'une pièce. Un entraînement ne sert qu'à la dernière question, une fois toutes les pièces passées par leur banc : l'optimiseur atteint-il ce que la physique réparée permet. Écrire `.data/echelle-tests.md` d'abord ; le crochet le vérifie.
+- Entraîner pour découvrir l'effet d'une pièce. Un entraînement ne sert qu'à la dernière question, une fois toutes les pièces passées par leur banc : l'optimiseur atteint-il ce que la physique réparée permet. Écrire d'abord, en une phrase, ce qu'aucun test rapide ne dit.
 - Juger une pièce sur la perte seule, ou conclure d'un effet à poids figés qu'une pièce est fausse : un modèle co-adapté à l'ancienne loi perd d'abord à toute loi nouvelle. Le jugement physique de l'étape 5 tranche, pas l'écart de perte.
 - Laisser un paramètre appris compenser une loi fausse. Un paramètre doit avoir un sens mesurable et des bornes tirées de la littérature ou des données ; s'il n'en a pas, le dire.
 - Calibrer une constante par territoire. Chercher la cause physique.
