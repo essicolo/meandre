@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 545 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 546 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -547,3 +547,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R602 | 2026-11-20 | ÉTABLI | nappe | Centre de la conductivité de l'aquifère de la nappe de Dupuit-Boussinesq, passes avant à poids figés sous la physique réparée, province, perte 2022-2024
 - R603 | 2026-11-20 | ÉTABLI | routage | Célérité du routage par temps de parcours, passes avant à poids figés sous la physique réparée, modulation remise à zéro (R600), province, perte 2022-2024
 - R604 | 2026-11-20 | RÉFUTÉ | routage | Lacs routés en mode « operator » (apport du jour, sans le jour de retard par lac de R599), passe avant à poids figés, physique réparée, célérité uniforme 0,5...
+- R605 | 2026-11-20 | ÉTABLI | routage | Le temps de décrue d'été du modèle ne dépend ni de la conductivité de l'aquifère ni de la célérité
