@@ -16,7 +16,7 @@ Règle d'Essi, répétée des dizaines de fois et ignorée autant (2026-10-02). 
 - Avant tout entraînement, répondre par le moyen le plus court qui existe : passe avant (zéro époque, trois minutes), audit de bilan (`ETL_BILAN=1`), sonde de gradient (`MEANDRE_SONDE_GRADIENT=1`, une minute, donne le sens où l'optimiseur poussera chaque champ), lecture des paramètres et du bilan mensuel, comparaison à un chiffre documenté.
 - Un entraînement ne sert qu'à la DERNIÈRE question : l'optimiseur atteint-il ce que la perte préfère. Jamais à découvrir ce qu'une passe avant ou une sonde dit en minutes.
 - Avant de lancer quoi que ce soit de plus de dix minutes, écrire en une phrase ce qu'aucun test rapide ne peut dire et que celui-là dira. Si la phrase n'existe pas, ne pas lancer.
-- Aucune carte ne reste inactive : un calcul décidé et vérifié part dès qu'une carte est libre (poste, Ubuntu), à toute heure, jour compris. Ce qui est proscrit, c'est un long calcul là où un test de minutes répond, jamais l'usage des machines. Règle d'Essi répétée sans cesse : maximiser l'utilisation du temps et du matériel (2026-11-20).
+- Préférer les longs calculs la nuit et les tests rapides le jour. Mais un calcul qui bloque la suite part tout de suite, même en journée : attendre 16 h 30 les bras croisés est stupide, et une carte libre ne reste jamais inactive (Essi, 2026-11-20).
 
 ## What is meandre?
 
