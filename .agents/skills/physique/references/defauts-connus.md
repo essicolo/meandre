@@ -6,7 +6,8 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 
 - CORRIGÉ, `routing.scheme = "travel_time"` : le Muskingum appliquait C0 et C1 au même débit amont du jour, donc un réservoir linéaire sans translation où seul K(1−x) compte, retard nul sous K = 7,5 h, mêmes bornes de 100 m à 70 km. Remplacé par un retard moyen longueur / célérité par tronçon. Banc `tests/test_routing/test_travel_time.py`. Passe avant 0,8521 à 0,5 m/s contre 0,8454.
 - CORRIGÉ, sans réglage : débit en rivière et file de versant repartaient de zéro à chaque bloc d'entraînement. Banc `tests/test_block_continuity.py`.
-- OUVERT : lacs routés sur le stock de la veille (un jour de retard par lac, 40 à 53 % des lacs sont de purs retards) ; stock des lacs détaché du gradient.
+- MESURÉ, mineur (R599) : lacs routés sur le stock de la veille, un jour de retard par lac ; 0,1 jour en médiane par station, plus d'un jour à 22 stations sur 178, toutes sur le Bouclier. Le mode « operator » le supprime, coût à mesurer.
+- OUVERT : stock des lacs détaché du gradient.
 - OUVERT : aucune dépendance de la célérité au débit.
 
 ## Évaporation
