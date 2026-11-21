@@ -733,7 +733,12 @@ class HydrotelColumn(nn.Module):
             self._rock_porosity = _sy.to(spatial_params.K_sat_1.device, spatial_params.K_sat_1.dtype)
         if settings.get("groundwater.dupuit_boussinesq"):
             length = hillslope_length_at(node_coords).to(spatial_params.K_aquifer.device, spatial_params.K_aquifer.dtype)
-            self._boussinesq_coeff = 2.0 * (spatial_params.K_aquifer if self._rock_k is None else self._rock_k) / length.pow(2)
+            # Sous le roc tire de la lithologie, la conductivite laterale est celle de la matrice multipliee par le
+            # facteur de versant du champ, le meme que celui des couches du sol (BASE_DUPUIT) : a l'echelle du versant
+            # l'eau circule par les fractures et les voies rapides, pas par la matrice (banc fictif du 2026-11-20 :
+            # a la conductivite de matrice, le debit de secheresse tombe a 0,003 de la moyenne de juin).
+            _k_lateral = spatial_params.K_aquifer if self._rock_k is None else self._rock_k * spatial_params.hillslope_factor
+            self._boussinesq_coeff = 2.0 * _k_lateral / length.pow(2)
         self.params_from_nerf(spatial_params, territorial, node_coords)
         n = init_state.theta1.shape[0]
         dev, dt = init_state.theta1.device, init_state.theta1.dtype

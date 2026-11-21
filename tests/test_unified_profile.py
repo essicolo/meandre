@@ -93,7 +93,11 @@ def test_column_takes_rock_storage_and_conductivity_from_the_table(tmp_path):
         # Le sixième tronçon, absent des tables, prend leur médiane.
         expected_k = torch.tensor(k_rock + [0.019])
         expected_sy = torch.tensor(porosity + [0.02])
-        assert torch.allclose(column._boussinesq_coeff, 2.0 * expected_k / lengths ** 2)
+        # Conductivité latérale du roc : celle de la matrice multipliée par le facteur de versant du champ.
+        with torch.no_grad():
+            factor = model.spatial_encoder(coords, case["territorial"].to_tensor()).hillslope_factor
+        assert bool((factor >= 1.0).all())
+        assert torch.allclose(column._boussinesq_coeff, 2.0 * expected_k * factor / lengths ** 2)
         assert torch.allclose(column._rock_porosity, expected_sy)
         assert bool(torch.isfinite(flow).all())
     finally:
