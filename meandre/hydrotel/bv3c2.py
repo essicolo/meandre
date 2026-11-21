@@ -71,18 +71,23 @@ def campbell_psi(theta, thetas, psis, b, omegpi, mm, nn):
     return torch.where(omega < omegpi, psi_pow, psi_spline)
 
 
+VG_SE_MAX = 1.0 - 1.0e-6   # saturation effective maximale de van Genuchten, pour des derivees finies a saturation
+
+
 def vg_K(theta, thetas, ks, n, theta_r):
     """Conductivité de Mualem-van Genuchten : K = Ks·Se^½·(1 − (1 − Se^(1/m))^m)², m = 1 − 1/n."""
     m = 1.0 - 1.0 / n
-    se = torch.clamp((theta - theta_r) / torch.clamp(thetas - theta_r, min=1e-6), 1e-3, 1.0)
-    return ks * se.sqrt() * (1.0 - (1.0 - se.pow(1.0 / m)).clamp(min=0.0).pow(m)).pow(2.0)
+    # Saturation bornee juste sous 1 : a Se = 1 exactement, (1 − Se^(1/m))^m a une derivee infinie, et le gradient
+    # d'une couche saturee devient indefini (2026-11-20 : tous les blocs d'une epoque jetes).
+    se = torch.clamp((theta - theta_r) / torch.clamp(thetas - theta_r, min=1e-6), 1e-3, VG_SE_MAX)
+    return ks * se.sqrt() * (1.0 - (1.0 - se.pow(1.0 / m)).clamp(min=1e-12).pow(m)).pow(2.0)
 
 
 def vg_psi(theta, thetas, n, theta_r, alpha):
     """Succion de van Genuchten (m, positive) : psi = (Se^(−1/m) − 1)^(1/n) / alpha."""
     m = 1.0 - 1.0 / n
-    se = torch.clamp((theta - theta_r) / torch.clamp(thetas - theta_r, min=1e-6), 1e-3, 1.0)
-    return (se.pow(-1.0 / m) - 1.0).clamp(min=0.0).pow(1.0 / n) / alpha
+    se = torch.clamp((theta - theta_r) / torch.clamp(thetas - theta_r, min=1e-6), 1e-3, VG_SE_MAX)
+    return (se.pow(-1.0 / m) - 1.0).clamp(min=1e-12).pow(1.0 / n) / alpha
 
 
 PSI_FC_M = 33.0 / 9.80665      # capacité au champ : succion de 33 kPa, en mètres d'eau

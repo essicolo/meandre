@@ -104,3 +104,23 @@ def test_column_takes_rock_storage_and_conductivity_from_the_table(tmp_path):
         settings.override("groundwater.dupuit_boussinesq", False, force=True)
         settings.override("groundwater.hillslope_length_table", None, force=True)
         settings.override("groundwater.rock_table", None, force=True)
+
+
+def test_van_genuchten_gradients_are_finite_at_saturation_and_when_dry():
+    # Une couche qui sature (theta = theta_s exactement, cas courant de la couche 3 sous le plafond du substratum) ou
+    # qui sèche jusqu'à sa teneur résiduelle ne doit pas rendre de gradient infini ou indéfini : un seul tronçon dans
+    # ce cas jette le bloc entier à l'entraînement (2026-11-20, tous les blocs jetés pendant une époque).
+    from meandre.hydrotel.bv3c2 import vg_K, vg_psi
+    thetas, theta_r, alpha = torch.tensor([0.45, 0.45, 0.45]), torch.tensor([0.05, 0.05, 0.05]), torch.tensor([1.5, 1.5, 1.5])
+    for n_value in (1.2, 1.5, 2.5):
+        theta = torch.tensor([0.45, 0.05, 0.30], requires_grad=True)
+        ks = torch.tensor([0.02, 0.02, 0.02], requires_grad=True)
+        n = torch.full((3,), n_value, requires_grad=True)
+        k = vg_K(theta, thetas, ks, n, theta_r)
+        psi = vg_psi(theta, thetas, n, theta_r, alpha)
+        grads = torch.autograd.grad((k + psi).sum(), (theta, ks, n))
+        for g in grads:
+            assert bool(torch.isfinite(g).all()), (n_value, g)
+        assert bool(torch.isfinite(k).all()) and bool(torch.isfinite(psi).all())
+    # À saturation la conductivité vaut K_sat et la succion est nulle, aux arrondis près.
+    assert float(vg_K(torch.tensor([0.45]), thetas[:1], torch.tensor([0.02]), torch.tensor([1.5]), theta_r[:1])) == pytest.approx(0.02, rel=5e-2)
