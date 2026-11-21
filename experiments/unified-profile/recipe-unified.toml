@@ -167,6 +167,15 @@ layer = 3
 kind = "percolation"
 form = "PERC_INTERFACE"
 k_below = "k_rock"
+ceiling_mm_per_day = 2.0 # conductivite verticale du substratum : troncons sans classe de drainage ; les autres recoivent la regle de [soil.ceiling_from_drainage]
+
+[soil.ceiling_from_drainage]
+# log10(plafond en mm/j) = intercept + slope x classe de drainage (1 tres rapidement a 7 tres mal draine), regle unique ajustee sur 83 stations et cinq territoires (R370).
+table = "{DERIVES}/auxiliaires/slc-drainage-troncons.parquet"
+intercept = 1.416
+slope = -0.32
+min_mm_per_day = 0.25
+max_mm_per_day = 4.0
 
 [stations]
 area_ratio = true # observe rapporte a l'aire du troncon qui porte la station (R429) ; 062002 est en amont de SAGU01101 et se corrige ainsi
