@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 550 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 551 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -552,3 +552,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R607 | 2026-11-20 | ÉTABLI | routage | Entraînement depuis zéro de la recette provinciale avec la physique réparée complète (routage par temps de parcours à 0,7 m/s déclarés, nappe de Dupuit-Bouss...
 - R608 | 2026-11-20 | OUVERT | sol | Profil unifié du sous-sol, écrit
 - R609 | 2026-11-20 | ÉTABLI | évaporation | Profil unifié du sous-sol au banc fictif (météo fabriquée de trois ans, 27 834 tronçons, poids du modèle retenu de R607, une minute par variante)
+- R610 | 2026-11-21 | ÉTABLI | sol | Profil unifié du sous-sol entraîné de zéro sur la province (recette `experiments/unified-profile/recipe-unified.toml`, graine 7, Ubuntu, code 2452b04)
