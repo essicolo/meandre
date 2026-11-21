@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 555 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 556 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -557,3 +557,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R612 | 2026-11-21 | CADUC | sol | Ablations du profil unifié, seconde paire
 - R613 | 2026-11-21 | ÉTABLI | nappe | Le profil unifié avait perdu le ruissellement commandé par le stock lent
 - R614 | 2026-11-21 | RÉFUTÉ | nappe | Débordement commandé par la nappe dans le profil unifié
+- R615 | 2026-11-21 | ÉTABLI | sol | Profil unifié livré avec sa tête de quantiles (couverture de l'intervalle à 90 %
