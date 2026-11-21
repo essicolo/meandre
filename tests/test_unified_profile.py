@@ -92,13 +92,13 @@ def test_column_takes_rock_storage_and_conductivity_from_the_table(tmp_path):
         lengths = torch.tensor([100.0, 200.0, 300.0, 400.0, 500.0, 300.0])
         # Le sixième tronçon, absent des tables, prend leur médiane.
         expected_k = torch.tensor(k_rock + [0.019])
-        expected_sy = torch.tensor(porosity + [0.02])
         # Conductivité latérale du roc : celle de la matrice multipliée par le facteur de versant du champ.
         with torch.no_grad():
             factor = model.spatial_encoder(coords, case["territorial"].to_tensor()).hillslope_factor
         assert bool((factor >= 1.0).all())
         assert torch.allclose(column._boussinesq_coeff, 2.0 * expected_k * factor / lengths ** 2)
-        assert torch.allclose(column._rock_porosity, expected_sy)
+        # La porosité de drainage du réservoir reste celle de la recette, uniforme (R598) : la table ne donne que la conductivité.
+        assert column._rock_porosity is None
         assert bool(torch.isfinite(flow).all())
     finally:
         settings.override("groundwater.dupuit_boussinesq", False, force=True)

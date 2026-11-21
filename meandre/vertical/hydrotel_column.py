@@ -723,14 +723,15 @@ class HydrotelColumn(nn.Module):
         # q = 2 K h^2 / L^2 par unite de surface ; la loi uniforme k_b (h / h_ref)^2 en est le cas ou K / L^2
         # est le meme partout. K vient du champ (K_aquifer, m/j), L du GRHQ (groundwater.hillslope_length_table).
         self._boussinesq_coeff = None
-        # ROC TIRE DE LA LITHOLOGIE (2026-11-20, groundwater.rock_table) : la conductivite et la porosite de drainage
-        # du reservoir sous le sol sont celles du roc du troncon, lues dans une table et non apprises ; K_aquifer
-        # et la porosite de drainage uniforme ne servent plus.
+        # ROC TIRE DE LA LITHOLOGIE (2026-11-20, groundwater.rock_table) : la conductivite du reservoir sous le sol
+        # est celle du roc du troncon, lue dans une table et non apprise ; K_aquifer ne sert plus. La porosite de
+        # drainage reste celle de la recette, uniforme (groundwater.specific_yield) : l'amplitude mesuree aux puits
+        # ne depend ni du roc ni des depots (R598), et la valeur publiee du roc sain (0,01) ne laisse que 37 mm de
+        # stock, avec lequel le debit de secheresse tombe a 0,008 de la moyenne de juin au banc fictif (R609).
         self._rock_k = self._rock_porosity = None
         if settings.get("groundwater.rock_table"):
-            _k, _sy = rock_properties_at(node_coords)
+            _k, _ = rock_properties_at(node_coords)
             self._rock_k = _k.to(spatial_params.K_sat_1.device, spatial_params.K_sat_1.dtype)
-            self._rock_porosity = _sy.to(spatial_params.K_sat_1.device, spatial_params.K_sat_1.dtype)
         if settings.get("groundwater.dupuit_boussinesq"):
             length = hillslope_length_at(node_coords).to(spatial_params.K_aquifer.device, spatial_params.K_aquifer.dtype)
             # Sous le roc tire de la lithologie, la conductivite laterale est celle de la matrice multipliee par le
