@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 562 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 564 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -564,3 +564,5 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R619 | 2026-11-22 | MESURÉ | perte | Profil unifié contre modèle retenu, station par station sur 2022-2024
 - R620 | 2026-11-22 | ÉTABLI | neige-gel | Niveau des champs du profil unifié, passes avant provinciales à poids figés
 - R621 | 2026-11-22 | RÉFUTÉ | sol | L'arrêt net de l'écoulement latéral de Dupuit sous la capacité au champ n'explique pas l'étiage d'hiver trop bas du profil unifié
+- R622 | 2026-11-22 | RÉFUTÉ | nappe | Profil unifié avec le débordement commandé par la nappe du roc (`SPILL_GW`, capacité 65 mm, référence 250 mm), entraîné de zéro avec la seconde graine
+- R623 | 2026-11-22 | ÉTABLI | sol | L'étiage d'hiver trop bas du profil unifié suit la conductivité du roc de la table du SIGEOM
