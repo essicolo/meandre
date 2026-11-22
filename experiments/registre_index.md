@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 559 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 561 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -561,3 +561,5 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R616 | 2026-11-21 | RÉFUTÉ | neige-gel | Profil unifié
 - R617 | 2026-11-22 | ÉTABLI | perte | Profil unifié
 - R618 | 2026-11-22 | MESURÉ | neige-gel | Profil unifié
+- R619 | 2026-11-22 | MESURÉ | perte | Profil unifié contre modèle retenu, station par station sur 2022-2024
+- R620 | 2026-11-22 | ÉTABLI | neige-gel | Niveau des champs du profil unifié, passes avant provinciales à poids figés
