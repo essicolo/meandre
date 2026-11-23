@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 568 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 569 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -570,3 +570,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R625 | 2026-11-22 | MESURÉ | perte | Terme d'étiage de la perte, profil unifié contre modèle retenu, par saison et par classe de roc (2022-2024, 133 stations)
 - R626 | 2026-11-22 | MESURÉ | sol | Profil unifié livré
 - R627 | 2026-11-23 | ÉTABLI | sol | Conductivité entre couches
+- R628 | 2026-11-23 | RÉFUTÉ | perte | Profil unifié entraîné de zéro sur le roc relevé à 1e-6 m/s (graine 7)
