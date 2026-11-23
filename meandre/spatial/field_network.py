@@ -1101,6 +1101,19 @@ class SpatialFieldNetwork(nn.Module):
                 if getattr(sp, field_name).shape != val.shape:
                     raise ValueError(f"carte figee de '{field_name}' de forme {tuple(val.shape)}, appel de forme {tuple(getattr(sp, field_name).shape)}")
             sp = _remplace(sp, **frozen)
+        # Valeurs imposees par troncon (spatial.imposed_fields, 2026-11-23) : une grandeur calee sur une observation
+        # independante du debit remplace la sortie du champ la ou la table porte une valeur, et la laisse ailleurs.
+        imposed = getattr(self, "imposed_values", None)
+        if imposed:
+            replaced = {}
+            for field_name, (value, given) in imposed.items():
+                field = getattr(sp, field_name, None)
+                if field is None:
+                    raise AttributeError(f"valeur imposee sur '{field_name}', absent du champ spatial")
+                if field.shape != value.shape:
+                    raise ValueError(f"carte imposee de '{field_name}' de forme {tuple(value.shape)}, champ de forme {tuple(field.shape)}")
+                replaced[field_name] = torch.where(given, value.to(field.dtype), field)
+            sp = _remplace(sp, **replaced)
         m = getattr(self, "multipliers", None)
         if not m:
             return sp

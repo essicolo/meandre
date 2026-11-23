@@ -889,6 +889,13 @@ if _settings.get("bench.twin_truth"):
             model.spatial_encoder.fc_out.weight[_j] = _w
             model.spatial_encoder.fc_out.bias[_j] = _b
             print(f"[banc jumeau] verite posee sur {_o} : graine {int(_seed)}, ecart-type de la sortie brute {_scale:g}")
+# SORTIES DU CHAMP IMPOSEES PAR TRONCON (spatial.imposed_fields, 2026-11-23) : la table remplace la sortie du champ la ou elle porte une valeur.
+if _settings.get("spatial.imposed_fields"):
+    from meandre.run.imposed_fields import read_imposed_fields
+    _imp_path = _settings.get("spatial.imposed_fields").replace("{DERIVES}", _paths.DERIVED_ROOT)
+    _imp = read_imposed_fields(_imp_path, _territories())
+    model.spatial_encoder.imposed_values = {_k: (torch.as_tensor(np.nan_to_num(_v), dtype=torch.float32, device=DEVICE), torch.as_tensor(np.isfinite(_v), device=DEVICE)) for _k, _v in _imp.items()}
+    print("[etl] champ spatial : valeurs imposees par troncon depuis " + _imp_path + " | " + ", ".join(f"{_k} sur {int(np.isfinite(_v).sum())}/{len(_v)} troncons, mediane {float(np.nanmedian(_v)):.3g}" for _k, _v in _imp.items()))
 if os.environ.get("ETL_MULT_FIXE"):
     # Multiplicateurs FIXES sur des sorties du champ (2026-10-04), meme syntaxe que le banc
     # ("K_c:1.3,C_f:0.9") : passe avant de sensibilite sur un modele entraine.
