@@ -14,6 +14,8 @@ Le pilote appelle `run_snow_calendar` quand `probe.snow_calendar` nomme un fichi
     fractions = [0.75, 0.5, 0.1]           # part du maximum de l'hiver
     min_peak_mm = 30.0                     # hivers sans manteau écartés
 
+Mode absolu (`absolute = true`) : les valeurs de la grille ne multiplient plus la carte apprise, elles la remplacent. `multipliers` porte alors l'échelle de fonte elle-même (le facteur de fonte de chaque classe de couvert de la colonne, multiplié par cette échelle, la même sur tous les tronçons) et `offsets` le seuil de fonte en degrés. Le calage ne dépend plus d'aucun modèle entraîné : il ne lit que la météo, le couvert et la grille de référence.
+
 Limite assumée : la pluie retenue par le couvert (`column.canopy_interception`) n'est pas retirée de la pluie reçue par le manteau ; la sortie porte le manteau de la variante neutre aux tronçons des stations, pour le comparer à celui d'une simulation complète.
 """
 from __future__ import annotations
@@ -86,6 +88,18 @@ def variant_parameters(p_snow: dict, multiplier: float, offset: float) -> dict:
     return out
 
 
+def absolute_parameters(column, p_snow: dict, scale: float, threshold: float) -> dict:
+    """Paramètres du manteau à échelle de fonte et seuil de fonte uniformes : facteur de fonte de chaque classe de couvert de la colonne (m par degré et par jour) multiplié par `scale`, seuil de fonte `threshold` (degrés) sur tous les tronçons."""
+    if getattr(column, "_melt_anchored", False):
+        raise NotImplementedError("sonde du calendrier de fonte : mode absolu sans objet quand les taux de fonte sont ancrés par territoire")
+    out = dict(p_snow)
+    like = p_snow["coeff_fonte_conifers"]
+    for cover, raw in (("conifers", column.sp_fonte_conif), ("feuillus", column.sp_fonte_feu), ("decouver", column.sp_fonte_dec)):
+        out[f"coeff_fonte_{cover}"] = torch.ones_like(like) * torch.nn.functional.softplus(raw).detach().to(like.dtype) / 1000.0 * float(scale)
+        out[f"seuil_fonte_{cover}"] = torch.full_like(like, float(threshold))
+    return out
+
+
 def load_reference(territories, dates, folder: str) -> np.ndarray:
     """Manteau de référence (jours, tronçons) aligné sur `dates`, lu dans `<folder>/neisim-<territoire>.npz` (valeurs, node_idx, n_nodes, times) ; NaN hors de la couverture."""
     dates = pd.DatetimeIndex(dates)
@@ -113,6 +127,7 @@ def run_snow_calendar(model, forcing, day_of_year, dates, node_coords, territori
         spec = tomllib.load(f)
     fractions = [float(x) for x in spec.get("fractions", (0.75, 0.5, 0.1))]
     min_peak = float(spec.get("min_peak_mm", 30.0))
+    absolute = bool(spec.get("absolute", False))
     windows_fit = winter_windows(dates, *spec["fit_winters"])
     windows_check = winter_windows(dates, *spec["check_winters"])
     column = model.vertical_column
@@ -127,25 +142,25 @@ def run_snow_calendar(model, forcing, day_of_year, dates, node_coords, territori
         bias_fit, cost_fit, bias_check, cost_check, neutral = [], [], [], [], None
         for multiplier, offset in variants:
             t0 = time.perf_counter()
-            swe = snow_only(column, forcing, day_of_year, variant_parameters(base, multiplier, offset))
+            swe = snow_only(column, forcing, day_of_year, absolute_parameters(column, base, multiplier, offset) if absolute else variant_parameters(base, multiplier, offset))
             e_fit = calendar_errors(swe, ref_days, windows_fit, fractions, min_peak)
             e_check = calendar_errors(swe, ref_days, windows_check, fractions, min_peak)
             bias_fit.append(torch.nanmean(e_fit, dim=0))
             cost_fit.append(torch.nanmean(e_fit.abs().flatten(0, 1), dim=0))
             bias_check.append(torch.nanmean(e_check, dim=0))
             cost_check.append(torch.nanmean(e_check.abs().flatten(0, 1), dim=0))
-            if multiplier == 1.0 and offset == 0.0 and station_idx is not None:
+            if not absolute and multiplier == 1.0 and offset == 0.0 and station_idx is not None:
                 neutral = swe[:, torch.as_tensor(station_idx, dtype=torch.long).cpu()].numpy()
-            print(f"[calendrier de fonte] facteur x {multiplier:g}, seuil {offset:+g} degré : écart médian des tronçons, hivers du calage, " + ", ".join(f"{int(round(100 * fr))} % {float(torch.nanmedian(bias_fit[-1][i])):+.1f} j" for i, fr in enumerate(fractions)) + f" | écart absolu moyen {float(torch.nanmedian(cost_fit[-1])):.1f} j | {time.perf_counter() - t0:.0f} s", flush=True)
+            print(f"[calendrier de fonte] {'échelle' if absolute else 'facteur x'} {multiplier:g}, seuil {offset:+g} degré : écart médian des tronçons, hivers du calage, " + ", ".join(f"{int(round(100 * fr))} % {float(torch.nanmedian(bias_fit[-1][i])):+.1f} j" for i, fr in enumerate(fractions)) + f" | écart absolu moyen {float(torch.nanmedian(cost_fit[-1])):.1f} j | {time.perf_counter() - t0:.0f} s", flush=True)
         cost = torch.stack(cost_fit)
         best = torch.where(torch.isfinite(cost), cost, torch.full_like(cost, float("inf"))).argmin(0)
         usable = torch.isfinite(cost).any(0)
         check = torch.stack(cost_check)
         chosen = check.gather(0, best[None, :])[0]
-        neutral_index = variants.index((1.0, 0.0)) if (1.0, 0.0) in variants else None
+        neutral_index = variants.index((1.0, 0.0)) if (1.0, 0.0) in variants and not absolute else None
         line = f"[calendrier de fonte] {int(usable.sum())} tronçons calés sur {len(windows_fit)} hivers ; hivers de vérification ({len(windows_check)}) : écart absolu moyen médian {float(torch.nanmedian(chosen[usable])):.1f} j avec la variante choisie par tronçon"
         if neutral_index is not None:
             line += f", {float(torch.nanmedian(check[neutral_index][usable])):.1f} j sans calage"
         print(line, flush=True)
-    np.savez_compressed(spec["output"], multipliers=np.array([v[0] for v in variants]), offsets=np.array([v[1] for v in variants]), fractions=np.array(fractions), bias_fit=torch.stack(bias_fit).numpy(), cost_fit=cost.numpy(), bias_check=torch.stack(bias_check).numpy(), cost_check=check.numpy(), best=best.numpy(), usable=usable.numpy(), dates=np.array([str(d)[:10] for d in pd.DatetimeIndex(dates)]), **({"swe_stations_neutral": neutral} if neutral is not None else {}))
+    np.savez_compressed(spec["output"], multipliers=np.array([v[0] for v in variants]), offsets=np.array([v[1] for v in variants]), fractions=np.array(fractions), bias_fit=torch.stack(bias_fit).numpy(), cost_fit=cost.numpy(), bias_check=torch.stack(bias_check).numpy(), cost_check=check.numpy(), best=best.numpy(), usable=usable.numpy(), absolute=np.array(absolute), dates=np.array([str(d)[:10] for d in pd.DatetimeIndex(dates)]), **({"swe_stations_neutral": neutral} if neutral is not None else {}))
     print(f"[calendrier de fonte] écrit : {spec['output']}", flush=True)

@@ -97,6 +97,25 @@ def test_grid_recovers_melt_parameters_hidden_in_a_reference_of_wrong_level(tmp_
     assert z["swe_stations_neutral"].shape == (len(DATES), 2)
 
 
+def test_absolute_grid_does_not_depend_on_the_learned_melt_map(tmp_path):
+    """Mode absolu : deux colonnes dont les cartes de fonte apprises diffèrent d'un facteur deux rendent le même calage, celui de la référence (échelle 0,8, seuil 0,5 degré)."""
+    chosen = []
+    for learned in (1.0, 2.0):
+        column, forcing, doy, p_snow = synthetic_setup()
+        raw = lambda mm: torch.tensor(math.log(math.exp(mm) - 1.0), dtype=torch.float64)
+        column.sp_fonte_conif, column.sp_fonte_feu, column.sp_fonte_dec = raw(12.0), raw(14.0), raw(16.0)
+        truth = sc.snow_only(column, forcing, doy, sc.variant_parameters(p_snow, 0.8, 0.5))
+        column._static = {"snow": sc.variant_parameters(p_snow, learned, 0.0)}
+        spec = tmp_path / f"absolu-{learned}.toml"
+        output = tmp_path / f"absolu-{learned}.npz"
+        spec.write_text(f'output = "{output.as_posix()}"\nabsolute = true\nmultipliers = [0.6, 0.8, 1.0]\noffsets = [0.0, 0.5]\nfit_winters = [2001, 2003]\ncheck_winters = [2004, 2004]\n', encoding="utf-8")
+        model = SimpleNamespace(vertical_column=column, spatial_encoder=lambda coords, territorial: None)
+        sc.run_snow_calendar(model, forcing, doy, DATES, torch.zeros((N_NODES, 2), dtype=torch.float64), SimpleNamespace(to_tensor=lambda: None), (0.7 * truth).numpy(), str(spec))
+        z = np.load(output)
+        chosen.append([(float(z["multipliers"][i]), float(z["offsets"][i])) for i in z["best"]])
+    assert chosen[0] == chosen[1] == [(0.8, 0.5)] * N_NODES
+
+
 def test_sublimation_is_refused_rather_than_ignored():
     column, forcing, doy, p_snow = synthetic_setup()
     column.sublimation_mode = "kuzmin"
