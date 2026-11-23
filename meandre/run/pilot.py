@@ -1261,6 +1261,13 @@ _WANTS_DIAGNOSTICS = _WANTS_DIAGNOSTICS or (bool(os.environ.get("ETL_DUMP_REACH"
 # ETL_DUMP_STATIONS demande les diagnostics pour lui aussi (2026-10-23) : le chemin rapide
 # ne se lit pas dans le debit, il se lit dans la part de surface et la part laterale.
 _WANTS_DIAGNOSTICS = _WANTS_DIAGNOSTICS or bool(os.environ.get("ETL_DUMP_STATIONS"))
+# SONDE DU CALENDRIER DE FONTE (probe.snow_calendar, 2026-11-23) : le module de neige seul, sur le forcage et les parametres du
+# modele charge, pour une grille du facteur et du seuil de fonte ; calendrier de chaque variante contre la grille NEISIM, par troncon.
+if _settings.get("probe.snow_calendar"):
+    from meandre.probes.snow_calendar import load_reference, run_snow_calendar
+    _ref_sc = load_reference([(_name, _n) for _name, _ids, _o, _n in _territories()], r["times"], f"{_paths.DERIVED_ROOT}/auxiliaires")
+    run_snow_calendar(model, FORCING, td.day_of_year, r["times"], td.node_coords, td.territorial, _ref_sc, _settings.get("probe.snow_calendar"), station_idx=td.station_idx)
+    raise SystemExit(0)
 # BANC FICTIF EN UN SEUL PROCESSUS (bench.variants, 2026-11-03) : le modele charge une fois, chaque
 # variante et son temoin sans orages simules en memoire, grandeurs par troncon ; puis arret.
 if _settings.get("bench.variants"):

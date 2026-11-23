@@ -102,6 +102,7 @@ SCHEMA: dict[str, Setting] = {
     "probe.conflict": Setting("MEANDRE_SONDE_CONFLIT", str, "", "Fichier de sortie de la sonde de conflit des gradients ; vide, sonde éteinte."),
     "probe.conflict_blocks": Setting("MEANDRE_SONDE_CONFLIT_BLOCS", int, 4, "Nombre de blocs mesurés par la sonde de conflit avant l'arrêt."),
     "probe.segment": Setting("MEANDRE_SONDE_SEGMENT", bool, False, "Sonde du recalcul par segments : gradient et mémoire du deuxième bloc."),
+    "probe.snow_calendar": Setting("MEANDRE_SONDE_CALENDRIER_NEIGE", str, None, "Sonde du calendrier de fonte : fichier TOML (grille de multiplicateurs du facteur de fonte et de décalages du seuil, hivers du calage et de la vérification, sortie) ; le pilote fait tourner le module de neige seul, juge le calendrier de chaque variante contre la grille NEISIM par tronçon, puis s'arrête (R635)."),
     # -- Phénologie : la section [phenology] est lue par le pilote, qui transmet ses valeurs
     # au modèle ; ces réglages ne servent qu'en son absence (voir PILOT_SECTIONS). ------------
     "phenology.params": Setting("MEANDRE_PHENOLOGIE_PARAMS", str, None, "Paramètres gelés du mode photo, « emergence,seuil,largeur1,largeur2 »."),
