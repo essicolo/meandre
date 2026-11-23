@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 579 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 580 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -581,3 +581,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R636 | 2026-11-23 | RÉFUTÉ | neige-gel | Cinq tranches d'altitude par tronçon dans le module de neige ne rendent qu'une petite part de l'étalement de la fonte que montre NEISIM
 - R637 | 2026-11-23 | MESURÉ | autre | Les années de sélection 2019-2021 ont trois des neuf étés les plus secs depuis 2002 (rangs 9, 3 et 1 sur 23) et les années jugées 2022-2024 trois des six plu...
 - R638 | 2026-11-23 | MESURÉ | perte | La réponse du profil unifié aux pluies d'été est juste, celle du modèle retenu non
+- R639 | 2026-11-23 | MESURÉ | perte | Sur 2002-2024, l'étiage d'hiver du profil unifié n'est trop bas que là où la table du SIGEOM donne au roc 1e-4 à 1e-2 m/j (minimum de janvier à mars 0,90 de ...
