@@ -48,6 +48,7 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 - CORRIGÉ, `column.frost_scheme = "relaxed"` : le taux explicite de Rankinen diverge au-delà de α = 2,31e-7 m²/s et l'amortissement nival ramenait le sol profond à 0 °C. Banc `tests/test_frost_relaxed.py`. Passe avant 0,8397.
 - OUVERT : la porte de gel n'agit que sans neige (seuil de 10 mm), donc jamais pendant la crue de fonte ; à l'amplitude 1, 15 cm de gel ferment tout le profil.
 - OUVERT : facteur de fonte = taux global × C_f, non séparables ; prior de C_f sur un facteur qu'il n'est plus.
+- CONTRAINTE DISPONIBLE, à juger réappris (R634, R635) : le débit n'identifie pas la carte de fonte (échelles apprises par deux modèles différant de 0,52 à 2,74 fois selon le tronçon) et le manteau du profil unifié fond 2 à 5 jours avant la grille NEISIM. La sonde `probe.snow_calendar` cale l'échelle et le seuil de fonte sur le calendrier de NEISIM, module de neige seul, jamais sur la quantité de neige ; `spatial.imposed_fields` impose la carte au modèle. NEISIM demande une échelle de 0,4 et un seuil de −1 °C. À poids figés : KGE médian 0,701 à 0,715 sur 2022-2024, corrélation de la crue 0,812 à 0,850. Reste : le manteau simulé passe de 75 % à 10 % de son maximum cinq jours plus vite que celui de NEISIM, quel que soit le réglage (un seul niveau d'altitude par tronçon).
 
 ## Décrues d'été
 
