@@ -123,6 +123,23 @@ def vg_through(thetas, theta_fc, theta_wp, n, iterations=60):
     return theta_r, alpha
 
 
+INTERLAYER_RULES = ("max", "harmonic", "geometric")
+
+
+def interlayer_conductivity(k_a: torch.Tensor, k_b: torch.Tensor, rule: str) -> torch.Tensor:
+    """Conductivité du flux de Darcy entre les nœuds de deux couches voisines (`column.interlayer_conductivity`), dans l'unité de k_a et k_b.
+
+    max : celle de la couche la plus conductrice (clone du C++). harmonic : deux résistances en série, exacte entre deux couches saturées ; entre une couche humide et une couche sèche elle laisse gouverner la sèche, et le flux décroît quand le sous-sol s'assèche. geometric : racine du produit (Haverkamp et Vauclin, 1979), qui suit l'écoulement permanent intégré entre les deux nœuds à moins d'un facteur deux, du sous-sol sec au profil saturé (tests/test_interlayer_conductivity.py).
+    """
+    if rule == "max":
+        return torch.maximum(k_a, k_b)
+    if rule == "harmonic":
+        return 2.0 * k_a * k_b / torch.clamp(k_a + k_b, min=1e-30)
+    if rule == "geometric":
+        return torch.sqrt(torch.clamp(k_a, min=1e-30)) * torch.sqrt(torch.clamp(k_b, min=1e-30))
+    raise ValueError(f"column.interlayer_conductivity = {rule!r} : attendu l'une de {INTERLAYER_RULES}")
+
+
 def init_spline_coeffs(b):
     """omegpi, mm, nn pour le raccord C1 de psi (bv3c2.cpp Initialise, ~l.400-416).
     omegpi=(1+2b)/(2+2b). À omegpi, psi_pow et sa dérivée doivent égaler la spline
@@ -268,15 +285,12 @@ class BV3C2Clone(torch.nn.Module):
             _P2 = lambda t: campbell_psi(t, ths2, psis2, b2, p["omegpi2"], p["mm2"], p["nn2"])
             _P3 = lambda t: campbell_psi(t, ths3, psis3, b3, p["omegpi3"], p["mm3"], p["nn3"])
 
-        # Conductivite entre couches (column.interlayer_conductivity) : max du clone, ou moyenne harmonique.
-        _harmonic = settings.get("column.interlayer_conductivity") == "harmonic"
+        # Conductivite entre couches (column.interlayer_conductivity) : max du clone, moyenne harmonique ou geometrique.
+        _rule = settings.get("column.interlayer_conductivity")
         for _ in range(self.n_substep):                 # cap d'itérations (sécurité)
             k1 = _K1(t1); k2 = _K2(t2); k3 = _K3(t3)
             ps1 = _P1(t1); ps2 = _P2(t2); ps3 = _P3(t3)
-            if _harmonic:
-                k12 = 2.0 * k1 * k2 / torch.clamp(k1 + k2, min=1e-30); k23 = 2.0 * k2 * k3 / torch.clamp(k2 + k3, min=1e-30)
-            else:
-                k12 = torch.maximum(k1, k2); k23 = torch.maximum(k2, k3)
+            k12 = interlayer_conductivity(k1, k2, _rule); k23 = interlayer_conductivity(k2, k3, _rule)
             qq12 = k12 * (2.0 * (ps2 - ps1) / (z1 + z2) + 1.0)
             qq23 = k23 * (2.0 * (ps3 - ps2) / (z2 + z3) + 1.0)
             q2 = k2 * sin_slope * z2
@@ -407,10 +421,13 @@ class BV3C2Clone(torch.nn.Module):
                     c12 = 2.0 / (z1 + z2)
                     c23 = 2.0 / (z2 + z3)
                     # Derivees de la conductivite d'interface par rapport a celle de chaque couche.
-                    if _harmonic:
+                    if _rule == "harmonic":
                         _s12 = torch.clamp(k1 + k2, min=1e-30) ** 2; _s23 = torch.clamp(k2 + k3, min=1e-30) ** 2
                         w12_1 = 2.0 * k2 * k2 / _s12; w12_2 = 2.0 * k1 * k1 / _s12
                         w23_2 = 2.0 * k3 * k3 / _s23; w23_3 = 2.0 * k2 * k2 / _s23
+                    elif _rule == "geometric":
+                        w12_1 = 0.5 * k12 / torch.clamp(k1, min=1e-30); w12_2 = 0.5 * k12 / torch.clamp(k2, min=1e-30)
+                        w23_2 = 0.5 * k23 / torch.clamp(k2, min=1e-30); w23_3 = 0.5 * k23 / torch.clamp(k3, min=1e-30)
                     else:
                         w12_1 = (k1 >= k2).to(t1.dtype); w12_2 = 1.0 - w12_1
                         w23_2 = (k2 >= k3).to(t1.dtype); w23_3 = 1.0 - w23_2
