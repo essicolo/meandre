@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 572 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 573 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -574,3 +574,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R629 | 2026-11-23 | ÉTABLI | sol | Conductivité entre couches par le chemin de succion (`column.interlayer_conductivity = "suction_path"`)
 - R630 | 2026-11-23 | RÉFUTÉ | perte | Profil unifié réappris sous la moyenne géométrique (graine 7, arrêté à la dixième époque)
 - R631 | 2026-11-23 | MESURÉ | données | Le manque de volume de 2022-2024 vient de deux années hydrologiques, 2023 et 2024, et il est commun au modèle retenu et au profil unifié livré (−88 et −77 mm...
+- R632 | 2026-11-23 | MESURÉ | sol | Parcelles agricoles déclarées (Financière agricole, 2022) ramenées aux tronçons
