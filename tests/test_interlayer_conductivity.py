@@ -133,3 +133,142 @@ def test_geometric_mean_follows_the_steady_flux():
 def test_unknown_rule_is_refused():
     with pytest.raises(ValueError):
         bv.interlayer_conductivity(torch.tensor(1.0), torch.tensor(1.0), "arithmetic")
+
+
+# Complément du 2026-11-23, règle du chemin de succion. La moyenne géométrique suit la référence tant que le sous-sol reste au-dessus de 0,40 de sa porosité ; plus sec, jusqu'au point de flétrissement (0,26 de la porosité), elle le prive à son tour. La conductivité moyenne le long du chemin de succion entre les deux nœuds, les deux demi-couches en série à succion égale, se déduit de la loi de Darcy-Buckingham et ne décroche pas.
+DRY_STATES = [(0.75, 0.40), (0.75, 0.30), (0.75, 0.27), (0.64, 0.27), (0.90, 0.35), (0.95, 0.27)]
+
+
+def torch_node(side: str, fraction: float, dtype=torch.float64):
+    """Succion (m) d'un nœud et sa conductivité en fonction de la succion (m/h), par les fonctions de la colonne."""
+    porosity, field_capacity, wilting_point, k_sat = (torch.tensor([v], dtype=dtype) for v in LAYERS[side])
+    n = torch.tensor([VG_N], dtype=dtype)
+    theta_r, alpha = bv.vg_through(porosity, field_capacity, wilting_point, n)
+    suction = bv.vg_psi(fraction * porosity, porosity, n, theta_r, alpha)
+    return suction, (lambda s: bv.vg_K_of_suction(s, k_sat, n, alpha))
+
+
+def path_conductivity(fraction_up: float, fraction_down: float, dtype=torch.float64):
+    suction_a, curve_a = torch_node("up", fraction_up, dtype)
+    suction_b, curve_b = torch_node("down", fraction_down, dtype)
+    return bv.suction_path_conductivity(suction_a, suction_b, curve_a, curve_b, HALF_THICKNESS_M["up"], HALF_THICKNESS_M["down"], bv.gauss_legendre(settings.get("column.interlayer_path_points")), settings.get("column.interlayer_path_span"))
+
+
+def path_over_reference(states) -> list[float]:
+    ratios = []
+    for fraction_up, fraction_down in states:
+        k_a, suction_a, curve_a = node("up", fraction_up)
+        k_b, suction_b, curve_b = node("down", fraction_down)
+        gradient = (suction_b - suction_a) / (HALF_THICKNESS_M["up"] + HALF_THICKNESS_M["down"]) + 1.0
+        ratios.append(float(path_conductivity(fraction_up, fraction_down)) * gradient / steady_flux_m_per_h(suction_a, suction_b, curve_a, curve_b, steps=800))
+    return ratios
+
+
+def test_geometric_mean_starves_a_subsoil_near_wilting():
+    """Le constat : près du point de flétrissement, la moyenne géométrique tombe sous le tiers de la référence."""
+    saved = list(STATES)
+    STATES[:] = DRY_STATES
+    try:
+        ratios = rule_over_reference("geometric")
+    finally:
+        STATES[:] = saved
+    assert min(ratios) < 0.2 and ratios[2] < 0.4, ratios
+
+
+def test_suction_path_follows_the_steady_flux():
+    """Du profil presque saturé au sous-sol au point de flétrissement, le chemin de succion reste entre 0,65 et 1,05 fois la référence."""
+    ratios = path_over_reference(STATES + DRY_STATES)
+    assert all(0.65 < r < 1.05 for r in ratios), ratios
+
+
+def test_suction_path_gives_the_node_conductivity_at_equal_suction():
+    """Deux nœuds de même sol à la même succion : la conductivité d'interface est celle du sol."""
+    porosity, field_capacity, wilting_point, k_sat = (torch.tensor([v], dtype=torch.float64) for v in LAYERS["up"])
+    n = torch.tensor([VG_N], dtype=torch.float64)
+    theta_r, alpha = bv.vg_through(porosity, field_capacity, wilting_point, n)
+    theta = 0.7 * porosity
+    suction = bv.vg_psi(theta, porosity, n, theta_r, alpha)
+    curve = lambda s: bv.vg_K_of_suction(s, k_sat, n, alpha)
+    k = bv.suction_path_conductivity(suction, suction.clone(), curve, curve, 0.075, 0.265, bv.gauss_legendre(3), 5.0)
+    assert float(k) == pytest.approx(float(bv.vg_K(theta, porosity, k_sat, n, theta_r)), rel=1e-4)
+
+
+def test_suction_path_slopes_match_finite_differences():
+    """Les dérivées analytiques de la conductivité d'interface, qui servent à la jacobienne du schéma semi-implicite, redonnent les différences finies."""
+    for fraction_up, fraction_down in [(0.75, 0.47), (0.90, 0.35), (0.50, 0.70)]:
+        suction_a, curve_a = torch_node("up", fraction_up)
+        suction_b, curve_b = torch_node("down", fraction_down)
+        z_a, z_b = HALF_THICKNESS_M["up"], HALF_THICKNESS_M["down"]
+        mean = lambda a, b: bv.suction_path_conductivity(a, b, curve_a, curve_b, z_a, z_b, bv.gauss_legendre(8), 20.0)
+        k = mean(suction_a, suction_b)
+        one = torch.ones_like(k)
+        slope_a, slope_b = bv.suction_path_slopes(suction_a, suction_b, curve_a(suction_a), curve_b(suction_b), k, curve_a, curve_b, z_a, z_b, one, one, one, one)
+        h = 1e-5 * suction_a
+        assert float(slope_a) == pytest.approx(float((mean(suction_a + h, suction_b) - k) / h), rel=0.05)
+        h = 1e-5 * suction_b
+        assert float(slope_b) == pytest.approx(float((mean(suction_a, suction_b + h) - k) / h), rel=0.05)
+
+
+def van_genuchten_days(rule: str, fractions, days: int = 1, rain_mm: float = 0.0):
+    """La colonne en simple précision, courbe de van Genuchten du sol médian de la Montérégie, schéma semi-implicite, comme à l'entraînement."""
+    settings.override("column.interlayer_conductivity", rule, force=True)
+    try:
+        p = bv.make_params("loam", "loam", "loam", fsa=1.0, fse=0.0, fsi=0.0)
+        for i, side, thickness in ((1, "up", 0.15), (2, "down", 0.53), (3, "down", 0.75)):
+            porosity, field_capacity, wilting_point, k_sat = (torch.tensor(v) for v in LAYERS[side])
+            n = torch.tensor(VG_N)
+            theta_r, alpha = bv.vg_through(porosity, field_capacity, wilting_point, n)
+            p.update({f"thetas{i}": porosity, f"ks{i}": k_sat, f"z{i}": torch.tensor(thickness), f"vg_n{i}": n, f"theta_r{i}": theta_r, f"vg_alpha{i}": alpha})
+        for key in list(p):
+            if torch.is_tensor(p[key]) and p[key].ndim == 0:
+                p[key] = p[key].expand(len(fractions)).clone().float()
+        for i in (1, 2, 3):
+            p[f"ks{i}"].requires_grad_(True)
+        soil = bv.BV3C2Clone(n_substep=64)
+        soil.semi_implicite = True
+        start = [(torch.tensor([f[i] for f in fractions]) * p[f"thetas{i + 1}"]).detach().clone().requires_grad_(True) for i in range(3)]
+        theta = list(start)
+        zero = torch.zeros(len(fractions))
+        produced = torch.zeros(len(fractions))
+        for _ in range(days):
+            out = soil(theta[0], theta[1], theta[2], torch.full_like(zero, rain_mm), zero, zero, zero, p)
+            theta = list(out[4])
+            produced = produced + (out[0] + out[1] + out[2]) / p["fsa"]
+        return p, start, theta, produced
+    finally:
+        settings.override("column.interlayer_conductivity", "max", force=True)
+
+
+EXTREMES = [(0.75, 0.47, 0.47), (0.999, 0.999, 0.999), (0.95, 0.05, 0.05), (0.05, 0.95, 0.5), (0.02, 0.02, 0.02), (0.6, 0.6, 0.6)]
+
+
+def test_suction_path_conserves_water_under_van_genuchten():
+    p, start, theta, produced = van_genuchten_days("suction_path", EXTREMES, days=3, rain_mm=10.0)
+    stock = lambda t: sum(t[i] * p[f"z{i + 1}"] for i in range(3)) * 1000.0
+    assert torch.allclose(stock(start) + 30.0, stock(theta) + produced, atol=0.05), f"écart {float((stock(start) + 30.0 - stock(theta) - produced).abs().max()):.3f} mm"
+
+
+ALL_DRY = (0.02, 0.02, 0.02)
+
+
+@pytest.mark.parametrize("rule", ["harmonic", "geometric", "suction_path"])
+def test_gradient_stays_finite_from_saturation_to_dry_soil(rule):
+    """Du sol saturé au sol plus sec que le flétrissement, la dérivée de l'état final par rapport à l'état initial et aux conductivités reste finie. La moyenne harmonique est jugée sans l'état où deux couches voisines ne conduisent plus : voir l'essai suivant."""
+    states = [s for s in EXTREMES if rule != "harmonic" or s != ALL_DRY]
+    p, start, theta, produced = van_genuchten_days(rule, states, days=3, rain_mm=10.0)
+    (sum(t.sum() for t in theta) + produced.sum()).backward()
+    for tensor in start + [p["ks1"], p["ks2"], p["ks3"]]:
+        assert torch.isfinite(tensor.grad).all(), tensor.grad
+
+
+def test_harmonic_gradient_is_lost_when_two_layers_do_not_conduct():
+    """Le constat, laissé en l'état : sous la moyenne harmonique, deux couches voisines à conductivité nulle (zéro exact en simple précision, sous 0,015 de saturation effective) rendent une dérivée non finie, 0 × infini dans la division par la somme bornée à 1e-30."""
+    p, start, theta, produced = van_genuchten_days("harmonic", [ALL_DRY], days=1, rain_mm=10.0)
+    (sum(t.sum() for t in theta) + produced.sum()).backward()
+    assert not torch.isfinite(start[0].grad).all()
+
+
+def test_suction_path_requires_van_genuchten():
+    """Sous la courbe de Campbell du clone, la règle n'a pas de conductivité en fonction de la succion : elle s'arrête au lieu de retomber sur une autre règle."""
+    with pytest.raises(ValueError):
+        one_wet_day("suction_path")

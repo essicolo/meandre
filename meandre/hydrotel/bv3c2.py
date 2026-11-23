@@ -123,21 +123,90 @@ def vg_through(thetas, theta_fc, theta_wp, n, iterations=60):
     return theta_r, alpha
 
 
-INTERLAYER_RULES = ("max", "harmonic", "geometric")
+INTERLAYER_RULES = ("max", "harmonic", "geometric", "suction_path")
+PATH_SUCTION_MIN_M = 1.0e-4   # plancher numérique de la succion (m) pour en prendre le logarithme ; un sol à 0,1 mm de succion est saturé
 
 
 def interlayer_conductivity(k_a: torch.Tensor, k_b: torch.Tensor, rule: str) -> torch.Tensor:
     """Conductivité du flux de Darcy entre les nœuds de deux couches voisines (`column.interlayer_conductivity`), dans l'unité de k_a et k_b.
 
-    max : celle de la couche la plus conductrice (clone du C++). harmonic : deux résistances en série, exacte entre deux couches saturées ; entre une couche humide et une couche sèche elle laisse gouverner la sèche, et le flux décroît quand le sous-sol s'assèche. geometric : racine du produit (Haverkamp et Vauclin, 1979), qui suit l'écoulement permanent intégré entre les deux nœuds à moins d'un facteur deux, du sous-sol sec au profil saturé (tests/test_interlayer_conductivity.py).
+    max : celle de la couche la plus conductrice (clone du C++). harmonic : deux résistances en série, exacte entre deux couches saturées ; entre une couche humide et une couche sèche elle laisse gouverner la sèche, et le flux décroît quand le sous-sol s'assèche. geometric : racine du produit (Haverkamp et Vauclin, 1979), qui suit l'écoulement permanent intégré entre les deux nœuds à moins d'un facteur deux tant que la couche du dessous reste au-dessus de 0,40 de sa porosité, et la prive à son tour plus bas (tests/test_interlayer_conductivity.py). La règle suction_path, qui lit les succions, est dans `suction_path_conductivity`.
     """
     if rule == "max":
         return torch.maximum(k_a, k_b)
     if rule == "harmonic":
         return 2.0 * k_a * k_b / torch.clamp(k_a + k_b, min=1e-30)
     if rule == "geometric":
-        return torch.sqrt(torch.clamp(k_a, min=1e-30)) * torch.sqrt(torch.clamp(k_b, min=1e-30))
+        # Une couche sans conductivité (zéro exact en simple précision, sol très sec) donne un flux exactement nul, comme sous la moyenne harmonique : un flux minuscule mais non nul passait la garde du sous-pas de Courant, dont la dérivée débordait (blocs d'entraînement jetés, 2026-11-23).
+        positive = (k_a > 0) & (k_b > 0)
+        one = torch.ones_like(k_a)
+        return torch.where(positive, torch.sqrt(torch.where(positive, k_a, one)) * torch.sqrt(torch.where(positive, k_b, one)), torch.zeros_like(k_a))
     raise ValueError(f"column.interlayer_conductivity = {rule!r} : attendu l'une de {INTERLAYER_RULES}")
+
+
+def vg_K_of_suction(psi, ks, n, alpha):
+    """Conductivité de Mualem-van Genuchten en fonction de la succion (m, positive) : Se = (1 + (alpha·psi)^n)^(−m), puis la même expression que `vg_K`."""
+    m = 1.0 - 1.0 / n
+    se = torch.clamp((1.0 + (alpha * psi).pow(n)).pow(-m), 1e-3, VG_SE_MAX)
+    return ks * se.sqrt() * (1.0 - (1.0 - se.pow(1.0 / m)).clamp(min=1e-12).pow(m)).pow(2.0)
+
+
+def _series(k_a, k_b, z_a, z_b):
+    """Deux demi-couches en série : (z_a + z_b) / (z_a / k_a + z_b / k_b), nulle dès que l'une ne conduit pas."""
+    denominator = z_a * k_b + z_b * k_a
+    positive = denominator > 0
+    return torch.where(positive, (z_a + z_b) * k_a * k_b / torch.where(positive, denominator, torch.ones_like(denominator)), torch.zeros_like(denominator))
+
+
+def gauss_legendre(points: int) -> tuple:
+    """Abscisses et poids de Gauss-Legendre sur [−1, 1], en couples de nombres flottants."""
+    import numpy as _np
+    nodes, weights = _np.polynomial.legendre.leggauss(int(points))
+    return tuple((float(x), float(w)) for x, w in zip(nodes, weights))
+
+
+def suction_path_conductivity(psi_a, psi_b, k_of_psi_a, k_of_psi_b, z_a, z_b, nodes: tuple, span: float) -> torch.Tensor:
+    """Conductivité d'interface (unité de k) déduite de la loi de Darcy-Buckingham : moyenne, le long du chemin de succion entre les deux nœuds, de la conductivité des deux demi-couches en série à succion égale.
+
+    k = ∫ K_série(ψ) dψ / (ψ_b − ψ_a), de la succion du nœud a à celle du nœud b (m), K_série(ψ) = (z_a + z_b) / (z_a / K_a(ψ) + z_b / K_b(ψ)), z les épaisseurs des couches (m). Le flux q = k × ((ψ_b − ψ_a) / Δz + 1) vaut alors la différence des potentiels de Kirchhoff sur la distance des nœuds, plus la gravité : quand la couche du dessous s'assèche, il tend vers une limite fixée par la couche humide, au lieu de décroître. À succion égale la règle rend la moyenne harmonique pondérée par les épaisseurs.
+
+    Quadrature de Gauss-Legendre (`nodes`, rendus par `gauss_legendre`) en logarithme de la succion, sur au plus `span` facteurs e comptés depuis le nœud le plus humide ; au-delà la conductivité est négligeable et la queue de l'intégrale est omise.
+    """
+    lo = torch.clamp(torch.minimum(psi_a, psi_b), min=PATH_SUCTION_MIN_M)
+    hi = torch.clamp(torch.maximum(psi_a, psi_b), min=PATH_SUCTION_MIN_M)
+    true_span = torch.clamp(torch.log(hi / lo), min=1e-6)
+    used = torch.clamp(true_span, max=float(span))
+    total = torch.zeros_like(lo)
+    for x, w in nodes:
+        ratio = torch.exp(0.5 * (x + 1.0) * used)
+        psi = lo * ratio
+        total = total + 0.5 * w * _series(k_of_psi_a(psi), k_of_psi_b(psi), z_a, z_b) * ratio
+    return total * used / torch.expm1(true_span)
+
+
+def suction_path_slopes(psi_a, psi_b, k_a, k_b, k_ab, k_of_psi_a, k_of_psi_b, z_a, z_b, dk_a, dk_b, dpsi_a, dpsi_b):
+    """Dérivées de la conductivité du chemin de succion par rapport aux teneurs en eau des nœuds a et b, pour la jacobienne approchée du schéma semi-implicite.
+
+    Règle de Leibniz : ∂k/∂ψ_a = (k − K_série(ψ_a)) / (ψ_b − ψ_a) et ∂k/∂ψ_b = (K_série(ψ_b) − k) / (ψ_b − ψ_a), multipliées par dψ/dθ de chaque nœud (dpsi_a, dpsi_b). Quand les deux succions se rejoignent (écart sous 1 %), la limite est la moitié de la dérivée de K_série, écrite avec les dérivées dk/dθ des nœuds (dk_a, dk_b).
+    """
+    lo_a = torch.clamp(psi_a, min=PATH_SUCTION_MIN_M)
+    lo_b = torch.clamp(psi_b, min=PATH_SUCTION_MIN_M)
+    k_b_at_a = k_of_psi_b(lo_a)
+    k_a_at_b = k_of_psi_a(lo_b)
+    series_a = _series(k_a, k_b_at_a, z_a, z_b)
+    series_b = _series(k_a_at_b, k_b, z_a, z_b)
+    gap = lo_b - lo_a
+    far = gap.abs() > 1e-2 * torch.maximum(lo_a, lo_b)
+    safe_gap = torch.where(far, gap, torch.ones_like(gap))
+    # Limite à succion égale : d K_série / dθ du nœud, par ses deux dérivées partielles ; la conductivité de l'autre demi-couche suit la succion du nœud.
+    denominator = torch.clamp(z_a * k_b + z_b * k_a, min=1e-30) ** 2
+    part_a = (z_a + z_b) * z_a * k_b * k_b / denominator
+    part_b = (z_a + z_b) * z_b * k_a * k_a / denominator
+    cross_a = torch.where(dpsi_b.abs() > 1e-12, dk_b * dpsi_a / torch.where(dpsi_b.abs() > 1e-12, dpsi_b, torch.ones_like(dpsi_b)), torch.zeros_like(dk_b))
+    cross_b = torch.where(dpsi_a.abs() > 1e-12, dk_a * dpsi_b / torch.where(dpsi_a.abs() > 1e-12, dpsi_a, torch.ones_like(dpsi_a)), torch.zeros_like(dk_a))
+    slope_a = torch.where(far, (k_ab - series_a) / safe_gap * dpsi_a, 0.5 * (part_a * dk_a + part_b * cross_a))
+    slope_b = torch.where(far, (series_b - k_ab) / safe_gap * dpsi_b, 0.5 * (part_b * dk_b + part_a * cross_b))
+    return slope_a, slope_b
 
 
 def init_spline_coeffs(b):
@@ -277,7 +346,11 @@ class BV3C2Clone(torch.nn.Module):
             _P1 = lambda t: vg_psi(t, ths1, p["vg_n1"], p["theta_r1"], p["vg_alpha1"])
             _P2 = lambda t: vg_psi(t, ths2, p["vg_n2"], p["theta_r2"], p["vg_alpha2"])
             _P3 = lambda t: vg_psi(t, ths3, p["vg_n3"], p["theta_r3"], p["vg_alpha3"])
+            _KS1 = lambda s: vg_K_of_suction(s, ks1, p["vg_n1"], p["vg_alpha1"])
+            _KS2 = lambda s: vg_K_of_suction(s, ks2, p["vg_n2"], p["vg_alpha2"])
+            _KS3 = lambda s: vg_K_of_suction(s, ks3, p["vg_n3"], p["vg_alpha3"])
         else:
+            _KS1 = _KS2 = _KS3 = None
             _K1 = lambda t: campbell_K(t, ths1, ks1, b1)
             _K2 = lambda t: campbell_K(t, ths2, ks2, b2)
             _K3 = lambda t: campbell_K(t, ths3, ks3, b3)
@@ -287,10 +360,20 @@ class BV3C2Clone(torch.nn.Module):
 
         # Conductivite entre couches (column.interlayer_conductivity) : max du clone, moyenne harmonique ou geometrique.
         _rule = settings.get("column.interlayer_conductivity")
+        _path = _rule == "suction_path"
+        if _path:
+            if _KS1 is None:
+                raise ValueError("column.interlayer_conductivity = 'suction_path' demande column.retention = 'van_genuchten' : la courbe de Campbell du clone n'a pas de conductivité écrite en fonction de la succion")
+            _path_nodes = gauss_legendre(settings.get("column.interlayer_path_points"))
+            _path_span = float(settings.get("column.interlayer_path_span"))
         for _ in range(self.n_substep):                 # cap d'itérations (sécurité)
             k1 = _K1(t1); k2 = _K2(t2); k3 = _K3(t3)
             ps1 = _P1(t1); ps2 = _P2(t2); ps3 = _P3(t3)
-            k12 = interlayer_conductivity(k1, k2, _rule); k23 = interlayer_conductivity(k2, k3, _rule)
+            if _path:
+                k12 = suction_path_conductivity(ps1, ps2, _KS1, _KS2, z1, z2, _path_nodes, _path_span)
+                k23 = suction_path_conductivity(ps2, ps3, _KS2, _KS3, z2, z3, _path_nodes, _path_span)
+            else:
+                k12 = interlayer_conductivity(k1, k2, _rule); k23 = interlayer_conductivity(k2, k3, _rule)
             qq12 = k12 * (2.0 * (ps2 - ps1) / (z1 + z2) + 1.0)
             qq23 = k23 * (2.0 * (ps3 - ps2) / (z2 + z3) + 1.0)
             q2 = k2 * sin_slope * z2
@@ -428,13 +511,22 @@ class BV3C2Clone(torch.nn.Module):
                     elif _rule == "geometric":
                         w12_1 = 0.5 * k12 / torch.clamp(k1, min=1e-30); w12_2 = 0.5 * k12 / torch.clamp(k2, min=1e-30)
                         w23_2 = 0.5 * k23 / torch.clamp(k2, min=1e-30); w23_3 = 0.5 * k23 / torch.clamp(k3, min=1e-30)
-                    else:
+                    elif not _path:
                         w12_1 = (k1 >= k2).to(t1.dtype); w12_2 = 1.0 - w12_1
                         w23_2 = (k2 >= k3).to(t1.dtype); w23_3 = 1.0 - w23_2
-                    a12_1 = w12_1 * dk1 * g12 - k12 * c12 * dp1
-                    a12_2 = w12_2 * dk2 * g12 + k12 * c12 * dp2
-                    a23_2 = w23_2 * dk2 * g23 - k23 * c23 * dp2
-                    a23_3 = w23_3 * dk3 * g23 + k23 * c23 * dp3
+                    if _path:
+                        # La conductivité d'interface dépend des succions des deux nœuds, non de leurs conductivités : ses dérivées par la règle de Leibniz.
+                        s12_1, s12_2 = suction_path_slopes(ps1, ps2, k1, k2, k12, _KS1, _KS2, z1, z2, dk1, dk2, dp1, dp2)
+                        s23_2, s23_3 = suction_path_slopes(ps2, ps3, k2, k3, k23, _KS2, _KS3, z2, z3, dk2, dk3, dp2, dp3)
+                        a12_1 = s12_1 * g12 - k12 * c12 * dp1
+                        a12_2 = s12_2 * g12 + k12 * c12 * dp2
+                        a23_2 = s23_2 * g23 - k23 * c23 * dp2
+                        a23_3 = s23_3 * g23 + k23 * c23 * dp3
+                    else:
+                        a12_1 = w12_1 * dk1 * g12 - k12 * c12 * dp1
+                        a12_2 = w12_2 * dk2 * g12 + k12 * c12 * dp2
+                        a23_2 = w23_2 * dk2 * g23 - k23 * c23 * dp2
+                        a23_3 = w23_3 * dk3 * g23 + k23 * c23 * dp3
                     A = torch.zeros(t1.shape[0], 3, 3, dtype=t1.dtype, device=t1.device)
                     A[:, 0, 0] = -a12_1 / z1
                     A[:, 0, 1] = -a12_2 / z1
