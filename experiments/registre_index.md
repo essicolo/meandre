@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 574 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 575 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -576,3 +576,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R631 | 2026-11-23 | MESURÉ | données | Le manque de volume de 2022-2024 vient de deux années hydrologiques, 2023 et 2024, et il est commun au modèle retenu et au profil unifié livré (−88 et −77 mm...
 - R632 | 2026-11-23 | MESURÉ | sol | Parcelles agricoles déclarées (Financière agricole, 2022) ramenées aux tronçons
 - R633 | 2026-11-23 | MESURÉ | sol | La lenteur des décrues d'été naît dans la colonne et non entre la colonne et la station
+- R634 | 2026-11-23 | ÉTABLI | neige-gel | Par bassin jaugé, le manteau du profil unifié atteint sa mi-fonte 2 jours avant celui de la grille NEISIM et sa fin de fonte 5 jours avant, chaque hiver de 2...
