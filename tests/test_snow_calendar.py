@@ -116,6 +116,28 @@ def test_absolute_grid_does_not_depend_on_the_learned_melt_map(tmp_path):
     assert chosen[0] == chosen[1] == [(0.8, 0.5)] * N_NODES
 
 
+def test_flat_reach_gives_the_same_snowpack_with_or_without_bands():
+    """Des tranches toutes à l'altitude moyenne redonnent le manteau du tronçon traité comme un point."""
+    column, forcing, doy, p_snow = synthetic_setup()
+    point = sc.snow_only(column, forcing, doy, p_snow)
+    banded = sc.banded_snow(column, forcing, doy, p_snow, torch.zeros((3, N_NODES), dtype=torch.float64), -6.5)
+    assert torch.allclose(point, banded, atol=1e-4)
+
+
+def test_elevation_bands_stretch_the_melt():
+    """Trois tranches à 300 m d'écart, gradient de −6,5 degrés par kilomètre : la tranche haute fond plus tard, la basse plus tôt, et le manteau du tronçon met plus de jours à passer de 75 % à 10 % de son maximum ; sa mi-fonte bouge de moins de jours que sa durée ne s'allonge."""
+    column, forcing, doy, p_snow = synthetic_setup()
+    relief = torch.tensor([-300.0, 0.0, 300.0], dtype=torch.float64)[:, None].expand(3, N_NODES)
+    point = sc.snow_only(column, forcing, doy, p_snow)
+    banded = sc.banded_snow(column, forcing, doy, p_snow, relief, -6.5)
+    a, b = sc.winter_windows(DATES, 2002, 2002)[2002]
+    days_point = sc.depletion_days(point[a:b], (0.75, 0.5, 0.1), 30.0)[1]
+    days_banded = sc.depletion_days(banded[a:b], (0.75, 0.5, 0.1), 30.0)[1]
+    longer = (days_banded[2] - days_banded[0]) - (days_point[2] - days_point[0])
+    assert bool((longer >= 2.0).all()), longer
+    assert bool(((days_banded[1] - days_point[1]).abs() < longer).all())
+
+
 def test_sublimation_is_refused_rather_than_ignored():
     column, forcing, doy, p_snow = synthetic_setup()
     column.sublimation_mode = "kuzmin"

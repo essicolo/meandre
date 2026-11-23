@@ -16,6 +16,8 @@ Le pilote appelle `run_snow_calendar` quand `probe.snow_calendar` nomme un fichi
 
 Mode absolu (`absolute = true`) : les valeurs de la grille ne multiplient plus la carte apprise, elles la remplacent. `multipliers` porte alors l'échelle de fonte elle-même (le facteur de fonte de chaque classe de couvert de la colonne, multiplié par cette échelle, la même sur tous les tronçons) et `offsets` le seuil de fonte en degrés. Le calage ne dépend plus d'aucun modèle entraîné : il ne lit que la météo, le couvert et la grille de référence.
 
+Tranches d'altitude (`bands = "hypsometrie.parquet"`, `lapse_c_per_km = -6.5`) : la table porte, par tronçon, l'écart en mètres de l'altitude moyenne de tranches de surface égale à celle du tronçon (colonnes dz_1 à dz_K). Le module de neige tourne alors une fois par tranche, les températures minimale et maximale décalées du gradient thermique multiplié par cet écart, et le manteau du tronçon est la moyenne des tranches. Aucun paramètre n'est ajouté : le relief vient du modèle numérique de terrain, le gradient est déclaré.
+
 Limite assumée : la pluie retenue par le couvert (`column.canopy_interception`) n'est pas retirée de la pluie reçue par le manteau ; la sortie porte le manteau de la variante neutre aux tronçons des stations, pour le comparer à celui d'une simulation complète.
 """
 from __future__ import annotations
@@ -60,8 +62,8 @@ def winter_windows(dates, first: int, last: int) -> dict[int, tuple[int, int]]:
     return out
 
 
-def snow_only(column, forcing: torch.Tensor, day_of_year, p_snow: dict) -> torch.Tensor:
-    """Manteau (mm, jours × tronçons, sur le processeur) du module de neige de la colonne, seul, avec la partition pluie-neige de la colonne."""
+def snow_only(column, forcing: torch.Tensor, day_of_year, p_snow: dict, temperature_offset=None) -> torch.Tensor:
+    """Manteau (mm, jours × tronçons, sur le processeur) du module de neige de la colonne, seul, avec la partition pluie-neige de la colonne. `temperature_offset` (tronçons, degrés) s'ajoute aux températures minimale et maximale."""
     if getattr(column, "sublimation_mode", None) == "kuzmin":
         raise NotImplementedError("sonde du calendrier de fonte : la sublimation de Kuzmin n'y est pas portée")
     n_days, n_nodes = forcing.shape[0], forcing.shape[1]
@@ -71,12 +73,23 @@ def snow_only(column, forcing: torch.Tensor, day_of_year, p_snow: dict) -> torch
     for t in range(n_days):
         day = forcing[t]
         precipitation, tmin, tmax, vapour = day[:, 0], day[:, 1], day[:, 2], day[:, 5]
+        if temperature_offset is not None:
+            tmin, tmax = tmin + temperature_offset, tmax + temperature_offset
         rain, snowfall = column._split_precip(precipitation, tmin, tmax, ea=vapour)
         doy = day_of_year[t]
         doy = doy.to(precipitation.dtype) if torch.is_tensor(doy) else torch.tensor(float(doy), dtype=precipitation.dtype, device=precipitation.device)
         _, state = column.snow(tmin, tmax, rain, snowfall, doy, state, p_snow, sw_in=(day[:, sw_channel] if sw_channel is not None else None))
         swe[t] = state["couvert_nival_mm"].detach().float().cpu()
     return swe
+
+
+def banded_snow(column, forcing: torch.Tensor, day_of_year, p_snow: dict, relief_m: torch.Tensor, lapse_c_per_km: float) -> torch.Tensor:
+    """Manteau du tronçon, moyenne de tranches d'altitude de surface égale. `relief_m` (tranches, tronçons) : écart de l'altitude de chaque tranche à celle du tronçon, en mètres ; la température de la tranche est celle du tronçon plus le gradient (degrés par kilomètre) fois cet écart."""
+    total = None
+    for band in relief_m:
+        swe = snow_only(column, forcing, day_of_year, p_snow, temperature_offset=(float(lapse_c_per_km) / 1000.0 * band).to(device=forcing.device, dtype=forcing.dtype))
+        total = swe if total is None else total + swe
+    return total / float(relief_m.shape[0])
 
 
 def variant_parameters(p_snow: dict, multiplier: float, offset: float) -> dict:
@@ -122,12 +135,20 @@ def calendar_errors(swe: torch.Tensor, reference_days: dict, windows: dict, frac
     return torch.stack([depletion_days(swe[a:b], fractions, min_peak_mm)[1] - reference_days[year] for year, (a, b) in windows.items()])
 
 
-def run_snow_calendar(model, forcing, day_of_year, dates, node_coords, territorial, reference: np.ndarray, spec_path: str, station_idx=None) -> None:
+def run_snow_calendar(model, forcing, day_of_year, dates, node_coords, territorial, reference: np.ndarray, spec_path: str, station_idx=None, territories=None) -> None:
     with open(spec_path, "rb") as f:
         spec = tomllib.load(f)
     fractions = [float(x) for x in spec.get("fractions", (0.75, 0.5, 0.1))]
     min_peak = float(spec.get("min_peak_mm", 30.0))
     absolute = bool(spec.get("absolute", False))
+    relief = None
+    if spec.get("bands"):
+        from meandre.run.imposed_fields import read_imposed_fields
+        table = read_imposed_fields(spec["bands"], territories)
+        names = sorted((c for c in table if c.startswith("dz_")), key=lambda c: int(c[3:]))
+        relief = torch.from_numpy(np.nan_to_num(np.stack([table[c] for c in names]), nan=0.0))
+        lapse = float(spec["lapse_c_per_km"])
+        print(f"[calendrier de fonte] {len(names)} tranches d'altitude par tronçon, gradient {lapse:g} degrés par kilomètre ; tranche haute moins tranche basse, médiane {float((relief[-1] - relief[0]).median()):.0f} m", flush=True)
     windows_fit = winter_windows(dates, *spec["fit_winters"])
     windows_check = winter_windows(dates, *spec["check_winters"])
     column = model.vertical_column
@@ -142,7 +163,8 @@ def run_snow_calendar(model, forcing, day_of_year, dates, node_coords, territori
         bias_fit, cost_fit, bias_check, cost_check, neutral = [], [], [], [], None
         for multiplier, offset in variants:
             t0 = time.perf_counter()
-            swe = snow_only(column, forcing, day_of_year, absolute_parameters(column, base, multiplier, offset) if absolute else variant_parameters(base, multiplier, offset))
+            parameters = absolute_parameters(column, base, multiplier, offset) if absolute else variant_parameters(base, multiplier, offset)
+            swe = snow_only(column, forcing, day_of_year, parameters) if relief is None else banded_snow(column, forcing, day_of_year, parameters, relief, lapse)
             e_fit = calendar_errors(swe, ref_days, windows_fit, fractions, min_peak)
             e_check = calendar_errors(swe, ref_days, windows_check, fractions, min_peak)
             bias_fit.append(torch.nanmean(e_fit, dim=0))

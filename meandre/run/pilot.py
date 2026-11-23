@@ -1273,7 +1273,7 @@ _WANTS_DIAGNOSTICS = _WANTS_DIAGNOSTICS or bool(os.environ.get("ETL_DUMP_STATION
 if _settings.get("probe.snow_calendar"):
     from meandre.probes.snow_calendar import load_reference, run_snow_calendar
     _ref_sc = load_reference([(_name, _n) for _name, _ids, _o, _n in _territories()], r["times"], f"{_paths.DERIVED_ROOT}/auxiliaires")
-    run_snow_calendar(model, FORCING, td.day_of_year, r["times"], td.node_coords, td.territorial, _ref_sc, _settings.get("probe.snow_calendar"), station_idx=td.station_idx)
+    run_snow_calendar(model, FORCING, td.day_of_year, r["times"], td.node_coords, td.territorial, _ref_sc, _settings.get("probe.snow_calendar"), station_idx=td.station_idx, territories=_territories())
     raise SystemExit(0)
 # BANC FICTIF EN UN SEUL PROCESSUS (bench.variants, 2026-11-03) : le modele charge une fois, chaque
 # variante et son temoin sans orages simules en memoire, grandeurs par troncon ; puis arret.
