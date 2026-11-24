@@ -165,7 +165,7 @@ def calcule_fonte(tmin, tmax, pluie_m, neige_m, indice_rad,
                   coeff_fonte, seuil_fonte, taux_fonte_geo, densite_max,
                   constante_tassement, pas_de_temps=24, methode_albedo=1,
                   melt_mode="degree_day", sw_in=None, tf=None, srf=None,
-                  melt_diurnal=False):
+                  melt_diurnal=False, extra_melt_m=None):
     """CalculeFonte (degre_jour_modifie.cpp:1241) pour UNE classe d'occupation, un
     pas de temps, vectorisé. Tout en m / °C / heures. coeff_fonte déjà en m/°C/jour
     (taux mm/jour /1000). Retourne (fonte_m, stock, hauteur, chaleur, eau_retenue,
@@ -256,6 +256,9 @@ def calcule_fonte(tmin, tmax, pluie_m, neige_m, indice_rad,
     else:
         # fonte par radiation degré-jour (l.1347-1351)
         fonte = coeff_fonte * _dj * indice_rad * (1.0 - albedo)
+    # Terme de fonte appris (snow.learned_melt, meandre/vertical/learned_melt.py) : énergie en équivalent d'eau, absorbée selon l'albédo.
+    if extra_melt_m is not None:
+        fonte = fonte + extra_melt_m * (1.0 - albedo)
     fonte = fonte * (pas_de_temps / 24.0)
     chaleur_n = chaleur_n + fonte * DENSITE_EAU * CHALEUR_FONTE
 
@@ -319,7 +322,7 @@ class DegreJourModifie(torch.nn.Module):
         self.pas_de_temps = pas_de_temps
 
     def forward(self, tmin, tmax, pluie_mm, neige_mm, jour, state, p, sw_in=None,
-                u2=None):
+                u2=None, extra_melt_m=None):
         """Un pas de temps. tmin/tmax °C ; pluie/neige mm ; jour = jour julien ;
         state = dict {classe: (stock,hauteur,chaleur,eau_ret), 'albedo_'+classe};
         p = dict params par nœud (lat, ce1, ce0, pct_conifers/feuillus/autres,
@@ -377,7 +380,7 @@ class DegreJourModifie(torch.nn.Module):
                 _cf, p["seuil_fonte_" + c], p["taux_fonte_geo"],
                 p["densite_max"], p["constante_tassement"], self.pas_de_temps,
                 melt_mode=_mode, sw_in=_sw_c, tf=_tf_eff, srf=_srf,
-                melt_diurnal=bool(p.get("melt_diurnal", False)))
+                melt_diurnal=bool(p.get("melt_diurnal", False)), extra_melt_m=extra_melt_m)
             new_state[c] = (st2, ha2, ch2, er2)
             new_state["albedo_" + c] = alb2
             apport = apport + pct[c] * fonte

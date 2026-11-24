@@ -470,7 +470,7 @@ class Trainer:
             # Parametres appris du profil de sol declare (2026-10-01) : scalaires en espace
             # logarithmique, taux x 50 pour qu'un facteur 3 a 10 soit atteignable en une
             # centaine de pas ; taux nominal pris de MEANDRE_LR_MULT_SOL si pose.
-            soil_params = [p for name, p in model.named_parameters() if "soil_learn_" in name]
+            soil_params = [p for name, p in model.named_parameters() if "soil_learn_" in name or "snow_learn_" in name]
             if soil_params:
                 _ms = float(settings.get("trainer.lr_mult_soil"))
                 base_params[:] = [p for p in base_params if id(p) not in set(id(g) for g in soil_params)]

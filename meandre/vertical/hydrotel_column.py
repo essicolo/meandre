@@ -170,6 +170,11 @@ class HydrotelColumn(nn.Module):
 
         self.t_neige_seuil = t_neige_seuil   # seuil pluie/neige (split de phase, TODO: règle Hydrotel exacte)
         self.snow = DegreJourModifie(pas_de_temps=24)
+        # Terme de fonte appris (snow.learned_melt, R392) ; nom en snow_learn_ pour le taux propre de l'entraîneur.
+        self.snow_learn_melt = None
+        if settings.get("snow.learned_melt"):
+            from meandre.vertical.learned_melt import LearnedMelt
+            self.snow_learn_melt = LearnedMelt()
         self.frost = Rankinen(frost_intervalle, frost_temp_ini, frost_threshold, frost_fs,
                               frost_kt, frost_cs, frost_cice, pas_de_temps=24)
         # compile_soil : torch.compile du sol, le seul poste qui compte. Le temps
@@ -1121,7 +1126,11 @@ class HydrotelColumn(nn.Module):
         # 1. split pluie/neige → fonte neige → apport
         if rain is None or snow_part is None:
             rain, snow_part = self._split_precip(P, tmin, tmax, ea=ea)
-        apport, snow_new = self.snow(tmin, tmax, rain, snow_part, doy_t, state.snow, ps, sw_in=sw_in)
+        _extra_melt = None
+        if self.snow_learn_melt is not None:
+            # Rayonnement net (MJ/m²/j), vent (m/s), pression de vapeur (kPa), tels que forward les reçoit.
+            _extra_melt = self.snow_learn_melt(tmin, tmax, Rn, u2, ea)
+        apport, snow_new = self.snow(tmin, tmax, rain, snow_part, doy_t, state.snow, ps, sw_in=sw_in, extra_melt_m=_extra_melt)
 
         # ── SUBLIMATION du manteau (opt-in, R32, 2026-08-22) ─────────────────
         # Kuzmin 1957, la parametrisation la plus simple de Raven (SUBLIM_KUZMIN) : elle
