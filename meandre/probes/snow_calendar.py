@@ -18,6 +18,8 @@ Mode absolu (`absolute = true`) : les valeurs de la grille ne multiplient plus l
 
 Tranches d'altitude (`bands = "hypsometrie.parquet"`, `lapse_c_per_km = -6.5`) : la table porte, par tronçon, l'écart en mètres de l'altitude moyenne de tranches de surface égale à celle du tronçon (colonnes dz_1 à dz_K). Le module de neige tourne alors une fois par tranche, les températures minimale et maximale décalées du gradient thermique multiplié par cet écart, et le manteau du tronçon est la moyenne des tranches. Aucun paramètre n'est ajouté : le relief vient du modèle numérique de terrain, le gradient est déclaré.
 
+Relevés au sol (`ground_sites = "releves.parquet"`, colonnes site, node, date, swe_mm) : chaque variante est aussi jugée contre le calendrier mesuré aux sites du réseau de neige au sol, au tronçon le plus proche de chaque site, par `ground_calendar_errors` (part du manteau de mars encore présente aux relevés suivants, simulée moins mesurée). La sortie porte alors, par variante et par site, l'écart moyen et l'écart absolu moyen des hivers du calage et de vérification.
+
 Limite assumée : la pluie retenue par le couvert (`column.canopy_interception`) n'est pas retirée de la pluie reçue par le manteau ; la sortie porte le manteau de la variante neutre aux tronçons des stations, pour le comparer à celui d'une simulation complète.
 """
 from __future__ import annotations
@@ -135,6 +137,45 @@ def calendar_errors(swe: torch.Tensor, reference_days: dict, windows: dict, frac
     return torch.stack([depletion_days(swe[a:b], fractions, min_peak_mm)[1] - reference_days[year] for year, (a, b) in windows.items()])
 
 
+def prepare_ground_sites(table: pd.DataFrame, dates, min_reference_mm: float = 30.0) -> pd.DataFrame:
+    """Relevés de neige au sol prêts pour `ground_calendar_errors`.
+
+    `table` porte, par relevé, le site (`site`), le tronçon le plus proche dans l'ordre du domaine (`node`), la date (`date`) et l'équivalent en eau mesuré en mm (`swe_mm`). Pour chaque site et chaque hiver (année de la fonte), le relevé de référence est le premier de mars dont la valeur atteint `min_reference_mm` ; les relevés suivants, jusqu'au 31 mai, portent la part mesurée du manteau de référence encore présente. Rend une ligne par relevé suivant : site, winter, node, day (indice dans `dates`), reference_day, observed_share.
+    """
+    dates = pd.DatetimeIndex(dates)
+    t = table.copy()
+    t["date"] = pd.to_datetime(t["date"]).dt.normalize()
+    t["day"] = dates.get_indexer(t["date"])
+    t = t[(t["day"] >= 0) & t["date"].dt.month.between(3, 5) & np.isfinite(t["swe_mm"])].copy()
+    t["winter"] = t["date"].dt.year
+    rows = []
+    for (site, winter), g in t.sort_values("date").groupby(["site", "winter"]):
+        march = g[(g["date"].dt.month == 3) & (g["swe_mm"] >= min_reference_mm)]
+        if march.empty:
+            continue
+        ref = march.iloc[0]
+        later = g[g["date"] > ref["date"]]
+        for _, r in later.iterrows():
+            rows.append((site, int(winter), int(ref["node"]), int(r["day"]), int(ref["day"]), float(r["swe_mm"]) / float(ref["swe_mm"])))
+    return pd.DataFrame(rows, columns=["site", "winter", "node", "day", "reference_day", "observed_share"])
+
+
+def ground_calendar_errors(swe: torch.Tensor, prepared: pd.DataFrame, winters) -> pd.DataFrame:
+    """Écart du calendrier simulé au calendrier mesuré au sol, par site, sur les hivers demandés.
+
+    Pour chaque relevé suivant le relevé de référence : part simulée du manteau de référence encore présente au même jour, au tronçon du site, moins la part mesurée. Sans dimension ; négatif quand le manteau simulé fond plus tôt que celui du site. C'est un calendrier, pas une quantité : chaque côté est rapporté à son propre manteau de référence. Rend, par site : bias (moyenne des écarts), cost (moyenne des écarts absolus), n (nombre de relevés).
+    """
+    sub = prepared[prepared["winter"].isin(list(winters))]
+    if sub.empty:
+        return pd.DataFrame(columns=["site", "bias", "cost", "n"])
+    node = torch.as_tensor(sub["node"].to_numpy().copy(), dtype=torch.long)
+    at = swe[torch.as_tensor(sub["day"].to_numpy().copy(), dtype=torch.long), node]
+    ref = swe[torch.as_tensor(sub["reference_day"].to_numpy().copy(), dtype=torch.long), node]
+    share = torch.where(ref > 0, at / ref.clamp(min=1e-6), torch.full_like(at, float("nan"))).numpy()
+    err = pd.DataFrame({"site": sub["site"].to_numpy(), "e": share - sub["observed_share"].to_numpy()}).dropna()
+    return err.groupby("site")["e"].agg(bias="mean", cost=lambda e: float(np.mean(np.abs(e))), n="size").reset_index()
+
+
 def run_snow_calendar(model, forcing, day_of_year, dates, node_coords, territorial, reference: np.ndarray, spec_path: str, station_idx=None, territories=None) -> None:
     with open(spec_path, "rb") as f:
         spec = tomllib.load(f)
@@ -161,12 +202,22 @@ def run_snow_calendar(model, forcing, day_of_year, dates, node_coords, territori
         ref_days = {year: depletion_days(ref[a:b], fractions, min_peak)[1] for year, (a, b) in {**windows_fit, **windows_check}.items()}
         variants = [(float(m), float(o)) for m in spec["multipliers"] for o in spec["offsets"]]
         bias_fit, cost_fit, bias_check, cost_check, neutral = [], [], [], [], None
+        ground = prepare_ground_sites(pd.read_parquet(spec["ground_sites"]), dates) if spec.get("ground_sites") else None
+        ground_sites = np.array(sorted(ground["site"].unique())) if ground is not None else None
+        ground_out = {"bias_fit": [], "cost_fit": [], "bias_check": [], "cost_check": [], "n_fit": None}
         for multiplier, offset in variants:
             t0 = time.perf_counter()
             parameters = absolute_parameters(column, base, multiplier, offset) if absolute else variant_parameters(base, multiplier, offset)
             swe = snow_only(column, forcing, day_of_year, parameters) if relief is None else banded_snow(column, forcing, day_of_year, parameters, relief, lapse)
             e_fit = calendar_errors(swe, ref_days, windows_fit, fractions, min_peak)
             e_check = calendar_errors(swe, ref_days, windows_check, fractions, min_peak)
+            if ground is not None:
+                for part, wins in (("fit", windows_fit), ("check", windows_check)):
+                    g = ground_calendar_errors(swe, ground, wins.keys()).set_index("site").reindex(ground_sites)
+                    ground_out[f"bias_{part}"].append(g["bias"].to_numpy(dtype=float))
+                    ground_out[f"cost_{part}"].append(g["cost"].to_numpy(dtype=float))
+                    if part == "fit":
+                        ground_out["n_fit"] = g["n"].fillna(0).to_numpy(dtype=float)
             bias_fit.append(torch.nanmean(e_fit, dim=0))
             cost_fit.append(torch.nanmean(e_fit.abs().flatten(0, 1), dim=0))
             bias_check.append(torch.nanmean(e_check, dim=0))
@@ -184,5 +235,5 @@ def run_snow_calendar(model, forcing, day_of_year, dates, node_coords, territori
         if neutral_index is not None:
             line += f", {float(torch.nanmedian(check[neutral_index][usable])):.1f} j sans calage"
         print(line, flush=True)
-    np.savez_compressed(spec["output"], multipliers=np.array([v[0] for v in variants]), offsets=np.array([v[1] for v in variants]), fractions=np.array(fractions), bias_fit=torch.stack(bias_fit).numpy(), cost_fit=cost.numpy(), bias_check=torch.stack(bias_check).numpy(), cost_check=check.numpy(), best=best.numpy(), usable=usable.numpy(), absolute=np.array(absolute), dates=np.array([str(d)[:10] for d in pd.DatetimeIndex(dates)]), **({"swe_stations_neutral": neutral} if neutral is not None else {}))
+    np.savez_compressed(spec["output"], multipliers=np.array([v[0] for v in variants]), offsets=np.array([v[1] for v in variants]), fractions=np.array(fractions), bias_fit=torch.stack(bias_fit).numpy(), cost_fit=cost.numpy(), bias_check=torch.stack(bias_check).numpy(), cost_check=check.numpy(), best=best.numpy(), usable=usable.numpy(), absolute=np.array(absolute), dates=np.array([str(d)[:10] for d in pd.DatetimeIndex(dates)]), **({"swe_stations_neutral": neutral} if neutral is not None else {}), **({"ground_sites": ground_sites, "ground_nodes": ground.groupby("site")["node"].first().reindex(ground_sites).to_numpy(), "ground_n_fit": ground_out["n_fit"], **{f"ground_{k}": np.stack(v) for k, v in ground_out.items() if k != "n_fit"}} if ground is not None else {}))
     print(f"[calendrier de fonte] écrit : {spec['output']}", flush=True)
