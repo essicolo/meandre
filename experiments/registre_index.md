@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 592 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 593 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -594,3 +594,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R649 | 2026-11-24 | ÉTABLI | neige-gel | Les jours d'hiver où le débit observé monte de plus de 30 %, le modèle du 21 novembre fait ruisseler en surface 74 % de l'eau reçue par le sol en Montérégie,...
 - R650 | 2026-11-24 | ÉTABLI | neige-gel | Rejouée sur 2001-2014, années qui n'ont servi à aucun choix de R643 à R649, la carte de fonte au cycle diurne rapprochée à mi-chemin de la valeur uniforme (R...
 - R651 | 2026-11-24 | ÉTABLI | neige-gel | Porte de gel active sous la neige (`column.frozen_gate_snow_cutoff_mm = inf`), province, modèle du 21 novembre avec la fonte à mi-chemin, poids figés
+- R652 | 2026-11-24 | ÉTABLI | données | De décembre à février, 82 % des débits observés aux stations du modèle sont reconstitués (remarques R ou E du CEHQ ; Saguenay 98 %, Montérégie 64 %), 77 % en...
