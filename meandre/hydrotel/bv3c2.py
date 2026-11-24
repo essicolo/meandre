@@ -308,7 +308,8 @@ class BV3C2Clone(torch.nn.Module):
         # Le clone ne ferme le sol gele que sous moins de 10 mm de neige, alors que le module
         # de gel tient deja compte de l'isolation du manteau : la condition compte deux fois
         # la neige, et laisse s'infiltrer les redoux d'hiver sur sol gele (2026-09-29).
-        frozen = (frozen_depth_cm > 0.0) & (swe_mm < 10.0)
+        # Le seuil de 10 mm est celui d'Hydrotel ; il est declare depuis le 2026-11-24 (R649) pour pouvoir juger la porte sous le manteau.
+        frozen = (frozen_depth_cm > 0.0) & (swe_mm < settings.get("column.frozen_gate_snow_cutoff_mm"))
         # Amplitude de la porte continue (2026-10-23) : mesurée contre la réponse observée aux pluies
         # d'automne, la porte d'amplitude 1 ruisselle deux à trois fois trop sur sol gelé sans neige.
         _gate_amp = settings.get("column.frozen_gate_amplitude")
