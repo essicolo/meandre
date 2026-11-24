@@ -864,7 +864,8 @@ class HydroModel(nn.Module):
                            "profondeur_nappe_m", "etr_nappe", "gw_withdrawal_mm", "layer3_lateral"):
                     # La colonne nomme `untreated_time` ce que le fichier de sortie nomme `temps_non_traite` : depuis le
                     # renommage du 2026-10-28 ce diagnostic n'etait plus collecte (corrige le 2026-11-18).
-                    _source = "untreated_time" if _k == "temps_non_traite" else _k
+                    # De meme, la colonne publie `frost_depth_cm` ce que la sortie nomme `prof_gel_cm` : la profondeur de gel n'etait plus collectee (corrige le 2026-11-24).
+                    _source = {"temps_non_traite": "untreated_time", "prof_gel_cm": "frost_depth_cm"}.get(_k, _k)
                     if _source in vc_out.diag:
                         step[_k] = vc_out.diag[_source]
                 for _k in ("prod_surf", "prod_hypo", "prod_base", "etr1", "etr2", "etr3"):

@@ -160,6 +160,13 @@ def test_to_dict_keys():
     assert keys - core <= allowed_extra, f"Unexpected keys: {keys - core - allowed_extra}"
 
 
+def test_frost_depth_collected():
+    """La profondeur de gel publiée par la colonne (`frost_depth_cm`) est collectée sous `prof_gel_cm`."""
+    _, _, diag = _run(return_diagnostics=True)
+    assert diag.frost_depth_cm is not None
+    assert diag.frost_depth_cm.shape == (T, N)
+
+
 def test_units_dict():
     """units property returns a dict with correct keys."""
     _, _, diag = _run(return_diagnostics=True)
