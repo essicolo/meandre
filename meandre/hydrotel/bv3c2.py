@@ -335,6 +335,18 @@ class BV3C2Clone(torch.nn.Module):
         froz_frac = torch.clamp(frozen_depth_cm / 100.0 / z1, 0.0, 1.0)
         # Le gel freine aussi le drainage de la couche 1 ; même amplitude que la porte d'infiltration.
         throttle = torch.where(frozen, torch.clamp(1.0 - _gate_amp * froz_frac, 0.0, 1.0), torch.ones_like(t1))
+        # FREIN PAR COUCHE (column.frozen_throttle = per_layer, 2026-11-24). Le clone applique a tous les flux la part gelee de la
+        # couche 1 : un front a 30 cm coupe aussi les couches 2 et 3, qui ne sont gelees qu'en partie ou pas du tout, et l'etiage
+        # d'hiver s'effondre des que la porte agit longtemps (R651). Ici chaque flux suit la part gelee de la couche qui le porte.
+        _per_layer = settings.get("column.frozen_throttle") == "per_layer"
+        if _per_layer:
+            _depth_m = frozen_depth_cm / 100.0
+            _share2 = torch.clamp((_depth_m - z1) / z2, 0.0, 1.0)
+            _share3 = torch.clamp((_depth_m - z1 - z2) / z3, 0.0, 1.0)
+            throttle2 = torch.where(frozen, torch.clamp(1.0 - _gate_amp * _share2, 0.0, 1.0), torch.ones_like(t1))
+            throttle3 = torch.where(frozen, torch.clamp(1.0 - _gate_amp * _share3, 0.0, 1.0), torch.ones_like(t1))
+        else:
+            throttle2 = throttle3 = throttle
         tr = torch.full_like(t1, DT_H)                  # temps restant (h) par nœud
         fdtcmin = DT_H / (24.0 * 60.0 * 60.0 * 1000.0)  # _fDTCMin C++ (l.744)
 
@@ -404,14 +416,14 @@ class BV3C2Clone(torch.nn.Module):
                 q3_lat = _zero if _q3l is None else _q3l
                 _q3 = _profile.total(3, "percolation", _ctx3)
                 q3 = _zero if _q3 is None else _q3
-            qq12 = qq12 * throttle; qq23 = qq23 * throttle; q2 = q2 * throttle
-            q3_lat = q3_lat * throttle
+            qq12 = qq12 * throttle; qq23 = qq23 * throttle2; q2 = q2 * throttle2
+            q3_lat = q3_lat * throttle3
             # Porte de gel sur le drainage profond. Hydrotel le divise par deux des que le
             # sol est gele, ce qui couvre la fonte : mesure du 2026-09-18 sur l'Outaouais,
             # la teneur en eau de L3 culmine en avril mais la recharge y atteint son
             # MINIMUM annuel, inversion qu'aucun autre terme de q3 ne peut produire. Le
             # facteur est expose pour pouvoir juger la porte ; 0.5 == fidele.
-            q3 = torch.where(frozen, q3 * p.get("l3_gel_facteur", 0.5), q3)
+            q3 = q3 * throttle3 if _per_layer else torch.where(frozen, q3 * p.get("l3_gel_facteur", 0.5), q3)
             # Gradient disponible sous le profil : 1 quand la nappe est loin, 0 quand elle
             # affleure la base du sol. Absent du dictionnaire = clone fidele.
             if "l3_gradient" in p:
