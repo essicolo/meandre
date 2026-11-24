@@ -1,8 +1,9 @@
-"""LSTM témoin, régional, sur le jeu de `build_dataset.py` : un seul réseau pour toutes les stations, entrées journalières et attributs statiques.
+"""Réseau récurrent témoin (LSTM ou GRU), régional, sur le jeu de `build_dataset.py` : un seul réseau pour toutes les stations, entrées journalières et attributs statiques.
 
 Configuration de Kratzert et al. (2019) : séquences de 365 jours, 256 unités, abandon de 0,4 avant la sortie, perte NSE* (écart quadratique pondéré par l'écart-type du débit de chaque station). Débit cible : débit de la station rapporté à sa moyenne d'entraînement. La sortie prédit les 30 derniers jours de chaque séquence. Périodes de meandre : entraînement 2001-2018 (2000 sert de mise en route des séquences), sélection 2019-2021, évaluation 2022-2024 ; le nombre d'époques est fixé d'avance et la sélection n'est qu'imprimée.
 
-Usage : python train.py <dataset.npz> <sortie.npz> <graine> [--sans-reconstitues] [--epoques 30]
+Usage : python train.py <dataset.npz> <sortie.npz> <graine> [--cellule lstm|gru] [--sans-reconstitues] [--epoques 30]
+--cellule gru remplace la cellule LSTM par une GRU (Cho et al. 2014), à configuration égale ; pas de biais de porte d'oubli, que la GRU n'a pas.
 --sans-reconstitues retire de la perte les débits que le CEHQ a reconstitués (remarques R ou E).
 La sortie a le format des passes de meandre (dates, station_ids, q_sim, q_obs) sur 2001-2024.
 """
@@ -18,6 +19,7 @@ parser.add_argument("output")
 parser.add_argument("seed", type=int)
 parser.add_argument("--sans-reconstitues", dest="measured_only", action="store_true")
 parser.add_argument("--epoques", dest="epochs", type=int, default=30)
+parser.add_argument("--cellule", dest="cell", choices=["lstm", "gru"], default="lstm")
 parser.add_argument("--echantillons", dest="samples", type=int, default=200_000)
 args = parser.parse_args()
 
@@ -56,21 +58,22 @@ ends = np.flatnonzero(train)
 ends = ends[ends >= SEQ - 1]
 candidates = [(e, s) for s in range(n_stations) for e in ends if usable[e - LAST + 1:e + 1, s].any()]
 candidates = np.array(candidates)
-print(f"{len(candidates)} séquences d'entraînement admissibles ; {'débits mesurés seulement' if args.measured_only else 'tous les débits observés'} ; graine {args.seed} ; {device}")
+print(f"{len(candidates)} séquences d'entraînement admissibles ; {'débits mesurés seulement' if args.measured_only else 'tous les débits observés'} ; graine {args.seed} ; cellule {args.cell} ; {device}")
 
 
 class Model(torch.nn.Module):
     def __init__(self, n_in):
         super().__init__()
-        self.lstm = torch.nn.LSTM(n_in, HIDDEN, batch_first=True)
+        self.rnn = (torch.nn.LSTM if args.cell == "lstm" else torch.nn.GRU)(n_in, HIDDEN, batch_first=True)
         self.drop = torch.nn.Dropout(0.4)
         self.head = torch.nn.Linear(HIDDEN, 1)
-        # Biais de la porte d'oubli à 3, comme Kratzert : la mémoire longue est disponible dès le départ.
-        with torch.no_grad():
-            self.lstm.bias_hh_l0[HIDDEN:2 * HIDDEN] = 3.0
+        # Biais de la porte d'oubli à 3, comme Kratzert : la mémoire longue est disponible dès le départ (LSTM seulement).
+        if args.cell == "lstm":
+            with torch.no_grad():
+                self.rnn.bias_hh_l0[HIDDEN:2 * HIDDEN] = 3.0
 
     def forward(self, x):
-        h, _ = self.lstm(x)
+        h, _ = self.rnn(x)
         return self.head(self.drop(h[:, -LAST:])).squeeze(-1)
 
 
@@ -93,7 +96,7 @@ def simulate(days):
             for k in range(0, len(days), 2048):
                 e = torch.tensor(days[k:k + 2048], device=device)
                 x = batch_inputs(e, torch.full_like(e, s))
-                h, _ = model.lstm(x)
+                h, _ = model.rnn(x)
                 out[k:k + 2048, s] = (model.head(h[:, -1]).squeeze(-1).cpu().numpy()) * q_mean[s]
     model.train()
     return out
@@ -134,6 +137,6 @@ for epoch in range(1, args.epochs + 1):
 
 days = np.flatnonzero((dates >= "2001-01-01") & (dates <= "2024-12-31"))
 q_sim = simulate(days)
-np.savez_compressed(args.output, dates=dates[days], station_ids=z["station_ids"], q_sim=q_sim, q_obs=observed[days], seed=args.seed, measured_only=args.measured_only)
+np.savez_compressed(args.output, dates=dates[days], station_ids=z["station_ids"], q_sim=q_sim, q_obs=observed[days], seed=args.seed, measured_only=args.measured_only, cell=args.cell)
 ev = (dates[days] >= "2022-01-01")
 print(f"NSE médian 2022-2024 : {nse_median(q_sim[ev], observed[days][ev]):.3f} ; sortie {args.output}")
