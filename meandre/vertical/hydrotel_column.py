@@ -75,24 +75,6 @@ def hillslope_length_at(node_coords):
     return torch.tensor([table.get(k, median) for k in keys.tolist()], dtype=torch.float32)
 
 _ROCK_CACHE: dict = {}
-_TWI_CACHE: dict = {}
-
-
-def twi_spread_at(node_coords):
-    """Écart-type de l'indice topographique d'humidité de chaque tronçon, lu dans column.twi_table (colonnes lon, lat, twi_sd)
-    et apparié aux coordonnées [lon, lat] arrondies à 1e-4 degré ; un tronçon absent ou sans valeur prend la médiane de la table."""
-    import numpy as np
-    import pandas as pd
-    path = os.path.expandvars(str(settings.get("column.twi_table")).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
-    if path not in _TWI_CACHE:
-        t = pd.read_parquet(path, columns=["lon", "lat", "twi_sd"])
-        t = t[np.isfinite(t["twi_sd"].to_numpy())]
-        keys = (np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)).tolist()
-        _TWI_CACHE[path] = (dict(zip(keys, t["twi_sd"].tolist())), float(t["twi_sd"].median()))
-    table, median = _TWI_CACHE[path]
-    c = node_coords.detach().cpu().double().numpy()
-    return torch.tensor([table.get(k, median) for k in (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist()], dtype=torch.float32)
-
 
 
 def rock_properties_at(node_coords):
@@ -747,9 +729,6 @@ class HydrotelColumn(nn.Module):
         # ne depend ni du roc ni des depots (R598), et la valeur publiee du roc sain (0,01) ne laisse que 37 mm de
         # stock, avec lequel le debit de secheresse tombe a 0,008 de la moyenne de juin au banc fictif (R609).
         self._rock_k = self._rock_porosity = None
-        self._twi_sd = None
-        if settings.get("column.saturated_area_model") == "topmodel":
-            self._twi_sd = twi_spread_at(node_coords).to(spatial_params.K_sat_1.device, spatial_params.K_sat_1.dtype)
         if settings.get("groundwater.rock_table"):
             _k, _ = rock_properties_at(node_coords)
             self._rock_k = _k.to(spatial_params.K_sat_1.device, spatial_params.K_sat_1.dtype)
@@ -1334,9 +1313,6 @@ class HydrotelColumn(nn.Module):
         if getattr(self, "_day_s_gw", None) is not None:
             pso = dict(pso)
             pso["s_gw"] = self._day_s_gw / 1000.0
-        if getattr(self, "_twi_sd", None) is not None:
-            pso = dict(pso)
-            pso["twi_sd"] = self._twi_sd
         # Facteur de gradient du drainage profond, calcule chaque jour sur la nappe de la veille. Il n'etait lu
         # que par les parametres statiques, batis une fois par simulation avant le premier jour : le couplage
         # nappe-colonne n'agissait jamais (2026-11-19).

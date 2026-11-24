@@ -291,22 +291,6 @@ class BV3C2Clone(torch.nn.Module):
             apport_mm = apport_mm - _r_decl
             runoff_before_soil = runoff_before_soil + _r_decl
             _vsa = None
-        # AIRE SATUREE DE TOPMODEL (column.saturated_area_model = topmodel, 2026-11-24, R657). Dans un tronçon dont l'indice
-        # topographique ln(a / tan β) suit une loi normale d'écart-type σ, la part où la nappe affleure vaut 1 − Φ(D / (m σ)) :
-        # D est le déficit de stockage moyen (mm), m la décroissance de la transmissivité (mm). L'aire saturée suit alors le stock
-        # lent des couches profondes, comme la réponse des épisodes observés, au lieu de l'humidité de la couche de surface.
-        if settings.get("column.saturated_area_model") == "topmodel" and not _declared_runoff:
-            _layers = {"layer1": (1,), "layer2": (2,), "layer3": (3,), "layers23": (2, 3), "layers123": (1, 2, 3)}[settings.get("column.topmodel_store")]
-            _state = {1: (theta1, ths1, z1), 2: (theta2, p["thetas2"], p["z2"]), 3: (theta3, p["thetas3"], p["z3"])}
-            _deficit = sum(torch.clamp(_state[k][1] - _state[k][0], min=0.0) * _state[k][2] * 1000.0 for k in _layers)
-            _sd = p.get("twi_sd")
-            if _sd is None:
-                raise ValueError("column.saturated_area_model = topmodel demande column.twi_table")
-            _share = 0.5 * torch.erfc(_deficit / (float(settings.get("column.topmodel_m_mm")) * _sd * 2.0 ** 0.5))
-            _r_vsa = apport_mm * _share
-            apport_mm = apport_mm - _r_vsa
-            runoff_before_soil = runoff_before_soil + _r_vsa
-            _vsa = None
         if _vsa is not None:
             _se1 = torch.clamp(theta1 / torch.clamp(ths1, min=1e-6), 0.0, 1.0)
             _r_vsa = apport_mm * _se1 ** float(_vsa)
