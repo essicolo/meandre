@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 587 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 588 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -589,3 +589,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R644 | 2026-11-24 | RÉFUTÉ | neige-gel | Au degré-jour du cycle diurne, la carte de fonte calée sur NEISIM et imposée au profil unifié à poids figés fait comme la carte calée sur la moyenne journalière
 - R645 | 2026-11-24 | RÉFUTÉ | neige-gel | Affiné quatre époques à 3e-5 depuis le modèle du 21 novembre, la carte de fonte au cycle diurne imposée garde son gain contre un affinage témoin identique
 - R646 | 2026-11-24 | ÉTABLI | neige-gel | À poids figés, la carte de fonte au cycle diurne rapprochée à mi-chemin de la valeur uniforme (facteur en moyenne géométrique, seuil en moyenne, poids 0,5) d...
+- R647 | 2026-11-24 | RÉFUTÉ | neige-gel | Le volume d'hiver du modèle physique (décembre à février, 0,89 simulé sur observé pour le modèle du 21 novembre, 0,82 avec la carte de fonte à mi-chemin de R...
