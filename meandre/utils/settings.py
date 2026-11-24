@@ -198,6 +198,7 @@ SCHEMA: dict[str, Setting] = {
     "column.penman_forcing_albedo": Setting("MEANDRE_PENMAN_ALBEDO_FORCAGE", float, 0.23, "Albédo supposé par le rayonnement net du forçage, sans dimension ; sous la neige la demande est multipliée par (1 − albédo de la neige)/(1 − cet albédo)."),
     "snow.melt_scale_reference": Setting("MEANDRE_FONTE_ECHELLE_REF", float, 4.5, "Valeur de C_f, en mm/(degré·j), qui donne une échelle de fonte spatiale de 1 : échelle = C_f / référence."),
     "snow.melt_scale_bounds": Setting("MEANDRE_FONTE_ECHELLE_BORNES", tuple, (0.15, 1.8), "Bornes de l'échelle de fonte spatiale C_f / référence, sans dimension."),
+    "snow.diurnal_melt": Setting("MEANDRE_FONTE_DIURNE", bool, False, "Le degré-jour de fonte intègre un cycle diurne sinusoïdal entre tmin et tmax au lieu de la moyenne des extrêmes (`degre_jour_effectif`) : un jour à moyenne sous le seuil mais à maximum au-dessus fond un peu. Faux conserve le clone fidèle."),
     "snow.seasonal_melt_phase_day": Setting("MEANDRE_FONTE_SAISON_PHASE", float, 81.0, "Jour de l'année où la modulation saisonnière de la fonte vaut 1 en montant, s(j) = 1 + a sin(2π(j − jour)/365) ; 81 place le maximum au solstice d'été."),
     "wetland.max_depth_m": Setting("MEANDRE_MH_WETDMAX", float, 0.3, "Profondeur maximale du milieu humide isolé (wetdmax), en mètres, quand le projet ne la donne pas."),
     "wetland.area_fraction": Setting("MEANDRE_MH_FRAC", float, 0.8, "Part de l'aire drainée par le milieu humide isolé (frac), sans dimension, quand le projet ne la donne pas."),

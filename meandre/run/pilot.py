@@ -437,6 +437,9 @@ if _settings.raw("snow.seasonal_melt_amplitude") is not None:
     model.vertical_column.melt_seasonal_amp = _msa
     print(f"[etl] fonte SAISONNIERE : amplitude {_msa} "
           f"(decembre x{1-_msa:.2f}, juin x{1+_msa:.2f}, moyenne annuelle inchangee)")
+if _settings.get("snow.diurnal_melt"):
+    model.vertical_column.melt_diurnal = True
+    print("[etl] fonte au DEGRE-JOUR DIURNE : partie positive de T(t) - seuil sur un cycle sinusoidal entre tmin et tmax")
 # CE QUE LE MODELE PORTE REELLEMENT (2026-09-30, audit avant Narval) : une ligne par piece
 # declaree, lue sur l'objet construit et non sur la configuration, pour que le journal
 # dise ce qui est pose et non ce qui etait demande.
