@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 583 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 584 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -585,3 +585,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R640 | 2026-11-23 | RÉFUTÉ | neige-gel | La modulation saisonnière du facteur de fonte (amplitude 0,5 de la recette) n'est pas la cause de la fonte trop ramassée du profil unifié
 - R641 | 2026-11-23 | RÉFUTÉ | neige-gel | Réappris depuis zéro avec la carte de fonte calée sur NEISIM imposée, le profil unifié est moins bon que sans elle
 - R642 | 2026-11-23 | RÉFUTÉ | neige-gel | Le degré-jour intégré sur un cycle diurne (`snow.diurnal_melt`) n'étale pas la fonte du profil unifié
+- R643 | 2026-11-23 | MESURÉ | neige-gel | Par territoire, la fonte calée sur NEISIM et imposée au profil unifié à poids figés ne relève pas tous les territoires
