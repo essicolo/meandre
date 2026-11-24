@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 594 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 595 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -596,3 +596,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R651 | 2026-11-24 | ÉTABLI | neige-gel | Porte de gel active sous la neige (`column.frozen_gate_snow_cutoff_mm = inf`), province, modèle du 21 novembre avec la fonte à mi-chemin, poids figés
 - R652 | 2026-11-24 | ÉTABLI | données | De décembre à février, 82 % des débits observés aux stations du modèle sont reconstitués (remarques R ou E du CEHQ ; Saguenay 98 %, Montérégie 64 %), 77 % en...
 - R653 | 2026-11-24 | ÉTABLI | neige-gel | Le gel simulé du modèle du 21 novembre s'approfondit tout l'hiver sous la neige
+- R654 | 2026-11-24 | ÉTABLI | neige-gel | Le schéma de gel par conduction (`column.frost_scheme = conduction`
