@@ -8,9 +8,14 @@ Modèle du 21 novembre, carte de fonte à mi-chemin, cycle diurne, sorties impli
 
 ## Ce qui tourne
 
-1. Narval, lot 10611716, trois entraînements de zéro, 16 époques, graine 7, gradient assaini, années 2008 et 2011 en sélection hors du gradient : témoin propre (`-nuit-propre-1125`) ; exposant d'aire contributive par tronçon (`-nuit-vsa-1125`) ; le même avec une célérité de routage de 1 m/s (`-nuit-vsa-c1-1125`). Question : un modèle appris avec un gradient sain, avec ou sans ces deux pièces, bat-il 0,937 ?
-2. Ubuntu, banc du routage plus rapide (temps de parcours × 0,7, 0,5, 0,35, et × 0,5 avec l'exposant 6), province, poids figés. Question : le routage étale-t-il la réponse au lendemain des pluies ? Décision : si × 0,5 rend la réponse sans dégrader la perte de plus de 0,01, la troisième tâche de Narval est la favorite ; sinon elle est écartée au matin.
-3. Poste, banc de la Montérégie 2001-2007 (exposant 4 et 6, routage × 0,5, part des lacs réduite). Même question sur les bassins agricoles ; complète le point 2, ne décide rien seul.
+Deux entraînements de zéro sur Narval, 16 époques, graine 7, gradient assaini, années 2008 et 2011 en sélection hors du gradient :
+
+1. Témoin propre (`-nuit-propre-1125`) : la recette du 20 novembre telle quelle. Question : appris avec un gradient sain, ce modèle bat-il 0,937 ?
+2. Exposant d'aire contributive appris par tronçon (`-nuit-vsa-1125`) : la valeur 8 codée en dur dans la recette est remplacée par une sortie du champ spatial, apprise par tronçon depuis les attributs ; 8 n'est plus que la valeur de départ. Question : cet apprentissage améliore-t-il la réponse aux pluies et la perte par rapport au témoin ?
+
+Arrêtés le 25 au soir parce qu'ils testaient des valeurs fixées à la main sur un modèle déjà à l'optimum de sa perte : les bancs de routage (Ubuntu) et de la Montérégie (poste), et la troisième tâche de Narval (célérité 1 m/s au lieu de 0,7).
+
+Valeurs encore codées en dur dans les deux entraînements, à remplacer par une grandeur apprise ou tirée de la physique après la présentation : la célérité du routage (0,7 m/s), la part et la hauteur mobilisable des lacs hors réseau, les bornes des sorties du champ.
 
 ## Évaluation des points de reprise de Narval
 
