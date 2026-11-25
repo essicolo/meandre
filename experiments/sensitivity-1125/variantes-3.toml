@@ -1,0 +1,37 @@
+# Tâche 3 : 9 variantes.
+
+[[variant]]
+name = "K_sat_2-x0.8"
+multipliers = { K_sat_2 = 0.8 }
+
+[[variant]]
+name = "porosity_3-x0.8"
+multipliers = { porosity_3 = 0.8 }
+
+[[variant]]
+name = "theta_wp_1-x0.8"
+multipliers = { theta_wp_1 = 0.8 }
+
+[[variant]]
+name = "T_melt-x0.8"
+multipliers = { T_melt = 0.8 }
+
+[[variant]]
+name = "K_atm-x0.8"
+multipliers = { K_atm = 0.8 }
+
+[[variant]]
+name = "K_c-x0.8"
+multipliers = { K_c = 0.8 }
+
+[[variant]]
+name = "diff_gel-x0.8"
+multipliers = { diff_gel = 0.8 }
+
+[[variant]]
+name = "k_sub-x0.8"
+multipliers = { k_sub = 0.8 }
+
+[[variant]]
+name = "hillslope_factor-x0.8"
+multipliers = { hillslope_factor = 0.8 }

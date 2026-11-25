@@ -1,0 +1,33 @@
+# Tâche 7 : 8 variantes.
+
+[[variant]]
+name = "porosity_1-x0.8"
+multipliers = { porosity_1 = 0.8 }
+
+[[variant]]
+name = "theta_fc_2-x0.8"
+multipliers = { theta_fc_2 = 0.8 }
+
+[[variant]]
+name = "theta_wp_3-x0.8"
+multipliers = { theta_wp_3 = 0.8 }
+
+[[variant]]
+name = "k_gw-x0.8"
+multipliers = { k_gw = 0.8 }
+
+[[variant]]
+name = "K_musk_hours-x0.8"
+multipliers = { K_musk_hours = 0.8 }
+
+[[variant]]
+name = "Z3-x0.8"
+multipliers = { Z3 = 0.8 }
+
+[[variant]]
+name = "dT_canopee_feu-x0.8"
+multipliers = { dT_canopee_feu = 0.8 }
+
+[[variant]]
+name = "k_lat_3-x0.8"
+multipliers = { k_lat_3 = 0.8 }

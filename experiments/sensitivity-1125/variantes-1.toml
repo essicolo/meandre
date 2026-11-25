@@ -1,0 +1,37 @@
+# Tâche 1 : 9 variantes.
+
+[[variant]]
+name = "K_sat_1-x0.8"
+multipliers = { K_sat_1 = 0.8 }
+
+[[variant]]
+name = "porosity_2-x0.8"
+multipliers = { porosity_2 = 0.8 }
+
+[[variant]]
+name = "theta_fc_3-x0.8"
+multipliers = { theta_fc_3 = 0.8 }
+
+[[variant]]
+name = "C_f-x0.8"
+multipliers = { C_f = 0.8 }
+
+[[variant]]
+name = "T_gw-x0.8"
+multipliers = { T_gw = 0.8 }
+
+[[variant]]
+name = "x_musk-x0.8"
+multipliers = { x_musk = 0.8 }
+
+[[variant]]
+name = "krec-x0.8"
+multipliers = { krec = 0.8 }
+
+[[variant]]
+name = "dT_canopee_conif-x0.8"
+multipliers = { dT_canopee_conif = 0.8 }
+
+[[variant]]
+name = "c_conn_3-x0.8"
+multipliers = { c_conn_3 = 0.8 }

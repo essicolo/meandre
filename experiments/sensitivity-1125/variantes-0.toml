@@ -1,0 +1,36 @@
+# Tâche 0 : 9 variantes.
+
+[[variant]]
+name = "base"
+
+[[variant]]
+name = "porosity_1-x1.2"
+multipliers = { porosity_1 = 1.2 }
+
+[[variant]]
+name = "theta_fc_2-x1.2"
+multipliers = { theta_fc_2 = 1.2 }
+
+[[variant]]
+name = "theta_wp_3-x1.2"
+multipliers = { theta_wp_3 = 1.2 }
+
+[[variant]]
+name = "k_gw-x1.2"
+multipliers = { k_gw = 1.2 }
+
+[[variant]]
+name = "K_musk_hours-x1.2"
+multipliers = { K_musk_hours = 1.2 }
+
+[[variant]]
+name = "Z3-x1.2"
+multipliers = { Z3 = 1.2 }
+
+[[variant]]
+name = "dT_canopee_feu-x1.2"
+multipliers = { dT_canopee_feu = 1.2 }
+
+[[variant]]
+name = "k_lat_3-x1.2"
+multipliers = { k_lat_3 = 1.2 }

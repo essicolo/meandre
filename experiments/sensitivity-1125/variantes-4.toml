@@ -1,0 +1,37 @@
+# Tâche 4 : 9 variantes.
+
+[[variant]]
+name = "K_sat_2-x1.2"
+multipliers = { K_sat_2 = 1.2 }
+
+[[variant]]
+name = "porosity_3-x1.2"
+multipliers = { porosity_3 = 1.2 }
+
+[[variant]]
+name = "theta_wp_1-x1.2"
+multipliers = { theta_wp_1 = 1.2 }
+
+[[variant]]
+name = "T_melt-x1.2"
+multipliers = { T_melt = 1.2 }
+
+[[variant]]
+name = "K_atm-x1.2"
+multipliers = { K_atm = 1.2 }
+
+[[variant]]
+name = "K_c-x1.2"
+multipliers = { K_c = 1.2 }
+
+[[variant]]
+name = "diff_gel-x1.2"
+multipliers = { diff_gel = 1.2 }
+
+[[variant]]
+name = "k_sub-x1.2"
+multipliers = { k_sub = 1.2 }
+
+[[variant]]
+name = "hillslope_factor-x1.2"
+multipliers = { hillslope_factor = 1.2 }

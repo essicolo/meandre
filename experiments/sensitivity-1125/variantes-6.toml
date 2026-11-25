@@ -1,0 +1,37 @@
+# Tâche 6 : 9 variantes.
+
+[[variant]]
+name = "K_sat_3-x1.2"
+multipliers = { K_sat_3 = 1.2 }
+
+[[variant]]
+name = "theta_fc_1-x1.2"
+multipliers = { theta_fc_1 = 1.2 }
+
+[[variant]]
+name = "theta_wp_2-x1.2"
+multipliers = { theta_wp_2 = 1.2 }
+
+[[variant]]
+name = "manning_n-x1.2"
+multipliers = { manning_n = 1.2 }
+
+[[variant]]
+name = "vg_n-x1.2"
+multipliers = { vg_n = 1.2 }
+
+[[variant]]
+name = "Z2-x1.2"
+multipliers = { Z2 = 1.2 }
+
+[[variant]]
+name = "fs_neige-x1.2"
+multipliers = { fs_neige = 1.2 }
+
+[[variant]]
+name = "k_vert_3-x1.2"
+multipliers = { k_vert_3 = 1.2 }
+
+[[variant]]
+name = "K_aquifer-x1.2"
+multipliers = { K_aquifer = 1.2 }

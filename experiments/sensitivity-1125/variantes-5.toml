@@ -1,0 +1,37 @@
+# Tâche 5 : 9 variantes.
+
+[[variant]]
+name = "K_sat_3-x0.8"
+multipliers = { K_sat_3 = 0.8 }
+
+[[variant]]
+name = "theta_fc_1-x0.8"
+multipliers = { theta_fc_1 = 0.8 }
+
+[[variant]]
+name = "theta_wp_2-x0.8"
+multipliers = { theta_wp_2 = 0.8 }
+
+[[variant]]
+name = "manning_n-x0.8"
+multipliers = { manning_n = 0.8 }
+
+[[variant]]
+name = "vg_n-x0.8"
+multipliers = { vg_n = 0.8 }
+
+[[variant]]
+name = "Z2-x0.8"
+multipliers = { Z2 = 0.8 }
+
+[[variant]]
+name = "fs_neige-x0.8"
+multipliers = { fs_neige = 0.8 }
+
+[[variant]]
+name = "k_vert_3-x0.8"
+multipliers = { k_vert_3 = 0.8 }
+
+[[variant]]
+name = "K_aquifer-x0.8"
+multipliers = { K_aquifer = 0.8 }
