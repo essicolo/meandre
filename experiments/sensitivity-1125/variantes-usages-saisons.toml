@@ -1,0 +1,20 @@
+# Sensibilité du modèle du 21 novembre aux prélèvements et à la saison du réchauffement (2026-11-25), débits 2022-2024.
+
+[[variant]]
+name = "base"
+
+[[variant]]
+name = "prelevements-x0"
+withdrawal_scale = [0.0, 0.0]
+
+[[variant]]
+name = "prelevements-x2"
+withdrawal_scale = [2.0, 2.0]
+
+[[variant]]
+name = "T-plus2-hiver"
+forcing = { temp_offset = 2.0, months = [12, 1, 2] }
+
+[[variant]]
+name = "T-plus2-ete"
+forcing = { temp_offset = 2.0, months = [6, 7, 8] }
