@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 604 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 605 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -606,3 +606,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R661 | 2026-11-25 | RÉFUTÉ | neige-gel | La profondeur de gel est interpolée entre les deux nœuds qui encadrent le seuil, f = (s − Tb) / (Tb1 − Tb) (`meandre/hydrotel/frost.py`) ; sa dérivée croît c...
 - R662 | 2026-11-25 | ÉTABLI | perte | Années de sélection prises dans la période d'entraînement (`trainer.selection_years`, commit 990b5de)
 - R663 | 2026-11-25 | OUVERT | neige-gel | Le gradient de la perte par rapport à l'énergie de fonte, sur une époque provinciale, vient à 95 % d'un seul tronçon de tête gaspésien (GASP n°1802, 0,64 km²...
+- R664 | 2013-12-08 | ÉTABLI | sol | Sur le modèle du 21 novembre, la norme du gradient de la perte avant coupure vaut 0,031 en médiane par bloc et jusqu'à 92 248 pour trois blocs de début d'hiver
