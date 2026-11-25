@@ -1,4 +1,4 @@
-"""Liste explicite des stations retirées (`training.held_out_stations`)."""
+"""Liste explicite des stations retirées (`trainer.held_out_stations`)."""
 import pytest
 
 from meandre.run.held_out import held_out_indices
@@ -6,7 +6,7 @@ from meandre.utils import settings
 
 
 def test_default_is_off():
-    assert settings.get("training.held_out_stations") is None
+    assert settings.get("trainer.held_out_stations") is None
 
 
 def test_list_and_file_give_domain_indices(tmp_path):

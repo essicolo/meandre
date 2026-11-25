@@ -71,3 +71,12 @@ def test_pilot_text_setting(monkeypatch):
     assert settings.raw("groundwater.exponent") == "2.0"
     assert settings.raw("evaporation.open_water") == "0"
     assert settings.raw("groundwater.specific_yield", 0.05) == 0.05
+
+
+@pytest.mark.parametrize("path", [".runs/quebec/recipe.toml", "experiments/unified-profile/recipe-unified.toml"])
+def test_model_recipes_are_accepted(path):
+    """Une clé nouvelle dans SCHEMA rend sa section déclarée ; les recettes des modèles doivent rester lisibles (le 2026-11-25, `training.held_out_stations` faisait refuser `[training] lr`)."""
+    import tomllib
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    settings.configure(tomllib.loads((root / path).read_text(encoding="utf-8")))

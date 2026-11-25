@@ -928,9 +928,9 @@ _lake_lr = float(tcfg.get("lake_lr_mult", 50.0))
 # 0.134 sur les bassins jaugés. Découpage déterministe (indices modulo K).
 _FOLD = os.environ.get("ETL_FOLD")
 _fold_test = None
-# Liste explicite des stations retirees (training.held_out_stations, 2026-11-25) : un fichier, un identifiant par ligne, ou des
+# Liste explicite des stations retirees (trainer.held_out_stations, 2026-11-25) : un fichier, un identifiant par ligne, ou des
 # identifiants separes par des virgules. Sert a retirer exactement les stations d'un autre modele, par exemple les plis du GRU temoin.
-_held_spec = _settings.get("training.held_out_stations")
+_held_spec = _settings.get("trainer.held_out_stations")
 if _held_spec:
     from meandre.run.held_out import held_out_indices
     _held_idx = held_out_indices(_held_spec, r.get("station_ids", []))
