@@ -45,7 +45,9 @@ class GradientTrace:
 
     def _hook(self, name: str, d: int):
         def f(g: Tensor) -> None:
-            v = float(g.reshape(-1)[self.node]) if g.numel() > self.node else float(g.reshape(-1)[0])
+            if g is None:
+                return
+            v =float(g.reshape(-1)[self.node]) if g.numel() > self.node else float(g.reshape(-1)[0])
             self.grad_abs.setdefault(name, np.zeros(367))[d] += abs(v)
             self.grad_signed.setdefault(name, np.zeros(367))[d] += v
             self._calls += 1
