@@ -928,10 +928,20 @@ _lake_lr = float(tcfg.get("lake_lr_mult", 50.0))
 # 0.134 sur les bassins jaugés. Découpage déterministe (indices modulo K).
 _FOLD = os.environ.get("ETL_FOLD")
 _fold_test = None
+# Liste explicite des stations retirees (training.held_out_stations, 2026-11-25) : un fichier, un identifiant par ligne, ou des
+# identifiants separes par des virgules. Sert a retirer exactement les stations d'un autre modele, par exemple les plis du GRU temoin.
+_held_spec = _settings.get("training.held_out_stations")
+if _held_spec:
+    from meandre.run.held_out import held_out_indices
+    _held_idx = held_out_indices(_held_spec, r.get("station_ids", []))
+    _FOLD = f"liste de {len(_held_idx)} stations"
 if _FOLD:
-    _k, _K = (int(x) for x in _FOLD.split("/"))
     _ns = int(td.q_obs.shape[1])
-    _fold_test = [i for i in range(_ns) if i % _K == _k]
+    if _held_spec:
+        _fold_test = _held_idx
+    else:
+        _k, _K = (int(x) for x in _FOLD.split("/"))
+        _fold_test = [i for i in range(_ns) if i % _K == _k]
     _qo_full = td.q_obs.clone()   # COPIE INTACTE pour l'évaluation : masquer q_obs
     # retire les jauges de l'entraînement ET les rend inévaluables si on ne garde pas
     # l'original (erreur commise au premier essai : le pli ne rapportait rien).
@@ -939,8 +949,13 @@ if _FOLD:
     _qo[:, _fold_test] = float("nan")
     td = _dc_replace(td, q_obs=_qo)
     r["train_data"] = td
-    print(f"[etl] PLI SPATIAL {_k}/{_K} : {len(_fold_test)}/{_ns} jauges RETIRÉES de "
-          f"l'entraînement (indices {_fold_test})")
+    # La validation choisit le point de reprise : les stations retirees en sortent aussi, sinon la selection les verrait (2026-11-25).
+    _qv = vd.q_obs.clone()
+    _qv[:, _fold_test] = float("nan")
+    vd = _dc_replace(vd, q_obs=_qv)
+    r["val_data"] = vd
+    print(f"[etl] PLI SPATIAL {_FOLD} : {len(_fold_test)}/{_ns} jauges RETIRÉES de "
+          f"l'entraînement et de la validation (indices {_fold_test})")
 
 # BANC JUMEAU, OBSERVATIONS FABRIQUEES (2026-11-16) : `observations.synthetic_q` nomme un fichier ecrit
 # par --dump-q sur toute la periode ; ses debits simules remplacent les observes, aux seuls jours
