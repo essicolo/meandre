@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 598 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 599 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -600,3 +600,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R655 | 2026-11-24 | ÉTABLI | neige-gel | Dans le modèle, le gel par conduction ramène le gel de février du bassin à 4 à 11 cm (42 à 46 cm avec relaxed) sans améliorer la réponse aux montées d'hiver ...
 - R656 | 2026-11-24 | ÉTABLI | neige-gel | Au printemps, NEISIM fond plus vite que le réseau de mesure de la neige au sol en Gaspésie seulement
 - R657 | 2026-11-24 | ÉTABLI | neige-gel | Un réseau récurrent régional entraîné sur les seules entrées de meandre (forçage CaSR brut moyen de bassin, attributs du territoire, 2001-2018) atteint un KG...
+- R658 | 2026-11-24 | ÉTABLI | neige-gel | Affiné quatre époques à 1e-4 (sans montée, graine 7) avec la perte sans les débits reconstitués, le modèle du 21 novembre avec la carte de fonte à mi-chemin ...
