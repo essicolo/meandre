@@ -41,13 +41,24 @@ def test_default_is_off():
 def test_starts_at_zero():
     m = LearnedMelt().double()
     e = m(torch.full((N,), -5.0, dtype=torch.float64), torch.full((N,), 2.0, dtype=torch.float64), torch.full((N,), 15.0, dtype=torch.float64), torch.full((N,), 3.0, dtype=torch.float64), torch.full((N,), 0.5, dtype=torch.float64))
-    assert float(e.detach().max()) < 1e-7
+    assert float(e.detach().max()) < 1e-5
+
+
+def test_every_weight_gets_a_gradient_above_adam_epsilon():
+    """R659 : partie de 1e-8 m/j, l'énergie donnait des gradients sous l'epsilon d'Adam (1e-8) et le terme ne bougeait pas."""
+    m = LearnedMelt().double()
+    t = torch.linspace(-15.0, 10.0, 40, dtype=torch.float64)
+    one = torch.ones_like(t)
+    # Une perte de l'ordre d'une unité pour 1 mm/j d'énergie sur chaque nœud.
+    (m(t - 4.0, t + 4.0, 10.0 * one, 3.0 * one, 0.5 * one).sum() * 1e3 / len(t)).backward()
+    for name, p in m.named_parameters():
+        assert float(p.grad.abs().max()) > 1e-6, name
 
 
 def test_monotone_in_temperature_and_radiation():
     m = LearnedMelt().double()
     with torch.no_grad():
-        m.log_scale.fill_(0.0)
+        m.amplitude.fill_(1.0)
     t = torch.linspace(-20.0, 15.0, 50, dtype=torch.float64)
     one = torch.ones_like(t)
     e_t = m(t - 4.0, t + 4.0, 8.0 * one, 3.0 * one, 0.5 * one)
