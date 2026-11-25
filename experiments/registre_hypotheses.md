@@ -7450,7 +7450,7 @@ Mesure, Ubuntu, modèle du 21 novembre avec la fonte à mi-chemin, une époque �
 
 Lecture : un bassin de 0,64 km² ne peut peser ainsi sur une station de 1916 km² que si sa propre colonne amplifie la perturbation de plusieurs ordres de grandeur ; la neige seule et le front de gel sont hors de cause (R661). Un seul accident de ce genre, rejoué à chaque époque, gonfle le second moment d'Adam des paramètres qu'il touche et oriente le pas de son bloc après la coupure du gradient. Suite : trace du gradient le long de la colonne de ce tronçon (`probe.gradient_trace`).
 
-## R664 — Sur le modèle du 21 novembre, la norme du gradient de la perte avant coupure vaut 0,031 en médiane par bloc et jusqu'à 92 248 pour trois blocs de début d'hiver (2013-12-08, 2012-12-13, 2016-11-22) ; au tronçon gaspésien de R663, le gradient vient d'une oscillation de la teneur en eau de la couche 3 autour de la capacité au champ (2026-11-25) — ÉTABLI ; cause probable de la dégradation des affinages (R658, R660), non démontrée
+## R664 — Sur le modèle du 21 novembre, la norme du gradient de la perte avant coupure vaut 0,031 en médiane par bloc et jusqu'à 92 248 pour trois blocs de début d'hiver (2013-12-08, 2012-12-13, 2016-11-22) ; au tronçon gaspésien de R663, le gradient vient d'une oscillation de la teneur en eau de la couche 3 autour de la capacité au champ (2026-11-25) — ÉTABLI ; n'est PAS la cause de la dégradation des affinages (R667)
 
 Déjà établi : R663 (gradient de la fonte concentré sur GASP n°1802 au début de décembre 2016).
 
