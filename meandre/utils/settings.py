@@ -101,7 +101,7 @@ SCHEMA: dict[str, Setting] = {
     "trainer.abandon": Setting("MEANDRE_ABANDON", str, None, "Arrêt époque:seuil si la métrique de sélection reste sous le seuil après cette époque."),
     "trainer.step_per_block": Setting("MEANDRE_PAS_PAR_BLOC", bool, False, "Un pas d'optimisation par bloc ; faux, un pas par époque (R78, R288)."),
     "trainer.selection_years": Setting("MEANDRE_ANNEES_SELECTION", str, "", "Années de la période d'entraînement, séparées par des virgules, dont les débits entrent aussi dans la perte de sélection de chaque époque, simulées sans gradient avec les poids de fin d'époque (2026-11-25) ; vide, la validation seule."),
-    "trainer.selection_years_in_gradient": Setting("MEANDRE_ANNEES_SELECTION_GRADIENT", bool, True, "Faux : les débits observés des années de sélection sont retirés de la perte d'entraînement et ne servent qu'à la sélection."),
+    "trainer.selection_years_in_gradient": Setting("MEANDRE_ANNEES_SELECTION_GRADIENT", bool, False, "Vrai : les années de sélection restent aussi dans la perte d'entraînement. Faux (défaut) : leurs débits observés en sont retirés et ne servent qu'à la sélection ; les garder dans le gradient ferait mesurer à la sélection l'ajustement aux données vues (2026-11-25)."),
     "trainer.history_priming":Setting("MEANDRE_HISTORIQUE_AMORCE", bool, False, "Passe sans gradient en début d'époque pour que chaque bloc voie le KGE de toute la période."),
     # -- Sondes de diagnostic -------------------------------------------------------------
     "probe.terms": Setting("MEANDRE_SONDE_TERMES", str, "", "Champs dont la sonde mesure le gradient de chaque terme, séparés par des virgules."),

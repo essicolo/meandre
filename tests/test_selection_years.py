@@ -27,7 +27,7 @@ def _block(model, case, state, a, b, first):
 
 def test_defaults_are_off():
     assert settings.get("trainer.selection_years") == ""
-    assert settings.get("trainer.selection_years_in_gradient") is True
+    assert settings.get("trainer.selection_years_in_gradient") is False
 
 
 def test_windows_are_calendar_years_in_forcing_days():
