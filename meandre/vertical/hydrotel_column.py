@@ -180,6 +180,11 @@ class HydrotelColumn(nn.Module):
         if settings.get("probe.melt_energy"):
             from meandre.vertical.learned_melt import MeltEnergyProbe
             self.snow_learn_probe = MeltEnergyProbe(settings.get("probe.melt_energy"), per_node_day=settings.get("probe.melt_energy_node_day"))
+        # Trace du gradient le long de la colonne d'un tronçon (probe.gradient_trace, R663).
+        self.gradient_trace = None
+        if settings.get("probe.gradient_trace"):
+            from meandre.probes.gradient_trace import GradientTrace
+            self.gradient_trace = GradientTrace(settings.get("probe.gradient_trace"))
         self.frost = Rankinen(frost_intervalle, frost_temp_ini, frost_threshold, frost_fs,
                               frost_kt, frost_cs, frost_cice, pas_de_temps=24)
         # compile_soil : torch.compile du sol, le seul poste qui compte. Le temps
@@ -1425,6 +1430,8 @@ class HydrotelColumn(nn.Module):
         if subl_mm is not None:
             # sortie atmospherique : indispensable a la fermeture du bilan (ETL_BILAN)
             diag["subl_mm"] = subl_mm
+        if self.gradient_trace is not None:
+            self.gradient_trace.observe(doy_t, dict(apport=apport, hauteur_neige=high, couvert_nival_mm=cover_mm, profondeur_gel_cm=frost_depth_cm, etp=etp, etr1=e1, etr2=e2, etr3=e3, prod_surf=ps_surf, prod_hypo=ph, prod_base=pb, recharge=rech, theta1=t1, theta2=t2, theta3=t3, prod=prod, theta1_veille=state.theta1, theta2_veille=state.theta2, theta3_veille=state.theta3))
         return prod, new_state, diag
 
 

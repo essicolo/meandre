@@ -1854,6 +1854,9 @@ class Trainer:
                 _melt_probe = getattr(getattr(self.model, "vertical_column", None), "snow_learn_probe", None)
                 if _melt_probe is not None:
                     _melt_probe.record_block(t_start)
+                _trace = getattr(getattr(self.model, "vertical_column", None), "gradient_trace", None)
+                if _trace is not None:
+                    _trace.save()
                 if settings.get("probe.conflict"):
                     # SONDE DES CONFLITS (2026-10-14) : gradient de la perte de chaque bloc par
                     # rapport a la sortie brute du champ (troncons x sorties), sans pas
