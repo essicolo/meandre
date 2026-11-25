@@ -1850,6 +1850,10 @@ class Trainer:
                               flush=True)
                 else:
                     (loss_chunk * weight).backward()
+                # Sonde de l'energie de fonte : part du gradient apportee par ce bloc, avec son premier jour.
+                _melt_probe = getattr(getattr(self.model, "vertical_column", None), "snow_learn_probe", None)
+                if _melt_probe is not None:
+                    _melt_probe.record_block(t_start)
                 if settings.get("probe.conflict"):
                     # SONDE DES CONFLITS (2026-10-14) : gradient de la perte de chaque bloc par
                     # rapport a la sortie brute du champ (troncons x sorties), sans pas

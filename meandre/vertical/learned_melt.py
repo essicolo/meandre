@@ -60,13 +60,29 @@ class MeltEnergyProbe(nn.Module):
         self.register_buffer("grad_sum", torch.zeros(n, dtype=torch.float64))
         self.register_buffer("count", torch.zeros(n, dtype=torch.float64))
         self.snow_learn_probe.register_hook(self._accumulate)
+        # Part de chaque bloc d'entraînement : premier jour du bloc (indice du forçage) et gradient apporté.
+        self._since_block = torch.zeros(n, dtype=torch.float64)
+        self.block_start: list[int] = []
+        self.block_grad: list = []
 
     def _accumulate(self, g: Tensor) -> None:
-        import numpy as np
         with torch.no_grad():
             self.grad_sum += g.detach().to(torch.float64)
+            self._since_block = self._since_block.to(g.device) + g.detach().to(torch.float64)
+        self._save()
+
+    def record_block(self, block_start: int) -> None:
+        """Range le gradient apporté depuis le bloc précédent sous le premier jour de ce bloc."""
+        self.block_start.append(int(block_start))
+        self.block_grad.append(self._since_block.cpu().numpy().copy())
+        self._since_block = torch.zeros_like(self._since_block)
+        self._save()
+
+    def _save(self) -> None:
+        import numpy as np
         shape = (12, len(PROBE_T_EDGES) + 1, len(PROBE_RN_EDGES) + 1)
-        np.savez(self.output, grad=self.grad_sum.cpu().numpy().reshape(shape), count=self.count.cpu().numpy().reshape(shape), t_edges=np.array(PROBE_T_EDGES), rn_edges=np.array(PROBE_RN_EDGES), unit_m_per_day=self.unit)
+        blocks = np.array(self.block_grad).reshape((-1,) + shape) if self.block_grad else np.zeros((0,) + shape)
+        np.savez(self.output, grad=self.grad_sum.cpu().numpy().reshape(shape), count=self.count.cpu().numpy().reshape(shape), t_edges=np.array(PROBE_T_EDGES), rn_edges=np.array(PROBE_RN_EDGES), unit_m_per_day=self.unit, block_start=np.array(self.block_start, dtype=np.int64), block_grad=blocks)
 
     def forward(self, tmin: Tensor, tmax: Tensor, radiation: Tensor, doy: Tensor, snow_mm: Tensor) -> Tensor:
         """Énergie de fonte de la sonde, en m d'eau par jour, par nœud (nulle tant que la sonde n'apprend pas)."""

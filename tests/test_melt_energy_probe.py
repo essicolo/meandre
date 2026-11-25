@@ -41,3 +41,8 @@ def test_probe_is_neutral_and_its_gradient_says_where_melt_raises_the_loss(tmp_p
     assert g["grad"][2, i_t, i_rn] > 0
     assert np.count_nonzero(g["grad"]) == 1
     assert g["count"][2, i_t, i_rn] == 10 * N
+    # Part du bloc : rangée sous le premier jour du bloc, égale au gradient total pour un seul bloc.
+    probe.record_block(5)
+    g = np.load(out)
+    assert list(g["block_start"]) == [5]
+    assert np.array_equal(g["block_grad"][0], g["grad"])
