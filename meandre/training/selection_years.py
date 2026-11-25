@@ -47,16 +47,60 @@ def _detached(v):
     return v
 
 
+class _OnHost:
+    """Tenseur gardé en mémoire vive, avec l'appareil où le remettre au rejeu."""
+    __slots__ = ("tensor", "device")
+
+    def __init__(self, tensor, device):
+        self.tensor, self.device = tensor, device
+
+
+def _offload(v):
+    """Comme `_detached`, mais les tenseurs passent en mémoire vive : la photo copie tout l'état interne des modules, et sur la carte elle privait le gradient des blocs suivants de plusieurs centaines de mégaoctets (manque de mémoire de l'entraînement provincial de zéro, 2026-11-25)."""
+    if isinstance(v, Tensor):
+        return _OnHost(v.detach().to("cpu"), v.device)
+    if isinstance(v, dict):
+        return {k: _offload(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_offload(x) for x in v]
+    if isinstance(v, tuple):
+        return tuple(_offload(x) for x in v)
+    return _detached(v)
+
+
+def _onload(v):
+    if isinstance(v, _OnHost):
+        return v.tensor.to(v.device)
+    if isinstance(v, dict):
+        return {k: _onload(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_onload(x) for x in v]
+    if isinstance(v, tuple):
+        return tuple(_onload(x) for x in v)
+    return v
+
+
+def _device_bytes(v) -> int:
+    """Octets que la photo a retirés de la carte."""
+    if isinstance(v, _OnHost):
+        return v.tensor.numel() * v.tensor.element_size() if v.device.type != "cpu" else 0
+    if isinstance(v, dict):
+        return sum(_device_bytes(x) for x in v.values())
+    if isinstance(v, (list, tuple)):
+        return sum(_device_bytes(x) for x in v)
+    return 0
+
+
 def capture(model, state, block_start: int, continue_state: bool) -> dict:
-    """Photographie, au début d'un bloc, de quoi rejouer la simulation depuis ce jour : état, état interne des modules, sans graphe."""
-    photo = [(m, {k: _detached(v) for k, v in d.items()}) for m, d in model._snapshot_attributes()]
-    return {"state": state.detach(), "attributes": photo, "block_start": block_start, "continue_state": continue_state}
+    """Photographie, au début d'un bloc, de quoi rejouer la simulation depuis ce jour : état, état interne des modules, sans graphe ; l'état interne est gardé en mémoire vive."""
+    photo = [(m, {k: _offload(v) for k, v in d.items()}) for m, d in model._snapshot_attributes()]
+    return {"state": state.detach(), "attributes": photo, "block_start": block_start, "continue_state": continue_state, "device_bytes": sum(_device_bytes(d) for _, d in photo)}
 
 
 def replay(model, photo: dict, data, start: int, stop: int, tbptt_steps: int = 0) -> Tensor:
     """Débit simulé aux stations, sans gradient, des jours start à stop - 1, depuis la photographie ; l'état interne du modèle est rendu tel qu'il était."""
     current = model._snapshot_attributes()
-    model._restore_attributes(photo["attributes"])
+    model._restore_attributes([(m, {k: _onload(v) for k, v in d.items()}) for m, d in photo["attributes"]])
     try:
         sl = slice(photo["block_start"], stop)
         with torch.no_grad():

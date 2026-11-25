@@ -1273,6 +1273,7 @@ class Trainer:
                 if t_start <= _a < t_end:
                     from meandre.training.selection_years import capture
                     self._selection_photos[_y] = capture(self.model, state, t_start, continue_state=(n_chunks > 0 or _spinup_has_run))
+                    print(f"[selection] photo de {_y} au jour {t_start} : {self._selection_photos[_y]['device_bytes'] / 1e6:.0f} Mo gardés en mémoire vive au lieu de la carte", flush=True)
             with torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp):
                 _sim_out = self.model.simulate(
                     forcing=data.forcing[sl],
