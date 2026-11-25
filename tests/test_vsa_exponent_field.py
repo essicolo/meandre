@@ -43,6 +43,8 @@ def test_field_output_is_declared_and_centred_on_the_recipe():
     lo, hi, scale = FIELD_BOUNDS["vsa_exponent"]
     assert scale == "log10" and lo < 8.0 < hi
     assert _log_center("vsa_exponent") == 8.0
+    assert settings.get("field_constraints.log_center_vsa_exponent") == 8.0
+    assert settings.get("column.saturated_area_exponent_from_field") is False
 
 
 def test_exponent_from_field_reproduces_the_uniform_exponent(monkeypatch):
