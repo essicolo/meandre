@@ -977,6 +977,13 @@ if _settings.get("trainer.learn_only_outputs"):
     model.spatial_encoder.fc_out.bias.register_hook(lambda g: g * _rows_tw.to(g.dtype))
     print(f"[banc jumeau] apprentissage restreint aux sorties {', '.join(_keep_tw)}")
 
+# APPRENTISSAGE RESTREINT PAR NOM (2026-11-24) : `trainer.learn_only_parameters` ne laisse libres que les paramètres
+# dont le nom contient l'un des motifs, pour juger une pièce apprise sans que l'affinage déplace le reste du modèle.
+if _settings.get("trainer.learn_only_parameters"):
+    from meandre.training.trainer import restrict_trainable
+    _free_lp = restrict_trainable(model, _settings.get("trainer.learn_only_parameters").split(","))
+    print(f"[apprentissage restreint] {len(_free_lp)} paramètres libres : {', '.join(_free_lp)[:300]}")
+
 tconf = TrainingConfig(
     lake_lr_mult=_lake_lr,
     n_epochs=N_EPOCHS,

@@ -56,6 +56,22 @@ def anchored_block_ends(doy: Tensor, offset: int, chunk: int, anchor_doy: int, j
     return [offset + e for e in ends]
 
 
+def restrict_trainable(model, patterns) -> list[str]:
+    """Fige tout paramètre dont le nom ne contient aucun des motifs ; rend les noms laissés libres. Sans motif, rien ne change."""
+    keep = [p.strip() for p in patterns if p.strip()]
+    if not keep:
+        return [n for n, _ in model.named_parameters()]
+    free = []
+    for name, param in model.named_parameters():
+        trainable = any(k in name for k in keep)
+        param.requires_grad_(trainable)
+        if trainable:
+            free.append(name)
+    if not free:
+        raise ValueError(f"trainer.learn_only_parameters : aucun paramètre ne contient {keep}")
+    return free
+
+
 @dataclass
 class TrainingConfig:
     """Hyperparameters of the training loop."""
