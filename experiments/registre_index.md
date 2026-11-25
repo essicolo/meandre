@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 601 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 602 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -603,3 +603,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R658 | 2026-11-24 | ÉTABLI | neige-gel | Affiné quatre époques à 1e-4 (sans montée, graine 7) avec la perte sans les débits reconstitués, le modèle du 21 novembre avec la carte de fonte à mi-chemin ...
 - R659 | 2026-11-24 | ÉTABLI | neige-gel | Le terme de fonte appris (`snow.learned_melt`), seul libre et parti d'une échelle de 1e-8 m/j, ne bouge pas en quatre époques à 1e-4 (taux ×50)
 - R660 | 2026-11-25 | ÉTABLI | neige-gel | Affiné quatre époques à 1e-4 (sans montée, graine 7) sur la perte complète, tout le modèle libre, le modèle du 21 novembre avec la carte de fonte à mi-chemin...
+- R661 | 2026-11-25 | OUVERT | neige-gel | La profondeur de gel est interpolée entre les deux nœuds qui encadrent le seuil, f = (s − Tb) / (Tb1 − Tb) (`meandre/hydrotel/frost.py`) ; sa dérivée croît c...
