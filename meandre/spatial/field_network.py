@@ -74,6 +74,8 @@ FIELD_BOUNDS = {
     "k_vert_3": (4.17e-7, 4.17e-2, "log10"), "k_lat_3": (4.17e-5, 41.7, "log10"), "c_conn_3": (1.0, 100.0, "log10"),
     "hillslope_factor": (1.0, 1000.0, "log10"),
     "K_aquifer": (0.01, 1000.0, "log10"),
+    # Exposant de l'aire contributive par troncon (2026-11-25, R672), sans dimension, en log10 ; centre 8, l'exposant uniforme de la recette.
+    "vsa_exponent": (2.0, 32.0, "log10"),
 }
 # PLANCHER ET PLAFOND DE SECURITE des sorties centrees sur un prior (etape 3, 2026-10-26) : la
 # loi p = centre * exp(sigma * z) n'a pas de borne ; la penalite sur z tient le parametre pres
@@ -108,7 +110,7 @@ LEGACY_FIELD_ORDER = (
 # Centre (valeur pour une sortie brute nulle) et pente au centre des sorties log-normales,
 # repris des anciennes lois exp(0,3 x + log centre) pour que les points de reprise existants
 # rendent la meme valeur au voisinage du centre. Valeurs declarees dans [field_constraints].
-_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer")
+_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent")
 
 
 def _log_center(field_name: str) -> float:
@@ -266,8 +268,10 @@ class SpatialParams:
     hillslope_factor: Tensor  # facteur de conductivite effective de versant (-) [1, 1000]
     # Conductivite effective de l'aquifere de versant (m/j), loi de Dupuit-Boussinesq de la nappe (2026-11-19).
     K_aquifer: Tensor       # [0,01, 1000] m/j, en log10
+    # Exposant b de la part ruisselee sur aire saturee, (theta1/thetas1)^b, par troncon (2026-11-25) ; lu si column.saturated_area_exponent_from_field.
+    vsa_exponent: Tensor    # [2, 32] sans dimension, en log10
 
-    N_PARAMS: ClassVar[int] = 35
+    N_PARAMS: ClassVar[int] = 36
 
     @classmethod
     def from_tensor(cls, x: Tensor) -> "SpatialParams":
@@ -1071,7 +1075,7 @@ class SpatialFieldNetwork(nn.Module):
             # Un noeud a ancre NaN, un lac notamment, garde le parametre borne libre.
             constrained.append(torch.where(torch.isfinite(_a), _anc,
                                            bounded(cols[i], _kmusk()[0], _kmusk()[1]))); i += 1
-        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer"):
+        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent"):
             constrained.append(bound(field_name, cols[i])); i += 1
 
         sp = SpatialParams.from_tensor(torch.stack(constrained, dim=-1))

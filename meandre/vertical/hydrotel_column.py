@@ -474,6 +474,9 @@ class HydrotelColumn(nn.Module):
                       canopy_agriculture_fraction=torch.clamp(z("f_agriculture_raw", 0.0), 0.0, 1.0),
                       cin=torch.full_like(like, float(settings.get("column.courant_variation"))),
                       fsa=fsa, fse=fse, fsi=fsi, coef_recharge=torch.zeros_like(like))
+        # Exposant de l'aire contributive par troncon (column.saturated_area_exponent_from_field, R672) ; lu par bv3c2 seulement si le reglage est pose.
+        if getattr(sp, "vsa_exponent", None) is not None:
+            p_soil["vsa_exponent"] = sp.vsa_exponent
         # MUALEM-VAN GENUCHTEN (column.retention = "van_genuchten", 2026-11-03) : n est la sortie
         # vg_n du champ ; theta_r et alpha font passer la courbe par la capacite au champ et le
         # point de fletrissement de chaque couche. Sans le reglage, Campbell (clone fidele).

@@ -293,7 +293,11 @@ class BV3C2Clone(torch.nn.Module):
             _vsa = None
         if _vsa is not None:
             _se1 = torch.clamp(theta1 / torch.clamp(ths1, min=1e-6), 0.0, 1.0)
-            _r_vsa = apport_mm * _se1 ** float(_vsa)
+            if settings.get("column.saturated_area_exponent_from_field") and p.get("vsa_exponent") is not None:
+                # Exposant par troncon, sortie du champ spatial (R672) ; plancher de la saturation pour que la derivee en b, se^b ln se, reste finie.
+                _r_vsa = apport_mm * torch.clamp(_se1, min=1e-6) ** p["vsa_exponent"]
+            else:
+                _r_vsa = apport_mm * _se1 ** float(_vsa)
             apport_mm = apport_mm - _r_vsa
             runoff_before_soil = runoff_before_soil + _r_vsa
         b1, b2, b3 = p["b1"], p["b2"], p["b3"]

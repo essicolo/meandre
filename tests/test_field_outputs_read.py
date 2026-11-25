@@ -17,8 +17,8 @@ from meandre.vertical import soil_processes
 # Jamais lues dans ces configurations : capacité au champ et points de flétrissement sans processus
 # à seuil qui les nomme, Manning (diagnostic de hauteur d'eau seulement), température de l'eau
 # éteinte, réservoir souterrain et courbe de van Genuchten non employés, retard de fonte sous couvert
-# sans son option.
-NEVER_READ = {"theta_fc_2", "theta_wp_2", "theta_wp_3", "manning_n", "k_gw", "T_gw", "K_atm", "vg_n", "dT_canopee_feu", "dT_canopee_conif"}
+# sans son option ; exposant de l'aire contributive par tronçon sans column.saturated_area_exponent_from_field.
+NEVER_READ = {"theta_fc_2", "theta_wp_2", "theta_wp_3", "manning_n", "k_gw", "T_gw", "K_atm", "vg_n", "dT_canopee_feu", "dT_canopee_conif", "vsa_exponent"}
 DARCY_OUTPUTS = {"k_vert_3", "k_lat_3", "c_conn_3"}
 # Facteur de la loi de versant sature (BASE_HILLSLOPE_SATURATED, 2026-11-19), lu seulement quand elle est declaree.
 HILLSLOPE_OUTPUTS = {"hillslope_factor", "K_aquifer"}
