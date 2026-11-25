@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 611 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 612 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -613,3 +613,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R668 | 2026-11-25 | ÉTABLI | neige-gel | Le modèle du 21 novembre (carte de fonte à mi-chemin, sorties implicites du sol) est à l'optimum de sa perte
 - R669 | 2026-11-25 | MESURÉ | perte | Sensibilité du modèle du 21 novembre au climat (forçage perturbé de 2000 à 2024, débits 2022-2024, médianes sur 169 stations, rapport à la simulation de réfé...
 - R670 | 2026-11-25 | ÉTABLI | données | Le premier défaut mesuré du modèle du 21 novembre est l'amortissement de l'écoulement d'été d'une année à l'autre
+- R671 | 2026-11-25 | RÉFUTÉ | routage | Ni la vitesse de vidange du versant et du roc, ni la loi de vidange des lacs hors réseau ne corrigent, à poids figés, l'amortissement des étés (élasticité 0,...
