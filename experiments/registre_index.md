@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 609 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 610 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -611,3 +611,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R666 | 2026-11-25 | RÉFUTÉ | neige-gel | Le terme de fonte appris (`snow.learned_melt`), seul libre, gradient assaini par les sorties implicites du sol (R665), n'améliore pas le modèle du 21 novembre
 - R667 | 2026-11-25 | RÉFUTÉ | sol | Les blocs au gradient anormal ne sont pas la cause de la dégradation des affinages
 - R668 | 2026-11-25 | ÉTABLI | neige-gel | Le modèle du 21 novembre (carte de fonte à mi-chemin, sorties implicites du sol) est à l'optimum de sa perte
+- R669 | 2026-11-25 | MESURÉ | perte | Sensibilité du modèle du 21 novembre au climat (forçage perturbé de 2000 à 2024, débits 2022-2024, médianes sur 169 stations, rapport à la simulation de réfé...
