@@ -6,11 +6,11 @@
 #
 # Chaque ligne : recette TOML, point de reprise, fichier des variantes, dossier de sortie, puis des affectations VAR=valeur.
 # Dans une ligne, {DERIVES} designe les tables auxiliaires copiees sur le disque du noeud et {PROJET} l'espace du projet.
-# Environ 5 min de chargement et 2 a 3 min par variante sur A100 ; une heure et demie suffit a une dizaine de variantes.
+# Environ 5 min de chargement et 4 min par variante ; une heure suffit a une dizaine de variantes. Demande reduite le 2026-11-25 (4 coeurs, 40 Go : la passe provinciale tient dans les 32 Go d Ubuntu), pour passer plus vite dans la file.
 #SBATCH --job-name=meandre-banc-reel
-#SBATCH --time=01:30:00
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=96000M
+#SBATCH --time=01:00:00
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=40000M
 #SBATCH --gres=gpu:1
 #SBATCH --output=%x-%A_%a.out
 set -euo pipefail
