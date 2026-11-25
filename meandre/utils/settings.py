@@ -98,7 +98,9 @@ SCHEMA: dict[str, Setting] = {
     "trainer.save_every_epoch": Setting("MEANDRE_SAUVER_EPOQUES", bool, False, "Un point de reprise par époque, pour évaluer toute la trajectoire."),
     "trainer.abandon": Setting("MEANDRE_ABANDON", str, None, "Arrêt époque:seuil si la métrique de sélection reste sous le seuil après cette époque."),
     "trainer.step_per_block": Setting("MEANDRE_PAS_PAR_BLOC", bool, False, "Un pas d'optimisation par bloc ; faux, un pas par époque (R78, R288)."),
-    "trainer.history_priming": Setting("MEANDRE_HISTORIQUE_AMORCE", bool, False, "Passe sans gradient en début d'époque pour que chaque bloc voie le KGE de toute la période."),
+    "trainer.selection_years": Setting("MEANDRE_ANNEES_SELECTION", str, "", "Années de la période d'entraînement, séparées par des virgules, dont les débits entrent aussi dans la perte de sélection de chaque époque, simulées sans gradient avec les poids de fin d'époque (2026-11-25) ; vide, la validation seule."),
+    "trainer.selection_years_in_gradient": Setting("MEANDRE_ANNEES_SELECTION_GRADIENT", bool, True, "Faux : les débits observés des années de sélection sont retirés de la perte d'entraînement et ne servent qu'à la sélection."),
+    "trainer.history_priming":Setting("MEANDRE_HISTORIQUE_AMORCE", bool, False, "Passe sans gradient en début d'époque pour que chaque bloc voie le KGE de toute la période."),
     # -- Sondes de diagnostic -------------------------------------------------------------
     "probe.terms": Setting("MEANDRE_SONDE_TERMES", str, "", "Champs dont la sonde mesure le gradient de chaque terme, séparés par des virgules."),
     "probe.terms_only": Setting("MEANDRE_SONDE_TERMES_SEULS", str, "", "Termes retenus par la sonde, séparés par des virgules ; vide, tous."),

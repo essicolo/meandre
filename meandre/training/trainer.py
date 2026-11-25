@@ -597,6 +597,7 @@ class Trainer:
         from tqdm.auto import tqdm
 
         self._start_run()
+        self._prepare_selection_years()
 
         from meandre.training.scheduler import build_scheduler
         scheduler = build_scheduler(
@@ -1266,6 +1267,11 @@ class Trainer:
             _need_swe_mass = (getattr(self.loss_fn, "w_swe_mass", 0.0) > 0
                               and data.swe_mass_obs is not None)
             _need_diag = _need_et or _need_tws or _need_snow or _need_swe_mass
+            # Annees de selection : etat du modele au debut du bloc qui contient leur premier janvier, rejoue a la validation.
+            for _y, _a, _b in getattr(self, "_selection_windows", []):
+                if t_start <= _a < t_end:
+                    from meandre.training.selection_years import capture
+                    self._selection_photos[_y] = capture(self.model, state, t_start, continue_state=(n_chunks > 0 or _spinup_has_run))
             with torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp):
                 _sim_out = self.model.simulate(
                     forcing=data.forcing[sl],
@@ -2134,6 +2140,39 @@ class Trainer:
 
         return loss.detach(), {k: v.detach() for k, v in components.items()}
 
+    def _prepare_selection_years(self) -> None:
+        """Fenêtres des années de sélection (`trainer.selection_years`) ; leurs débits observés sont gardés à part, et retirés de la perte d'entraînement si `trainer.selection_years_in_gradient` est faux."""
+        from meandre.training.selection_years import masked_observations, selection_windows
+        self._selection_windows = []
+        self._selection_photos = {}
+        years = settings.get("trainer.selection_years")
+        if not years:
+            return
+        if self.config.chunk_steps <= 0:
+            raise ValueError("trainer.selection_years demande un entraînement par blocs (chunk_steps > 0)")
+        from meandre.run.territory_data import DATE_START
+        data = self.train_data
+        self._selection_windows = selection_windows(years, DATE_START, data.train_slice)
+        self._selection_obs = data.q_obs
+        if not settings.get("trainer.selection_years_in_gradient"):
+            data.q_obs = masked_observations(data.q_obs, self._selection_windows, data.train_slice.start)
+        print(f"[selection] années de sélection {', '.join(str(y) for y, _, _ in self._selection_windows)} ; dans la perte d'entraînement : {'oui' if settings.get('trainer.selection_years_in_gradient') else 'non'}", flush=True)
+
+    def _selection_series(self) -> list[tuple[int, Tensor, Tensor, Tensor]]:
+        """(année, débits observés, simulés, jour de l'année) de chaque année de sélection, rejouée avec les poids courants."""
+        from meandre.training.selection_years import replay
+        data = self.train_data
+        out = []
+        for y, a, b in getattr(self, "_selection_windows", []):
+            photo = self._selection_photos.get(y)
+            if photo is None:
+                raise RuntimeError(f"année de sélection {y} : aucun état photographié pendant l'époque")
+            with torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp):
+                q_sim = replay(self.model, photo, data, a, b, tbptt_steps=self.config.tbptt_steps)
+            t0 = data.train_slice.start
+            out.append((y, self._selection_obs[a - t0:b - t0], q_sim, data.day_of_year[a:b]))
+        return out
+
     def _val_epoch(self) -> dict[str, float]:
         """Validation, plus la PERTE DE DEBIT sur la periode de validation (cle « loss »).
 
@@ -2147,18 +2186,32 @@ class Trainer:
         q = getattr(self, "_val_series", None)
         if q is not None and self.loss_fn is not None:
             out["loss"] = self._validation_discharge_loss(*q)
+            selection = self._selection_series() if getattr(self, "_selection_windows", None) else []
+            if selection:
+                # La perte de sélection porte sur la série de validation et les années de sélection mises bout à bout, station par station.
+                out["loss_validation"] = out["loss"]
+                parts = [f"validation {out['loss']:.4f}"]
+                for y, qo, qs, doy in selection:
+                    out[f"loss_{y}"] = self._validation_discharge_loss(qo, qs, doy)
+                    parts.append(f"{y} {out[f'loss_{y}']:.4f}")
+                q_obs_all = torch.cat([q[0]] + [s[1].to(q[0].device) for s in selection])
+                q_sim_all = torch.cat([q[1]] + [s[2].to(q[1].device) for s in selection])
+                doy_all = torch.cat([self._val_doy.to(q[1].device)] + [s[3].to(q[1].device) for s in selection])
+                out["loss"] = self._validation_discharge_loss(q_obs_all, q_sim_all, doy_all)
+                print(f"[selection] perte de debit : {' | '.join(parts)} | ensemble {out['loss']:.4f}", flush=True)
         return out
 
-    def _validation_discharge_loss(self, q_obs_val: Tensor, q_sim_val: Tensor) -> float:
-        """Termes de debit de la perte, memes poids, par station puis moyennes ponderees."""
+    def _validation_discharge_loss(self, q_obs_val: Tensor, q_sim_val: Tensor, doy: Tensor | None = None) -> float:
+        """Termes de debit de la perte, memes poids, par station puis moyennes ponderees ; doy, jour de l'annee de chaque ligne (celui de la validation par defaut)."""
         from meandre.training.loss import (differentiable_kge_loss, differentiable_pbias_loss,
                                            differentiable_log_mse_loss, differentiable_low_flow_loss,
                                            differentiable_fdc_low_loss, differentiable_summer_min_loss)
         lf = self.loss_fn
         term_list = []
         summer_min = None
-        if getattr(lf, "w_summer_min", 0.0) > 0 and getattr(self, "_val_doy", None) is not None:
-            summer_min = differentiable_summer_min_loss(q_obs_val.float(), q_sim_val.float(), self._val_doy.to(q_sim_val.device))
+        doy = getattr(self, "_val_doy", None) if doy is None else doy
+        if getattr(lf, "w_summer_min", 0.0) > 0 and doy is not None:
+            summer_min = differentiable_summer_min_loss(q_obs_val.float(), q_sim_val.float(), doy.to(q_sim_val.device))
         for s in range(q_sim_val.shape[1]):
             v = ~torch.isnan(q_obs_val[:, s]) & ~torch.isnan(q_sim_val[:, s])
             if int(v.sum()) < 30:
