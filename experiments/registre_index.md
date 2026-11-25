@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 608 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 609 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -610,3 +610,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R665 | 2026-11-25 | ÉTABLI | sol | L'oscillation de la couche 3 du tronçon GASP n°1802 vient de l'écoulement latéral de Dupuit traité explicitement sur un sous-pas d'une journée
 - R666 | 2026-11-25 | RÉFUTÉ | neige-gel | Le terme de fonte appris (`snow.learned_melt`), seul libre, gradient assaini par les sorties implicites du sol (R665), n'améliore pas le modèle du 21 novembre
 - R667 | 2026-11-25 | RÉFUTÉ | sol | Les blocs au gradient anormal ne sont pas la cause de la dégradation des affinages
+- R668 | 2026-11-25 | ÉTABLI | neige-gel | Le modèle du 21 novembre (carte de fonte à mi-chemin, sorties implicites du sol) est à l'optimum de sa perte
