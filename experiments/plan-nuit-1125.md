@@ -23,7 +23,11 @@ Toutes les deux époques, le meilleur point de chaque tâche est copié sur Ubun
 
 ## Décision du matin
 
-Le modèle retenu est la tâche dont la perte 2022-2024 est la plus basse, à condition qu'elle passe sous 0,937, que l'écart apparié médian de KGE soit positif et qu'aucune classe de bassins (part agricole, eau libre) ne recule de plus de 0,01 de perte. Sinon, le modèle du 21 novembre reste le modèle présenté. La tête de quantiles existante est évaluée sur le modèle retenu (5 minutes) ; si sa couverture 5-95 % reste entre 0,85 et 0,92, elle est gardée.
+Le modèle retenu est la tâche dont la perte 2022-2024 est la plus basse, à condition qu'elle passe sous 0,937, que l'écart apparié médian de KGE soit positif et qu'aucune classe de bassins (part agricole, eau libre) ne recule de plus de 0,01 de perte. Sinon, le modèle du 21 novembre reste le modèle présenté. Si le modèle du 21 novembre est gardé, sa tête de quantiles existe déjà (86 % des observations dans l'intervalle 5-95 %). Si un modèle de la nuit est retenu, sa tête de quantiles est entraînée aussitôt sur Ubuntu, physique gelée (12 puis 24 époques, environ 2 h 30), comme pour tout modèle figé.
+
+## Limites connues du plan
+
+Seize époques et une seule graine : le modèle figé en avait eu 32, et l'écart entre graines vaut environ 0,01 de perte ; un écart plus petit entre les deux tâches ne conclut rien. Si la connexion à Narval tombe pendant la nuit, les entraînements continuent mais leur évaluation attend la reconnexion.
 
 ## Ce qui ne tourne pas
 
