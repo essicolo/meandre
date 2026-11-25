@@ -170,6 +170,8 @@ class Rankinen(torch.nn.Module):
         lf1 = (lf + 1).clamp(max=n_depth - 1)
         Tb = torch.gather(profil_new, 1, lf[:, None]).squeeze(1)
         Tb1 = torch.gather(profil_new, 1, lf1[:, None]).squeeze(1)
-        interp = (self.seuil_gel - Tb) * self.dz / (Tb1 - Tb + 1e-12) + fB
+        # Plage de congelation (column.frost_freezing_range_c, °C) : l'eau du sol gele progressivement sous le seuil, le front n'est pas situe plus finement ; elle borne la derivee de la profondeur par dz / r, qui sinon croit comme 1 / (Tb1 - Tb) sur un profil isotherme (R661). Zero : le clone.
+        gap = torch.clamp(Tb1 - Tb, min=settings.get("column.frost_freezing_range_c"))
+        interp = (self.seuil_gel - Tb) * self.dz / (gap + 1e-12) + fB
         prof_gel = torch.where(has, torch.where(is_last, fB, interp), torch.zeros_like(tair))
         return prof_gel * 100.0
