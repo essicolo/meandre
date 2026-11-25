@@ -1,6 +1,6 @@
 ---
 name: physique
-description: Modifier, ajouter ou juger un processus physique de meandre (neige, gel, sol, évaporation, nappe, milieux humides, lacs, routage) ou un paramètre appris qui le pilote. OBLIGATOIRE avant d'écrire du code dans meandre/hydrotel, meandre/vertical, meandre/routing ou les sorties du champ spatial, et avant de proposer un entraînement. Impose équation et unités, recherche au registre, banc qui échoue d'abord, réglage déclaré, jugement sur la grandeur physique, puis verifier.py.
+description: Modifier, ajouter ou juger un processus physique de meandre (neige, gel, sol, évaporation, nappe, milieux humides, lacs, routage) ou un paramètre appris qui le pilote. OBLIGATOIRE avant d'écrire du code dans meandre/hydrotel, meandre/vertical, meandre/routing ou les sorties du champ spatial, et avant de proposer ou de lancer un entraînement, une passe avant ou toute simulation. Impose la pertinence du test (prémisse vérifiée sur les données déjà enregistrées, décision qui en dépend), équation et unités, recherche au registre, banc qui échoue d'abord, réglage déclaré, jugement sur la grandeur physique, puis verifier.py.
 ---
 
 # Physique de meandre
@@ -10,6 +10,21 @@ description: Modifier, ajouter ou juger un processus physique de meandre (neige,
 meandre doit être un modèle à base physique : c'est l'engagement du projet, et la condition des études de sensibilité et des scénarios. La revue du 2026-11-18 a montré qu'il ne l'était plus. Le routage était un réservoir linéaire sans translation, la couche 3 et la nappe se vidaient par des constantes uniformes sur la province, et l'écoulement latéral était en m²/h employé comme m/h. K_c multipliait aussi l'évaporation des lacs, et le gel divergeait au-delà d'une diffusivité que le champ atteignait. Chacun de ces défauts avait passé des entraînements jugés sur la perte. La même journée, un correctif de routage présenté comme « K = longueur / célérité » ne lisait aucune longueur, et son banc passait sur des tronçons de 86,4 km parcourus en un jour exactement.
 
 La perte dit si l'hydrogramme ressemble à l'observé. Elle ne dit pas si la physique est juste : un paramètre appris compense n'importe quelle loi fausse. Ce skill fixe l'ordre des épreuves pour qu'une pièce soit jugée sur ce qu'elle prétend représenter, en minutes, avant tout entraînement.
+
+## Avant de lancer quoi que ce soit : le test est-il pertinent ?
+
+La plupart des tests lancés à la hâte ne répondent à rien. Une simulation, même de quatre minutes, ne part qu'une fois ces quatre lignes écrites, dans le message à Essi :
+
+1. **La question ouverte**, en une phrase, sur le modèle tel qu'il est aujourd'hui. « Voir ce que ça donne » n'est pas une question.
+2. **La prémisse, et la preuve qu'elle tient.** Tout test suppose un fait (« les cultures évaporent trop après la récolte », « un réservoir amortit les étés »). Ce fait se vérifie d'abord sur ce qui est déjà enregistré : séries de débit des passes précédentes, champs appris, forçage, registre. Tant qu'un calcul sans simulation peut encore réfuter la prémisse, c'est lui qui part, pas le test. Chercher activement le contre-exemple : le défaut existe-t-il sur toutes les années, sur les jours mesurés et pas seulement reconstitués, et un modèle sans cette physique (le GRU témoin jugé sur des stations jamais vues) a-t-il le même défaut ? S'il l'a, la cause est dans les données, pas dans la pièce.
+3. **La décision qui en dépend**, pour chaque issue possible. Si toutes les issues mènent à la même suite, le test est inutile.
+4. **Le coût, et le test moins cher écarté.** Durée, machine, et pourquoi aucun calcul plus court ne répond.
+
+Trois familles ne se lancent jamais sur un modèle en chantier, parce qu'elles mesurent ses défauts et non le bassin : analyse de sensibilité, scénarios de climat ou d'usage, validation croisée par plis. Elles appartiennent à la fin du projet. Occuper une carte n'est pas un motif : une machine inactive vaut mieux qu'un calcul sans question.
+
+Un test dont la prémisse tombe en cours de route s'arrête tout de suite, et le dire.
+
+Exemples du 2026-11-25, à ne pas refaire. Un essai sur la sénescence des cultures a été lancé pour expliquer un déficit des bassins agricoles ; le biais calculé année par année, dix secondes sur des séries déjà là, montrait que ce déficit n'existait pas avant 2023. Un essai sur les réservoirs a été lancé pour expliquer l'amortissement des étés ; l'élasticité du GRU témoin, calculée après coup, montrait qu'un modèle sans réservoir amortit autant. Dans les deux cas la vérification gratuite est venue après le lancement. À l'inverse, l'essai sur la vidange des lacs hors réseau est parti d'un constat fait avant : les séries d'une variante sans lacs, déjà calculées, rendaient la réponse observée aux pluies.
 
 ## La procédure, pour chaque pièce
 
