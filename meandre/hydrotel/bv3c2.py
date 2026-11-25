@@ -379,6 +379,55 @@ class BV3C2Clone(torch.nn.Module):
                 raise ValueError("column.interlayer_conductivity = 'suction_path' demande column.retention = 'van_genuchten' : la courbe de Campbell du clone n'a pas de conductivité écrite en fonction de la succion")
             _path_nodes = gauss_legendre(settings.get("column.interlayer_path_points"))
             _path_span = float(settings.get("column.interlayer_path_span"))
+        _profile = p.get("soil_profile")
+
+        def _outflows(t2_, t3_, k2_, k3_):
+            """Sorties propres aux couches 2 et 3 (m/h) : latérale de la couche 2, latérale et percolation de la couche 3, freins de gel compris."""
+            q2_ = k2_ * sin_slope * z2
+            # Couche 3 du clone : aucune sortie laterale, percolation lineaire en teneur en eau.
+            q3_lat_ = torch.zeros_like(q2_)
+            q3_ = krec * z3 * t3_
+            # ── PROFIL DE SOL DECLARE (opt-in, 2026-09-20) ───────────────────
+            # Quand une section `[soil]` declare des processus par couche, elle REMPLACE
+            # les sorties calculees ci-dessus. Une couche sans processus declare n'a pas
+            # de flux : la declaration est complete, comme chez Raven, et non un ajout aux
+            # branches historiques. Sans declaration, rien de ce qui precede ne change et
+            # le clone reste fidele au binaire C++.
+            if _profile is not None:
+                _ctx2 = {"theta": t2_, "theta_fc": p.get("thetacc2"), "thickness": z2,
+                         "conductivity": k2_, "k_sat": ks2, "sin_slope": sin_slope, "porosity": ths2,
+                         "theta_wp": p.get("thetapf2"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc2"),
+                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False)}
+                _ctx3 = {"theta": t3_, "theta_fc": p.get("thetacc3"), "thickness": z3,
+                         "conductivity": k3_, "k_sat": ks3, "sin_slope": sin_slope, "porosity": ths3,
+                         "theta_wp": p.get("thetapf3"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc3"),
+                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False)}
+                _zero = torch.zeros_like(q2_)
+                _q2 = _profile.total(2, "lateral", _ctx2)
+                q2_ = _zero if _q2 is None else _q2
+                _q3l = _profile.total(3, "lateral", _ctx3)
+                q3_lat_ = _zero if _q3l is None else _q3l
+                _q3 = _profile.total(3, "percolation", _ctx3)
+                q3_ = _zero if _q3 is None else _q3
+            q2_ = q2_ * throttle2
+            q3_lat_ = q3_lat_ * throttle3
+            # Porte de gel sur le drainage profond. Hydrotel le divise par deux des que le
+            # sol est gele, ce qui couvre la fonte : mesure du 2026-09-18 sur l'Outaouais,
+            # la teneur en eau de L3 culmine en avril mais la recharge y atteint son
+            # MINIMUM annuel, inversion qu'aucun autre terme de q3 ne peut produire. Le
+            # facteur est expose pour pouvoir juger la porte ; 0.5 == fidele.
+            q3_ = q3_ * throttle3 if _per_layer else torch.where(frozen, q3_ * p.get("l3_gel_facteur", 0.5), q3_)
+            # Gradient disponible sous le profil : 1 quand la nappe est loin, 0 quand elle
+            # affleure la base du sol. Absent du dictionnaire = clone fidele.
+            if "l3_gradient" in p:
+                q3_ = q3_ * p["l3_gradient"]
+            return q2_, q3_lat_, q3_
+
+        # SORTIES IMPLICITES (column.implicit_outflows, 2026-11-25). Le critere de Courant ne surveille que les couches 1 et 2 : un jour
+        # sans apport, la couche 3 avance d'une journee entiere en un seul sous-pas, et sa sortie laterale de Dupuit, dont le taux
+        # f K_sat sin(pente) / (L (theta_s - theta_fc)) atteint trois par jour sur un versant raide, depasse la capacite au champ puis
+        # s'eteint, un jour sur deux (R664). Le reglage ajoute a la jacobienne semi-implicite la derivee de chaque sortie propre a sa couche.
+        _implicit_out = settings.get("column.implicit_outflows")
         for _ in range(self.n_substep):                 # cap d'itérations (sécurité)
             k1 = _K1(t1); k2 = _K2(t2); k3 = _K3(t3)
             ps1 = _P1(t1); ps2 = _P2(t2); ps3 = _P3(t3)
@@ -389,45 +438,8 @@ class BV3C2Clone(torch.nn.Module):
                 k12 = interlayer_conductivity(k1, k2, _rule); k23 = interlayer_conductivity(k2, k3, _rule)
             qq12 = k12 * (2.0 * (ps2 - ps1) / (z1 + z2) + 1.0)
             qq23 = k23 * (2.0 * (ps3 - ps2) / (z2 + z3) + 1.0)
-            q2 = k2 * sin_slope * z2
-            # Couche 3 du clone : aucune sortie laterale, percolation lineaire en teneur en eau.
-            q3_lat = torch.zeros_like(q2)
-            q3 = krec * z3 * t3
-            # ── PROFIL DE SOL DECLARE (opt-in, 2026-09-20) ───────────────────
-            # Quand une section `[soil]` declare des processus par couche, elle REMPLACE
-            # les sorties calculees ci-dessus. Une couche sans processus declare n'a pas
-            # de flux : la declaration est complete, comme chez Raven, et non un ajout aux
-            # branches historiques. Sans declaration, rien de ce qui precede ne change et
-            # le clone reste fidele au binaire C++.
-            _profile = p.get("soil_profile")
-            if _profile is not None:
-                _ctx2 = {"theta": t2, "theta_fc": p.get("thetacc2"), "thickness": z2,
-                         "conductivity": k2, "k_sat": ks2, "sin_slope": sin_slope, "porosity": ths2,
-                         "theta_wp": p.get("thetapf2"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc2"),
-                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False)}
-                _ctx3 = {"theta": t3, "theta_fc": p.get("thetacc3"), "thickness": z3,
-                         "conductivity": k3, "k_sat": ks3, "sin_slope": sin_slope, "porosity": ths3,
-                         "theta_wp": p.get("thetapf3"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc3"),
-                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False)}
-                _zero = torch.zeros_like(q2)
-                _q2 = _profile.total(2, "lateral", _ctx2)
-                q2 = _zero if _q2 is None else _q2
-                _q3l = _profile.total(3, "lateral", _ctx3)
-                q3_lat = _zero if _q3l is None else _q3l
-                _q3 = _profile.total(3, "percolation", _ctx3)
-                q3 = _zero if _q3 is None else _q3
-            qq12 = qq12 * throttle; qq23 = qq23 * throttle2; q2 = q2 * throttle2
-            q3_lat = q3_lat * throttle3
-            # Porte de gel sur le drainage profond. Hydrotel le divise par deux des que le
-            # sol est gele, ce qui couvre la fonte : mesure du 2026-09-18 sur l'Outaouais,
-            # la teneur en eau de L3 culmine en avril mais la recharge y atteint son
-            # MINIMUM annuel, inversion qu'aucun autre terme de q3 ne peut produire. Le
-            # facteur est expose pour pouvoir juger la porte ; 0.5 == fidele.
-            q3 = q3 * throttle3 if _per_layer else torch.where(frozen, q3 * p.get("l3_gel_facteur", 0.5), q3)
-            # Gradient disponible sous le profil : 1 quand la nappe est loin, 0 quand elle
-            # affleure la base du sol. Absent du dictionnaire = clone fidele.
-            if "l3_gradient" in p:
-                q3 = q3 * p["l3_gradient"]
+            q2, q3_lat, q3 = _outflows(t2, t3, k2, k3)
+            qq12 = qq12 * throttle; qq23 = qq23 * throttle2
             # CalculeRuisselement (l.2191-2201) sur t1 COURANT : si t1 saturé,
             # pinf=0 → toute la pluie part en hortonien ; sinon pinf=min(prec,ks).
             omega1_sat = t1 >= (ths1 - 1e-4)
@@ -548,6 +560,14 @@ class BV3C2Clone(torch.nn.Module):
                     A[:, 1, 2] = -a23_3 / z2
                     A[:, 2, 1] = a23_2 / z3
                     A[:, 2, 2] = a23_3 / z3
+                    if _implicit_out:
+                        # Derivee de chaque sortie par rapport a la teneur en eau de sa couche, par la meme difference finie.
+                        dq2 = (_outflows(t2 + h, t3, _K2(t2 + h), k3)[0] - q2) / h
+                        _o3 = _outflows(t2, t3 + h, k2, _K3(t3 + h))
+                        dq3l = (_o3[1] - q3_lat) / h
+                        dq3p = (_o3[2] - q3) / h
+                        A[:, 1, 1] = A[:, 1, 1] - dq2 / z2
+                        A[:, 2, 2] = A[:, 2, 2] - (dq3l + dq3p) / z3
                     A = torch.nan_to_num(A, nan=0.0, posinf=0.0, neginf=0.0)
                     M = torch.eye(3, dtype=t1.dtype, device=t1.device).expand_as(A) - dtc.detach()[:, None, None] * A
                     Minv = torch.linalg.inv(M)
@@ -556,6 +576,11 @@ class BV3C2Clone(torch.nn.Module):
                 t1 = t1 + d[:, 0]
                 t2 = t2 + d[:, 1]
                 t3 = t3 + d[:, 2]
+                if _implicit_out:
+                    # Sorties comptees au point linearise, q + (dq / dtheta) d : exactement ce que le pas a retire a la couche, bilan ferme.
+                    q2 = q2 + dq2 * d[:, 1]
+                    q3_lat = q3_lat + dq3l * d[:, 2]
+                    q3 = q3 + dq3p * d[:, 2]
             else:
                 t1 = t1 + dtc * f1
                 t2 = t2 + dtc * f2
