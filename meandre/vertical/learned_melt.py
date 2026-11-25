@@ -39,3 +39,45 @@ class LearnedMelt(nn.Module):
         h = torch.tanh(x @ u.T + self.b.to(tmin.dtype))
         z = h @ nn.functional.softplus(self.raw_w).to(tmin.dtype) + self.c.to(tmin.dtype)
         return torch.exp(self.log_scale).to(tmin.dtype) * nn.functional.softplus(z)
+
+
+# Sonde de l'énergie de fonte (probe.melt_energy). Bornes des classes : température moyenne du jour (°C), rayonnement net (MJ/m²/j) ; les classes extrêmes sont ouvertes.
+PROBE_T_EDGES = tuple(-20.0 + 2.5 * k for k in range(15))
+PROBE_RN_EDGES = tuple(-5.0 + 2.5 * k for k in range(13))
+
+
+class MeltEnergyProbe(nn.Module):
+    """Sonde de gradient : où la perte demande-t-elle plus ou moins d'énergie de fonte.
+
+    Une énergie de fonte supplémentaire, constante par classe (mois, température moyenne, rayonnement net), nulle au départ, entre dans le bilan de chaleur du manteau comme le terme appris. Le gradient de la perte par rapport à chaque classe est cumulé sur tous les blocs et écrit dans un fichier npz à chaque passe arrière : un gradient positif dit que plus de fonte dans cette classe augmente la perte. Le nombre de jours-tronçons enneigés par classe est compté sur les passes avec gradient.
+    """
+
+    def __init__(self, output: str, unit_m_per_day: float = 1e-3) -> None:
+        super().__init__()
+        self.output = output
+        self.unit = unit_m_per_day
+        n = 12 * (len(PROBE_T_EDGES) + 1) * (len(PROBE_RN_EDGES) + 1)
+        self.snow_learn_probe = nn.Parameter(torch.zeros(n))
+        self.register_buffer("grad_sum", torch.zeros(n, dtype=torch.float64))
+        self.register_buffer("count", torch.zeros(n, dtype=torch.float64))
+        self.snow_learn_probe.register_hook(self._accumulate)
+
+    def _accumulate(self, g: Tensor) -> None:
+        import numpy as np
+        with torch.no_grad():
+            self.grad_sum += g.detach().to(torch.float64)
+        shape = (12, len(PROBE_T_EDGES) + 1, len(PROBE_RN_EDGES) + 1)
+        np.savez(self.output, grad=self.grad_sum.cpu().numpy().reshape(shape), count=self.count.cpu().numpy().reshape(shape), t_edges=np.array(PROBE_T_EDGES), rn_edges=np.array(PROBE_RN_EDGES), unit_m_per_day=self.unit)
+
+    def forward(self, tmin: Tensor, tmax: Tensor, radiation: Tensor, doy: Tensor, snow_mm: Tensor) -> Tensor:
+        """Énergie de fonte de la sonde, en m d'eau par jour, par nœud (nulle tant que la sonde n'apprend pas)."""
+        t_edges = torch.tensor(PROBE_T_EDGES, dtype=tmin.dtype, device=tmin.device)
+        rn_edges = torch.tensor(PROBE_RN_EDGES, dtype=tmin.dtype, device=tmin.device)
+        i_t = torch.bucketize(0.5 * (tmin + tmax), t_edges)
+        i_rn = torch.bucketize(radiation, rn_edges)
+        month = torch.clamp(torch.floor((doy - 1.0) / 30.44), 0, 11).to(torch.long).expand_as(i_t)
+        idx = (month * (len(PROBE_T_EDGES) + 1) + i_t) * (len(PROBE_RN_EDGES) + 1) + i_rn
+        if torch.is_grad_enabled():
+            with torch.no_grad():
+                self.count.index_add_(0, idx.reshape(-1), (snow_mm > 0).reshape(-1).to(torch.float64))
+        return self.unit * self.snow_learn_probe.to(tmin.dtype)[idx]

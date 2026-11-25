@@ -175,6 +175,11 @@ class HydrotelColumn(nn.Module):
         if settings.get("snow.learned_melt"):
             from meandre.vertical.learned_melt import LearnedMelt
             self.snow_learn_melt = LearnedMelt()
+        # Sonde de l'énergie de fonte (probe.melt_energy) : gradient de la perte par classe de mois, température et rayonnement.
+        self.snow_learn_probe = None
+        if settings.get("probe.melt_energy"):
+            from meandre.vertical.learned_melt import MeltEnergyProbe
+            self.snow_learn_probe = MeltEnergyProbe(settings.get("probe.melt_energy"))
         self.frost = Rankinen(frost_intervalle, frost_temp_ini, frost_threshold, frost_fs,
                               frost_kt, frost_cs, frost_cice, pas_de_temps=24)
         # compile_soil : torch.compile du sol, le seul poste qui compte. Le temps
@@ -1130,6 +1135,9 @@ class HydrotelColumn(nn.Module):
         if self.snow_learn_melt is not None:
             # Rayonnement net (MJ/m²/j), vent (m/s), pression de vapeur (kPa), tels que forward les reçoit.
             _extra_melt = self.snow_learn_melt(tmin, tmax, Rn, u2, ea)
+        if self.snow_learn_probe is not None:
+            _probe = self.snow_learn_probe(tmin, tmax, Rn, doy_t, state.snow.get("couvert_nival_mm", torch.zeros_like(tmin)))
+            _extra_melt = _probe if _extra_melt is None else _extra_melt + _probe
         apport, snow_new = self.snow(tmin, tmax, rain, snow_part, doy_t, state.snow, ps, sw_in=sw_in, extra_melt_m=_extra_melt)
 
         # ── SUBLIMATION du manteau (opt-in, R32, 2026-08-22) ─────────────────
