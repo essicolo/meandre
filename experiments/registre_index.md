@@ -607,4 +607,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R662 | 2026-11-25 | ÉTABLI | perte | Années de sélection prises dans la période d'entraînement (`trainer.selection_years`, commit 990b5de)
 - R663 | 2026-11-25 | OUVERT | neige-gel | Le gradient de la perte par rapport à l'énergie de fonte, sur une époque provinciale, vient à 95 % d'un seul tronçon de tête gaspésien (GASP n°1802, 0,64 km²...
 - R664 | 2013-12-08 | ÉTABLI | sol | Sur le modèle du 21 novembre, la norme du gradient de la perte avant coupure vaut 0,031 en médiane par bloc et jusqu'à 92 248 pour trois blocs de début d'hiver
-- R665 | 2026-11-25 | OUVERT | sol | L'oscillation de la couche 3 du tronçon GASP n°1802 vient de l'écoulement latéral de Dupuit traité explicitement sur un sous-pas d'une journée
+- R665 | 2026-11-25 | ÉTABLI | sol | L'oscillation de la couche 3 du tronçon GASP n°1802 vient de l'écoulement latéral de Dupuit traité explicitement sur un sous-pas d'une journée
