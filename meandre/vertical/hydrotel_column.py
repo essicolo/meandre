@@ -179,7 +179,7 @@ class HydrotelColumn(nn.Module):
         self.snow_learn_probe = None
         if settings.get("probe.melt_energy"):
             from meandre.vertical.learned_melt import MeltEnergyProbe
-            self.snow_learn_probe = MeltEnergyProbe(settings.get("probe.melt_energy"))
+            self.snow_learn_probe = MeltEnergyProbe(settings.get("probe.melt_energy"), per_node_day=settings.get("probe.melt_energy_node_day"))
         self.frost = Rankinen(frost_intervalle, frost_temp_ini, frost_threshold, frost_fs,
                               frost_kt, frost_cs, frost_cice, pas_de_temps=24)
         # compile_soil : torch.compile du sol, le seul poste qui compte. Le temps

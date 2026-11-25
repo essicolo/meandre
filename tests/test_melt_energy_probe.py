@@ -46,3 +46,21 @@ def test_probe_is_neutral_and_its_gradient_says_where_melt_raises_the_loss(tmp_p
     g = np.load(out)
     assert list(g["block_start"]) == [5]
     assert np.array_equal(g["block_grad"][0], g["grad"])
+
+
+def test_node_day_variant_points_to_the_day_and_the_reach(tmp_path):
+    """Variante par jour et par tronçon : la case la plus forte est le jour et le tronçon où l'énergie ajoutée touche la perte."""
+    out = tmp_path / "sonde.npz"
+    probe = MeltEnergyProbe(str(out), per_node_day=True).double()
+    one = torch.ones(N, dtype=torch.float64)
+    total = 0.0
+    for d in range(3):
+        e = probe(-2.0 * one, 6.0 * one, 12.0 * one, torch.tensor(80.0 + d, dtype=torch.float64), one)
+        weight = torch.zeros(N, dtype=torch.float64)
+        weight[1] = 1.0 if d == 2 else 0.0
+        total = total + (e * weight).sum()
+    total.backward()
+    probe.record_block(0)
+    g = np.load(out)
+    assert int(g["top_day"][0]) == 82 and int(g["top_node"][0]) == 1
+    assert g["top_grad"][0] > 0 and float(g["node_total"].sum()) == float(g["top_grad"][0])

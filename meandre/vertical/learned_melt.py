@@ -51,10 +51,13 @@ class MeltEnergyProbe(nn.Module):
     Une énergie de fonte supplémentaire, constante par classe (mois, température moyenne, rayonnement net), nulle au départ, entre dans le bilan de chaleur du manteau comme le terme appris. Le gradient de la perte par rapport à chaque classe est cumulé sur tous les blocs et écrit dans un fichier npz à chaque passe arrière : un gradient positif dit que plus de fonte dans cette classe augmente la perte. Le nombre de jours-tronçons enneigés par classe est compté sur les passes avec gradient.
     """
 
-    def __init__(self, output: str, unit_m_per_day: float = 1e-3) -> None:
+    def __init__(self, output: str, unit_m_per_day: float = 1e-3, per_node_day: bool = False) -> None:
         super().__init__()
         self.output = output
         self.unit = unit_m_per_day
+        # Variante par jour de l'année et par tronçon (probe.melt_energy_node_day), créée au premier appel : situe un gradient isolé.
+        self.per_node_day = per_node_day
+        self.snow_learn_probe_node_day = None
         n = 12 * (len(PROBE_T_EDGES) + 1) * (len(PROBE_RN_EDGES) + 1)
         self.snow_learn_probe = nn.Parameter(torch.zeros(n))
         self.register_buffer("grad_sum", torch.zeros(n, dtype=torch.float64))
@@ -82,7 +85,13 @@ class MeltEnergyProbe(nn.Module):
         import numpy as np
         shape = (12, len(PROBE_T_EDGES) + 1, len(PROBE_RN_EDGES) + 1)
         blocks = np.array(self.block_grad).reshape((-1,) + shape) if self.block_grad else np.zeros((0,) + shape)
-        np.savez(self.output, grad=self.grad_sum.cpu().numpy().reshape(shape), count=self.count.cpu().numpy().reshape(shape), t_edges=np.array(PROBE_T_EDGES), rn_edges=np.array(PROBE_RN_EDGES), unit_m_per_day=self.unit, block_start=np.array(self.block_start, dtype=np.int64), block_grad=blocks)
+        extra = {}
+        if getattr(self, "grad_node_day", None) is not None:
+            # Les cent cases (jour de l'année, tronçon) au plus fort gradient, et les totaux par tronçon et par jour.
+            g = self.grad_node_day
+            top = torch.topk(g.abs().reshape(-1), k=min(100, g.numel()))
+            extra = {"top_day": (top.indices // g.shape[1]).cpu().numpy() + 1, "top_node": (top.indices % g.shape[1]).cpu().numpy(), "top_grad": g.reshape(-1)[top.indices].cpu().numpy(), "node_total": g.abs().sum(0).cpu().numpy(), "day_total": g.abs().sum(1).cpu().numpy()}
+        np.savez(self.output, grad=self.grad_sum.cpu().numpy().reshape(shape), count=self.count.cpu().numpy().reshape(shape), t_edges=np.array(PROBE_T_EDGES), rn_edges=np.array(PROBE_RN_EDGES), unit_m_per_day=self.unit, block_start=np.array(self.block_start, dtype=np.int64), block_grad=blocks, **extra)
 
     def forward(self, tmin: Tensor, tmax: Tensor, radiation: Tensor, doy: Tensor, snow_mm: Tensor) -> Tensor:
         """Énergie de fonte de la sonde, en m d'eau par jour, par nœud (nulle tant que la sonde n'apprend pas)."""
@@ -95,4 +104,16 @@ class MeltEnergyProbe(nn.Module):
         if torch.is_grad_enabled():
             with torch.no_grad():
                 self.count.index_add_(0, idx.reshape(-1), (snow_mm > 0).reshape(-1).to(torch.float64))
-        return self.unit * self.snow_learn_probe.to(tmin.dtype)[idx]
+        out = self.unit * self.snow_learn_probe.to(tmin.dtype)[idx]
+        if self.per_node_day:
+            if self.snow_learn_probe_node_day is None:
+                self.snow_learn_probe_node_day = nn.Parameter(torch.zeros(366, tmin.shape[-1], device=tmin.device))
+                self.snow_learn_probe_node_day.register_hook(self._accumulate_node_day)
+                self.register_buffer("grad_node_day", torch.zeros(366, tmin.shape[-1], device=tmin.device, dtype=torch.float64))
+            day = torch.clamp(doy.to(torch.long) - 1, 0, 365).reshape(-1)[0]
+            out = out + self.unit * self.snow_learn_probe_node_day[day].to(tmin.dtype)
+        return out
+
+    def _accumulate_node_day(self, g: Tensor) -> None:
+        with torch.no_grad():
+            self.grad_node_day += g.detach().to(torch.float64)
