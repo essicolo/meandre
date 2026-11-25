@@ -1169,6 +1169,7 @@ class Trainer:
         # Nash-Sutcliffe portent sur la séquence CONTINUE et non sur un bloc de 45 jours
         # (voir la note dans loss.py).
         _steps_per_block = settings.get("trainer.step_per_block")
+        self._block_norms: list[tuple[int, float]] = []
         if settings.get("debug.nan_level") == "2" and not torch.is_anomaly_enabled():
             # NIVEAU 2 : mode anomalie pose des la passe AVANT, seul moyen d'obtenir la
             # ligne de code qui cree le tenseur fautif. Le niveau 1 ne nomme que
@@ -1953,7 +1954,9 @@ class Trainer:
                         print(f"[train] bloc {n_chunks} (t={t_start}) : aucune donnee, pas "
                               f"d'optimisation SAUTE ({_n_empty} bloc(s) jusqu'ici)", flush=True)
                 elif _steps_per_block and not _corrupt:
-                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
+                    _norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
+                    # Norme du gradient avant la coupure, par bloc : un bloc dont la norme depasse de loin les autres oriente seul son pas (R663).
+                    self._block_norms.append((int(t_start), float(_norm)))
                     self.optimizer.step()
                     self.optimizer.zero_grad()
             elif not loss_chunk.requires_grad and loss_chunk.item() == 0.0:
@@ -1980,6 +1983,12 @@ class Trainer:
             del Q_chunk, loss_chunk
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+
+        if self._block_norms:
+            # Normes du gradient avant la coupure : mediane et les trois blocs les plus forts, par leur premier jour (indice du forcage).
+            _nv = sorted(n_ for _, n_ in self._block_norms)
+            _top = sorted(self._block_norms, key=lambda x: -x[1])[:3]
+            print(f"[gradient] norme par bloc avant coupure : mediane {_nv[len(_nv) // 2]:.3g}, maximum {_nv[-1]:.3g} ; blocs les plus forts (premier jour, norme) : {_top}", flush=True)
 
         # Cache end-of-train state so _val_epoch can start from
         # the realistic state (after train period forward pass) instead of
