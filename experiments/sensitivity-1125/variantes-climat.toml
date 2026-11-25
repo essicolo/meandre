@@ -1,0 +1,28 @@
+# Sensibilité du modèle du 21 novembre au forçage (2026-11-25) : précipitation multipliée, température décalée sur toute la période (pression de vapeur à humidité relative constante), mesurée sur les débits 2022-2024.
+
+[[variant]]
+name = "base"
+
+[[variant]]
+name = "P-x0.9"
+forcing = { precip_factor = 0.9 }
+
+[[variant]]
+name = "P-x1.1"
+forcing = { precip_factor = 1.1 }
+
+[[variant]]
+name = "T-plus1"
+forcing = { temp_offset = 1.0 }
+
+[[variant]]
+name = "T-plus2"
+forcing = { temp_offset = 2.0 }
+
+[[variant]]
+name = "T-plus3"
+forcing = { temp_offset = 3.0 }
+
+[[variant]]
+name = "P-x1.1-T-plus2"
+forcing = { precip_factor = 1.1, temp_offset = 2.0 }
