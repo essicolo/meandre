@@ -30,7 +30,7 @@ mkdir -p "$TRAVAIL/meandre/journaux" "$TRAVAIL/meandre/points-de-reprise"
 mapfile -t LIGNES < <(grep -vE '^\s*(#|$)' "$TACHES_F")
 read -r CONFIG POINT REGION TAG RESTE <<< "${LIGNES[$SLURM_ARRAY_TASK_ID]}"
 GRAINE=7
-POINT=${POINT//{PROJET}/$PROJET}
+POINT=${POINT//\{PROJET\}/$PROJET}
 exec > "$TRAVAIL/meandre/journaux/territoire$TAG-$SLURM_ARRAY_JOB_ID.log" 2>&1
 echo "tache $SLURM_ARRAY_TASK_ID : $CONFIG graine $GRAINE etiquette $TAG $RESTE ; code $(git -C "$RACINE" rev-parse --short HEAD)"
 
