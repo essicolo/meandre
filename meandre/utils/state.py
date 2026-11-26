@@ -63,6 +63,10 @@ class HydroState:
     uh_s2: Tensor | None = None
     uh_s3: Tensor | None = None
     uh_s4: Tensor | None = None
+    # Départ à froid : vrai pour l'état fabriqué par `zeros`, faux pour tout état issu d'une simulation.
+    # La simulation y pose les états de départ déclarés (nappe de groundwater.initial_depth_table) ;
+    # un état repris d'une mise en régime ou d'un bloc précédent n'est jamais réinitialisé.
+    cold: bool = False
 
     def __post_init__(self) -> None:
         if self.cold_content is None:
@@ -147,6 +151,7 @@ class HydroState:
             T_water=torch.full((n_nodes,), 10.0, device=device),
             cold_content=z.clone(),
             gdd_cum=z.clone(),
+            cold=True,
         )
 
     @classmethod

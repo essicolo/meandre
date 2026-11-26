@@ -126,6 +126,7 @@ river_depth_m = 5
 reference_head_m = 2
 extinction_depth_m = 6
 extraction_fraction = 0.15
+# initial_depth_table = "{DERIVES}/auxiliaires/nappe-depart.parquet" # profondeur de depart de la nappe par troncon, extraite par python -m meandre.run.water_table_start ; absente, depart a froid (stock nul)
 
 [spatial]
 no_latent_codes = true

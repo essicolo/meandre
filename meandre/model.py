@@ -513,6 +513,11 @@ class HydroModel(nn.Module):
             self.vertical_column.setup_simulate(
                 spatial_params, territorial, node_coords, state,
                 continue_state=continue_state)
+            # NAPPE DE DEPART (groundwater.initial_depth_table, 2026-11-26) : seul un depart a froid la recoit ; un etat
+            # repris d'une mise en regime ou d'un bloc precedent garde son stock.
+            if state.cold and not continue_state and settings.get("groundwater.initial_depth_table"):
+                import dataclasses
+                state = dataclasses.replace(state, S_gw=self.vertical_column.initial_water_table_storage(node_coords, state.S_gw), cold=False)
         # Constante de transfert de Muskingum, en secondes. Ses BORNES sont le levier
         # (MEANDRE_KMUSK="min,max,init", cf field_network) : le troncon median mesure 2.9
         # a 3.5 km, parcouru en une heure a 1 m/s, alors que la borne inferieure par

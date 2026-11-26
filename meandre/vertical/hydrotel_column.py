@@ -74,6 +74,25 @@ def hillslope_length_at(node_coords):
     keys = np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)
     return torch.tensor([table.get(k, median) for k in keys.tolist()], dtype=torch.float32)
 
+_INITIAL_DEPTH_CACHE: dict = {}
+
+
+def initial_water_table_depth_at(node_coords):
+    """Profondeur de départ de la nappe (m) de chaque troncon, lue dans groundwater.initial_depth_table et appariee aux
+    coordonnees [lon, lat] arrondies a 1e-4 degre ; NaN pour un troncon absent de la table."""
+    import numpy as np
+    import pandas as pd
+    path = os.path.expandvars(str(settings.get("groundwater.initial_depth_table")).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
+    if path not in _INITIAL_DEPTH_CACHE:
+        t = pd.read_parquet(path, columns=["lon", "lat", "water_table_depth_m"])
+        keys = (np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)).tolist()
+        _INITIAL_DEPTH_CACHE[path] = dict(zip(keys, t["water_table_depth_m"].tolist()))
+    table = _INITIAL_DEPTH_CACHE[path]
+    c = node_coords.detach().cpu().double().numpy()
+    keys = (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist()
+    return torch.tensor([table.get(k, float("nan")) for k in keys], dtype=torch.float64)
+
+
 _ROCK_CACHE: dict = {}
 
 
@@ -991,6 +1010,22 @@ class HydrotelColumn(nn.Module):
             # (2026-10-04). Avant, ces termes s'eteignaient silencieusement dans toute
             # simulation sans diagnostics, dont l'evaluation du pilote regional.
             diag=(diag if return_diagnostics else {k: diag[k] for k in ("etp", "etp_eau", "apport", "ruiss_eau_mm", "ruiss_declare_mm") if k in diag}))
+
+    def initial_water_table_storage(self, node_coords, storage):
+        """Stock de nappe (mm) d'un départ à froid tiré de groundwater.initial_depth_table : S = (z_riv − z) × 1000 × Sy,
+        l'inverse exact de la profondeur que la colonne relit chaque jour. Un troncon absent de la table garde `storage`."""
+        if self._water_table is None:
+            raise ValueError("groundwater.initial_depth_table demande la nappe libre (groundwater.water_table)")
+        p = self._water_table
+        depth = initial_water_table_depth_at(node_coords).to(device=storage.device)
+        sy = torch.full_like(depth, p["sy"]) if getattr(self, "_rock_porosity", None) is None else self._rock_porosity.to(depth)
+        known = torch.isfinite(depth)
+        if not getattr(self, "_initial_depth_reported", False):
+            print(f"[nappe] depart lu dans {settings.get('groundwater.initial_depth_table')} : {int(known.sum())} troncons sur {depth.numel()}, "
+                  f"profondeur moyenne {float(depth[known].mean()) if bool(known.any()) else float('nan'):.2f} m ; les autres partent a froid", flush=True)
+            self._initial_depth_reported = True
+        start = ((p["z_riv"] - torch.where(known, depth, torch.zeros_like(depth))) * 1000.0 * sy).to(storage.dtype)
+        return torch.where(known, start, storage)
 
     def enable_free_water_table(self, sy=0.05, k_b=2.0e-3, z_riv=8.0, h_ref=4.0, e_frac=0.35,
                             z_ext=9.0, exponent=2.0, n_substep=None, coupling=None, learned=None):
