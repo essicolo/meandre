@@ -652,6 +652,18 @@ class HydrotelColumn(nn.Module):
                      z11=z11, z22=z22, z33=z33, classes=et_classes, K_c=kc, class_names=list(self._pheno_names))
         if settings.get("column.root_zone_stress") == "layered":
             p_etr["layered"] = ((fc2, wp2), (sp.theta_fc_3, wp3))
+        # STRESS EN POTENTIEL MATRICIEL (column.water_stress = matric, 2026-11-26) : succion de chaque couche par sa courbe de van Genuchten, loi en S de van Genuchten (1987), compensation de Jarvis (1989).
+        _water_stress = settings.get("column.water_stress")
+        if _water_stress == "matric":
+            if settings.get("column.retention") != "van_genuchten":
+                raise ValueError("column.water_stress = 'matric' demande column.retention = 'van_genuchten'")
+            _wc = float(settings.get("column.water_stress_compensation"))
+            if not 0.0 < _wc <= 1.0:
+                raise ValueError(f"column.water_stress_compensation doit etre dans ]0, 1] : {_wc}")
+            p_etr["matric"] = {"layers": tuple((_ths, p_soil[f"vg_n{_i}"], p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"]) for _i, _ths in ((1, sp.porosity_1), (2, sp.porosity_2), (3, sp.porosity_3))),
+                               "psi50": float(settings.get("column.water_stress_psi50_m")), "shape": float(settings.get("column.water_stress_shape")), "compensation": _wc}
+        elif _water_stress != "available_water":
+            raise ValueError(f"column.water_stress inconnu : {_water_stress}")
 
         # milieu humide isolé : actif SI le territorial porte la géométrie par nœud
         # (wet_a_raw). Sinon None (colonne sol seul, ex SLSO). Masqué + sûr gradient.
@@ -1321,7 +1333,7 @@ class HydrotelColumn(nn.Module):
         e1, e2, e3 = calcule_etr(state.theta1, state.theta2, state.theta3,
                                  etp_classes, roots, leaves, pe["thetacc"], pe["thetapf"],
                                  pe["alpha"], pe["z11"], pe["z22"], pe["z33"], pe["des"], pe["coef_assech"],
-                                 layered=pe.get("layered"))
+                                 layered=pe.get("layered"), matric=pe.get("matric"))
 
         # 5. bilan sol BV3C2 (porte gel via prof_gel_cm + couvert nival)
         cover_mm = snow_new["couvert_nival_mm"]
