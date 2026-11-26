@@ -87,6 +87,17 @@ def calcul_milieu_humide_isole(wet_vol, apport_mm, evp_mm, prod_mm, hru_ha, wet_
     wetev = torch.where(negsep, wetev + wetsep, wetev)
     wetsep = torch.where(negsep, torch.zeros_like(wetsep), wetsep)
 
+    # SORTIE CONTINUE (wetland.outflow_law = continuous, 2026-11-25) : surverse de ce qui depasse le volume maximal, puis drainage
+    # du reste au-dessus du niveau normal sur c_prod ; continue et croissante en volume, la loi du C++ chutant au passage du maximum.
+    from meandre.utils import settings as _settings
+    if _settings.get("wetland.outflow_law") == "continuous":
+        overflow = torch.clamp(wet_vol - wetmxvol, min=0.0)
+        kept = wet_vol - overflow
+        drainage = torch.clamp(kept - wetnvol, min=0.0) / c_prod
+        wetflwo = overflow + drainage
+        wet_vol = kept - drainage
+        wetprod_mm = wetflwo / (hru_ha * 10.0) + wetsep / (hru_ha * 10.0)
+        return wet_vol, wetsep, wetflwi, wetflwo, wetprod_mm, wetev
     # débordement / relâche (l.1502-1514)
     above = wet_vol > wetnvol
     under_max = wet_vol <= wetmxvol
