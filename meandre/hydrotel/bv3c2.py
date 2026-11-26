@@ -358,6 +358,20 @@ class BV3C2Clone(torch.nn.Module):
             throttle3 = torch.where(frozen, torch.clamp(1.0 - _gate_amp * _share3, 0.0, 1.0), torch.ones_like(t1))
         else:
             throttle2 = throttle3 = throttle
+        # IMPEDANCE DE LA GLACE (column.frozen_conductivity = ice_impedance, 2026-11-25) : la glace des pores reduit la conductivite de
+        # chaque couche, K · 10^(−Ω F_glace), F_glace = part gelee de la couche × θ/θs (Hansson et al. 2004 ; Swenson et al. 2012).
+        # Les portes du clone (seuil de neige, amplitude, facteur 0,5 du drainage profond) sont neutralisees.
+        _ice = settings.get("column.frozen_conductivity") == "ice_impedance"
+        if _ice:
+            _omega = float(settings.get("column.ice_impedance_omega"))
+            _d_m = frozen_depth_cm / 100.0
+            _shares = (torch.clamp(_d_m / z1, 0.0, 1.0), torch.clamp((_d_m - z1) / z2, 0.0, 1.0), torch.clamp((_d_m - z1 - z2) / z3, 0.0, 1.0))
+            _imp = tuple(torch.pow(10.0, -_omega * _s * torch.clamp(_th / torch.clamp(_ths, min=1e-6), 0.0, 1.0)) for _s, _th, _ths in zip(_shares, (t1, t2, t3), (ths1, ths2, ths3)))
+            throttle = throttle2 = throttle3 = torch.ones_like(t1)
+            frozen = torch.zeros_like(frozen)
+            _per_layer = True
+        elif settings.get("column.frozen_conductivity") != "gate":
+            raise ValueError(f"column.frozen_conductivity inconnu : {settings.get('column.frozen_conductivity')}")
         tr = torch.full_like(t1, DT_H)                  # temps restant (h) par nœud
         fdtcmin = DT_H / (24.0 * 60.0 * 60.0 * 1000.0)  # _fDTCMin C++ (l.744)
 
@@ -382,6 +396,12 @@ class BV3C2Clone(torch.nn.Module):
             _P2 = lambda t: campbell_psi(t, ths2, psis2, b2, p["omegpi2"], p["mm2"], p["nn2"])
             _P3 = lambda t: campbell_psi(t, ths3, psis3, b3, p["omegpi3"], p["mm3"], p["nn3"])
 
+        if _ice:
+            _scaled = lambda fn, i: (lambda x: fn(x) * i)
+            _K1, _K2, _K3 = _scaled(_K1, _imp[0]), _scaled(_K2, _imp[1]), _scaled(_K3, _imp[2])
+            if _KS1 is not None:
+                _KS1, _KS2, _KS3 = _scaled(_KS1, _imp[0]), _scaled(_KS2, _imp[1]), _scaled(_KS3, _imp[2])
+        _ks2_flow, _ks3_flow = (ks2 * _imp[1], ks3 * _imp[2]) if _ice else (ks2, ks3)
         # Conductivite entre couches (column.interlayer_conductivity) : max du clone, moyenne harmonique ou geometrique.
         _rule = settings.get("column.interlayer_conductivity")
         _path = _rule == "suction_path"
@@ -406,12 +426,12 @@ class BV3C2Clone(torch.nn.Module):
             # le clone reste fidele au binaire C++.
             if _profile is not None:
                 _ctx2 = {"theta": t2_, "theta_fc": p.get("thetacc2"), "thickness": z2,
-                         "conductivity": k2_, "k_sat": ks2, "sin_slope": sin_slope, "porosity": ths2,
+                         "conductivity": k2_, "k_sat": _ks2_flow, "sin_slope": sin_slope, "porosity": ths2,
                          "theta_wp": p.get("thetapf2"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc2"),
                          "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False),
                          "hydrostatic": p.get("hydrostatic2")}
                 _ctx3 = {"theta": t3_, "theta_fc": p.get("thetacc3"), "thickness": z3,
-                         "conductivity": k3_, "k_sat": ks3, "sin_slope": sin_slope, "porosity": ths3,
+                         "conductivity": k3_, "k_sat": _ks3_flow, "sin_slope": sin_slope, "porosity": ths3,
                          "theta_wp": p.get("thetapf3"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc3"),
                          "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False),
                          "hydrostatic": p.get("hydrostatic3")}
@@ -469,6 +489,8 @@ class BV3C2Clone(torch.nn.Module):
                 pinf = torch.where(omega1_sat, torch.zeros_like(prec), infil_cap)
             else:
                 pinf = torch.where(frozen | omega1_sat, torch.zeros_like(prec), torch.minimum(prec, ks1))
+            if _ice:
+                pinf = torch.where(omega1_sat, torch.zeros_like(prec), torch.minimum(prec, ks1 * _imp[0]))
             ruis_rate = torch.clamp(prec - pinf, min=0.0)   # m/h (hortonien)
             # ── dtc FIDÈLE C++ (l.1925-2034) : flux relatifs, test Courant, dtcTemp
             # quantifié pas/(iVal+1|+2) en min avec l'échelle {48,288,1152}. ──
