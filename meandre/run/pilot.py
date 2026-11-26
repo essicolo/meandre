@@ -1702,7 +1702,8 @@ if os.environ.get("ETL_DUMP_REACH"):
                                # Elle se compare en ANOMALIES, l'elevation absolue demandant
                                # l'altitude du lit, donc c'est la serie mensuelle qui sert.
                                ("water_depth_m", "profondeur_eau", False),
-                               ("etr_mh", "etr_mh", True)):
+                               ("etr_mh", "etr_mh", True),
+                               ("capillary_rise", "remontee_capillaire", True)):
         _v = getattr(_dg_r, _att, None) if _dg_r is not None else None
         if _v is None or not hasattr(_v, "shape") or _v.shape[-1:] != (n_nodes,):
             continue

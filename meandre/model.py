@@ -594,7 +594,7 @@ class HydroModel(nn.Module):
                              # profond ne change plus rien. On ne pouvait meme pas
                              # verifier si le front simule est realiste (2026-08-27).
                              "prof_gel_cm", "temps_non_traite",
-                             "profondeur_nappe_m", "etr_nappe", "gw_withdrawal_mm", "layer3_lateral")}
+                             "profondeur_nappe_m", "etr_nappe", "capillary_rise_mm", "gw_withdrawal_mm", "layer3_lateral")}
             if return_diagnostics else {}
         )
         # Lake storage state (m3); only allocated when lake nodes exist.
@@ -873,7 +873,7 @@ class HydroModel(nn.Module):
                 step["etr"] = vc_out.diag["etr"]
                 step["snowmelt"] = vc_out.diag["snowmelt"]
                 for _k in ("etr_mh_mm", "wet_vol_mm", "subl_mm", "prof_gel_cm", "temps_non_traite",
-                           "profondeur_nappe_m", "etr_nappe", "gw_withdrawal_mm", "layer3_lateral"):
+                           "profondeur_nappe_m", "etr_nappe", "capillary_rise_mm", "gw_withdrawal_mm", "layer3_lateral"):
                     # La colonne nomme `untreated_time` ce que le fichier de sortie nomme `temps_non_traite` : depuis le
                     # renommage du 2026-10-28 ce diagnostic n'etait plus collecte (corrige le 2026-11-18).
                     # De meme, la colonne publie `frost_depth_cm` ce que la sortie nomme `prof_gel_cm` : la profondeur de gel n'etait plus collectee (corrige le 2026-11-24).
@@ -1011,6 +1011,7 @@ class HydroModel(nn.Module):
             untreated_time=stack_diagnostic("temps_non_traite"),
             water_table_depth=stack_diagnostic("profondeur_nappe_m"),
             etr_water_table=stack_diagnostic("etr_nappe"),
+            capillary_rise=stack_diagnostic("capillary_rise_mm"),
             gw_withdrawal=stack_diagnostic("gw_withdrawal_mm"),
             q_lateral=stack_diagnostic("q_lateral"),
             q_upstream=stack_diagnostic("q_upstream"),
