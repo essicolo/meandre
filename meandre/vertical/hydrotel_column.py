@@ -856,7 +856,13 @@ class HydrotelColumn(nn.Module):
         sw_in = enriched[:, self.sw_channel] if self.sw_channel is not None else None
         # Facteur de gradient pour le drainage profond, lu sur la nappe de la veille.
         self._l3_gradient = None
-        if self._water_table is not None and self._water_table.get("coupling", 0.0) > 0.0:
+        self._water_table_distance = None
+        if self._water_table is not None and settings.get("groundwater.deep_drainage_gradient") == "darcy":
+            _p = self._water_table
+            _z_previous_day = _p["z_riv"] - state.S_gw / (1000.0 * (_p["sy"] if getattr(self, "_rock_porosity", None) is None else self._rock_porosity))
+            _soil = self._static["soil"]
+            self._water_table_distance = _z_previous_day - (_soil["z1"] + _soil["z2"] + 0.5 * _soil["z3"])
+        elif self._water_table is not None and self._water_table.get("coupling", 0.0) > 0.0:
             _p = self._water_table
             _z_previous_day = _p["z_riv"] - state.S_gw / (1000.0 * (_p["sy"] if getattr(self, "_rock_porosity", None) is None else self._rock_porosity))
             # Profondeur de la base du sol, sous laquelle la nappe doit se tenir pour que
@@ -1373,6 +1379,9 @@ class HydrotelColumn(nn.Module):
         if getattr(self, "_l3_gradient", None) is not None:
             pso = dict(pso)
             pso["l3_gradient"] = self._l3_gradient
+        if getattr(self, "_water_table_distance", None) is not None:
+            pso = dict(pso)
+            pso["water_table_distance_m"] = self._water_table_distance
         ps_surf, ph, pb, rech, (t1, t2, t3), sdiag = self.soil(
             state.theta1, state.theta2, state.theta3, apport, etp, frost_depth_cm, cover_mm, pso,
             etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water)

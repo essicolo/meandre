@@ -454,6 +454,10 @@ class BV3C2Clone(torch.nn.Module):
             # affleure la base du sol. Absent du dictionnaire = clone fidele.
             if "l3_gradient" in p:
                 q3_ = q3_ * p["l3_gradient"]
+            if p.get("water_table_distance_m") is not None:
+                # Darcy entre le milieu de la couche 3 (succion s3) et la nappe (pression nulle) a la distance d (groundwater.deep_drainage_gradient = darcy).
+                _d = p["water_table_distance_m"]
+                q3_ = q3_ * torch.clamp((_d - _P3(t3_)) / torch.clamp(_d, min=1e-3), 0.0, 1.0)
             return q2_, q3_lat_, q3_
 
         # SORTIES IMPLICITES (column.implicit_outflows, 2026-11-25). Le critere de Courant ne surveille que les couches 1 et 2 : un jour
