@@ -408,11 +408,13 @@ class BV3C2Clone(torch.nn.Module):
                 _ctx2 = {"theta": t2_, "theta_fc": p.get("thetacc2"), "thickness": z2,
                          "conductivity": k2_, "k_sat": ks2, "sin_slope": sin_slope, "porosity": ths2,
                          "theta_wp": p.get("thetapf2"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc2"),
-                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False)}
+                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False),
+                         "hydrostatic": p.get("hydrostatic2")}
                 _ctx3 = {"theta": t3_, "theta_fc": p.get("thetacc3"), "thickness": z3,
                          "conductivity": k3_, "k_sat": ks3, "sin_slope": sin_slope, "porosity": ths3,
                          "theta_wp": p.get("thetapf3"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc3"),
-                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False)}
+                         "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False),
+                         "hydrostatic": p.get("hydrostatic3")}
                 _zero = torch.zeros_like(q2_)
                 _q2 = _profile.total(2, "lateral", _ctx2)
                 q2_ = _zero if _q2 is None else _q2

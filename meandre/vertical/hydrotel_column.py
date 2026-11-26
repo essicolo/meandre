@@ -491,6 +491,16 @@ class HydrotelColumn(nn.Module):
             for _i, (_ths, _fc, _wp) in enumerate(((sp.porosity_1, sp.theta_fc_1, sp.theta_wp_1), (sp.porosity_2, fc2, wp2), (sp.porosity_3, sp.theta_fc_3, wp3)), start=1):
                 _thr, _alpha = vg_through(_ths, _fc, _wp, sp.vg_n)
                 p_soil[f"vg_n{_i}"], p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"] = sp.vg_n, _thr, _alpha
+        # TRANSMISSIVITE D'EQUILIBRE HYDROSTATIQUE (column.lateral_transmissivity = hydrostatic, 2026-11-25) : tables par couche,
+        # calculees une fois par simulation sur les parametres du champ, lues a chaque sous-pas par BASE_DUPUIT.
+        if settings.get("column.lateral_transmissivity") == "hydrostatic":
+            if settings.get("column.retention") != "van_genuchten":
+                raise ValueError("column.lateral_transmissivity = 'hydrostatic' demande column.retention = 'van_genuchten'")
+            from meandre.vertical.hydrostatic import table as _hydrostatic_table
+            for _i, (_z, _ths, _ks) in ((2, (sp.Z2, sp.porosity_2, sp.K_sat_2 / 24.0)), (3, (sp.Z3, sp.porosity_3, sp.K_sat_3 / 24.0))):
+                p_soil[f"hydrostatic{_i}"] = _hydrostatic_table(_z, _ths, p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"], p_soil[f"vg_n{_i}"], _ks) + (_ks,)
+        elif settings.get("column.lateral_transmissivity") != "field_capacity":
+            raise ValueError(f"column.lateral_transmissivity inconnu : {settings.get('column.lateral_transmissivity')}")
         # PROFIL DE SOL DECLARE (2026-09-20). Quand une section `[soil]` a ete lue, elle
         # REMPLACE les branches historiques ci-dessous : la declaration est complete. Les
         # capacites au champ des couches 2 et 3 vivent dans le champ spatial et non dans le

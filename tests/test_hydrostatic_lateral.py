@@ -1,0 +1,77 @@
+"""Banc de la transmissivité d'équilibre hydrostatique (`column.lateral_transmissivity = "hydrostatic"`), écrit le 2026-11-25.
+
+Motif : l'écoulement latéral de Dupuit était coupé net sous la capacité au champ (épaisseur saturée z (θ − θ_fc) / (θ_s − θ_fc), nulle en dessous), une porte sur une succion conventionnelle. Sous équilibre hydrostatique au-dessus d'une nappe perchée, la transmissivité T = ∫ K dy est continue en teneur en eau. Valeurs du tronçon GASP n°1802 (couche 3 : 1 m, porosité 0,371, capacité au champ 0,179, point de flétrissement 0,077, n = 2,01, K_sat 0,39 m/j).
+"""
+import numpy as np
+import torch
+
+from meandre.hydrotel.bv3c2 import vg_through
+from meandre.utils import settings
+from meandre.vertical import soil_processes as sp
+from meandre.vertical.hydrostatic import interpolate, table
+
+D = torch.float64
+
+
+def _layer():
+    f = lambda x: torch.tensor([x], dtype=D)
+    thetas, fc, wp, n, ks, z = f(0.371), f(0.179), f(0.0765), f(2.01), f(0.39 / 24.0), f(1.0)
+    theta_r, alpha = vg_through(thetas, fc, wp, n)
+    return dict(z=z, thetas=thetas, theta_r=theta_r, alpha=alpha, n=n, ks=ks, fc=fc)
+
+
+def _reference(lay, w):
+    """Intégrales par la méthode des trapèzes sur 20 000 points."""
+    z, ths, thr, a, n, ks = (float(lay[k]) for k in ("z", "thetas", "theta_r", "alpha", "n", "ks"))
+    m = 1.0 - 1.0 / n
+    y = np.linspace(0.0, z, 20001)
+    s = np.clip(y - w, 0.0, None)
+    se = (1.0 + (a * s) ** n) ** (-m)
+    theta = thr + (ths - thr) * se
+    k = ks * np.sqrt(se) * (1.0 - (1.0 - se ** (1.0 / m)) ** m) ** 2
+    return np.trapezoid(theta, y) / z, np.trapezoid(k, y)
+
+
+def test_default_is_the_field_capacity_threshold():
+    assert settings.get("column.lateral_transmissivity") == "field_capacity"
+
+
+def test_table_matches_a_fine_integration():
+    lay = _layer()
+    theta_bar, transmissivity, h = table(lay["z"], lay["thetas"], lay["theta_r"], lay["alpha"], lay["n"], lay["ks"])
+    assert torch.all(theta_bar[0, 1:] > theta_bar[0, :-1])
+    assert float(theta_bar[0, -1]) == float(lay["thetas"]) or abs(float(theta_bar[0, -1]) - float(lay["thetas"])) < 1e-12
+    assert abs(float(transmissivity[0, -1]) - float(lay["ks"] * lay["z"])) < 1e-12
+    for w in (0.5, 0.0, -0.2, -2.0):
+        tb, tt, _ = table(lay["z"], lay["thetas"], lay["theta_r"], lay["alpha"], lay["n"], lay["ks"])
+        ref_theta, ref_t = _reference(lay, w)
+        got_t, got_h = interpolate(torch.tensor([ref_theta], dtype=D), tb, tt, _)
+        assert abs(float(got_h) - max(w, 0.0)) < 0.03 * float(lay["z"])
+        assert abs(float(got_t) - ref_t) <= 0.05 * ref_t + 1e-9
+
+
+def _dupuit(theta, hydrostatic):
+    lay = _layer()
+    ctx = {"theta": theta, "theta_fc": lay["fc"].expand_as(theta), "thickness": lay["z"].expand_as(theta), "k_sat": lay["ks"].expand_as(theta), "sin_slope": torch.full_like(theta, 0.291), "porosity": lay["thetas"].expand_as(theta), "hillslope_length_m": torch.full_like(theta, 135.0), "hillslope_length_checked": True}
+    if hydrostatic:
+        n = theta.shape[0]
+        tb, tt, hh = table(lay["z"], lay["thetas"], lay["theta_r"], lay["alpha"], lay["n"], lay["ks"])
+        ctx["hydrostatic"] = (tb.expand(n, -1), tt.expand(n, -1), hh.expand(n, -1), lay["ks"].expand(n))
+    return sp.base_dupuit(ctx, {"factor": 706.0})
+
+
+def test_lateral_flow_has_no_threshold_and_matches_the_saturated_layer():
+    theta = torch.linspace(0.12, 0.371, 400, dtype=D, requires_grad=True)
+    q = _dupuit(theta, hydrostatic=True)
+    old = _dupuit(theta.detach(), hydrostatic=False)
+    # Sous la capacité au champ : l'ancienne loi est nulle, la nouvelle petite mais positive et croissante.
+    below = theta.detach() < 0.179
+    assert torch.all(old[below] == 0.0) and torch.all(q.detach()[below] > 0.0)
+    assert torch.all(q.detach()[1:] >= q.detach()[:-1])
+    # Couche saturée : même flux que l'ancienne loi (h = z, T = K_sat z).
+    assert abs(float(q[-1]) - float(old[-1])) <= 0.02 * float(old[-1])
+    # Dérivée finie et sans saut au passage de la capacité au champ.
+    g, = torch.autograd.grad(q.sum(), theta)
+    assert torch.isfinite(g).all()
+    i = int(torch.searchsorted(theta.detach(), torch.tensor(0.179, dtype=D)))
+    assert float(g[i + 1]) < 5.0 * float(g[i - 1]) + 1e-12

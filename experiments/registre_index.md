@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 614 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 615 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -616,3 +616,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R671 | 2026-11-25 | RÉFUTÉ | routage | Ni la vitesse de vidange du versant et du roc, ni la loi de vidange des lacs hors réseau ne corrigent, à poids figés, l'amortissement des étés (élasticité 0,...
 - R672 | 2026-11-25 | ÉTABLI | perte | L'exposant de l'aire contributive (part ruisselée (θ1/θs1)^b, b = 8 dans la recette) a un optimum différent selon le type de bassin
 - R673 | 2026-11-25 | sans statut | perte | Exposant de l'aire contributive appris par tronçon (sortie `vsa_exponent` du champ, seule libre, 1e-4, commit dacf0a0)
+- R674 | 2026-11-25 | ÉTABLI | champ | Sur une colonne, l'écoulement latéral de Dupuit calculé sous équilibre hydrostatique (transmissivité T = ∫ K dy sur la courbe de van Genuchten, `column.later...

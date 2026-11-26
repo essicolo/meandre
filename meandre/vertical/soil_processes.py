@@ -210,6 +210,15 @@ def base_dupuit(ctx, prm):
     if not ctx.get("hillslope_length_checked", False):
         if not torch.all(torch.isfinite(length) & (length > 0)):
             raise ValueError("la longueur de versant doit etre finie et strictement positive")
+    if ctx.get("hydrostatic") is not None:
+        # Equilibre hydrostatique (column.lateral_transmissivity = hydrostatic, 2026-11-25) : transmissivite T = integrale de K sur
+        # l'epaisseur et epaisseur saturee h lues dans la table de la couche ; T est mise a l'echelle de la conductivite courante
+        # (viscosite comprise) par le rapport a celle de la table.
+        from meandre.vertical.hydrostatic import interpolate
+        theta_bar, transmissivity, h_table, ks_table = ctx["hydrostatic"]
+        t, h = interpolate(ctx["theta"], theta_bar, transmissivity, h_table)
+        t = t * ctx["k_sat"] / torch.clamp(ks_table, min=1e-30)
+        return prm["factor"] * t * (ctx["sin_slope"] + 2.0 * h / length) / length
     h = _storage_above(ctx, prm) / torch.clamp(ctx["porosity"] - ctx["theta_fc"], min=1e-6)
     return prm["factor"] * ctx["k_sat"] * h * (ctx["sin_slope"] + 2.0 * h / length) / length
 

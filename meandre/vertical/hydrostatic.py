@@ -1,0 +1,66 @@
+"""Profil d'équilibre hydrostatique d'une couche de sol (`column.lateral_transmissivity = "hydrostatic"`, 2026-11-25).
+
+L'écoulement latéral de Dupuit coupait tout sous la capacité au champ : épaisseur saturée h = z (θ − θ_fc) / (θ_s − θ_fc), nulle en dessous, d'où une porte sur une succion conventionnelle (−33 kPa). Ici la couche est supposée à l'équilibre hydrostatique au-dessus d'une nappe perchée de hauteur w au-dessus de sa base, hypothèse des modèles de bassin de Koster et al. (2000, JGR 105) et de Niu et al. (2005, SIMTOP) : à la hauteur y, la succion vaut s = y − w, la teneur en eau θ_vG(s) (θ_s sous la nappe) et la conductivité K_vG(s) (K_sat sous la nappe). La teneur en eau moyenne de la couche,
+
+    θ̄(w) = [max(w, 0) θ_s + ∫ θ_vG(s) ds] / z,
+
+et la transmissivité,
+
+    T(w) = max(w, 0) K_sat + ∫ K_vG(s) ds   (m²/h),
+
+les intégrales courant sur s de max(−w, 0) à z − w, sont tabulées sur une grille de w ; à chaque sous-pas la teneur en eau courante donne T et l'épaisseur saturée h = max(w, 0) par interpolation. L'écoulement latéral de Dupuit-Forchheimer s'écrit alors q = f T (sin β + 2 h / L) / L : il ne s'arrête plus à un seuil, la part non saturée conduisant peu et la part saturée beaucoup, sans discontinuité. La capacité au champ et le point de flétrissement ne servent plus qu'à fixer la courbe de rétention (`vg_through`).
+"""
+from __future__ import annotations
+
+import torch
+from torch import Tensor
+
+from meandre.hydrotel.bv3c2 import gauss_legendre
+
+# Grille de la hauteur de nappe w : de la surface (couche saturée) à la base, puis sous la base jusqu'à 100 m (couche très sèche).
+N_ABOVE = 16
+DEPTHS_BELOW_M = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0, 50.0, 100.0)
+QUADRATURE_POINTS = 24
+
+
+def _vg_theta(s, thetas, theta_r, alpha, n):
+    m = 1.0 - 1.0 / n
+    return theta_r + (thetas - theta_r) * (1.0 + (alpha * s).pow(n)).pow(-m)
+
+
+def _vg_k(s, ks, alpha, n):
+    m = 1.0 - 1.0 / n
+    se = (1.0 + (alpha * s).pow(n)).pow(-m).clamp(1e-12, 1.0)
+    return ks * se.sqrt() * (1.0 - (1.0 - se.pow(1.0 / m)).clamp(min=0.0).pow(m)).pow(2.0)
+
+
+def table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    """θ̄, T (m²/h si ks en m/h) et h sur la grille des hauteurs de nappe, (N, G), θ̄ croissant le long de G. Tous les arguments sont par tronçon, (N,)."""
+    u = torch.linspace(0.0, 1.0, N_ABOVE, dtype=z.dtype, device=z.device)
+    below = -torch.tensor(DEPTHS_BELOW_M, dtype=z.dtype, device=z.device)
+    w = torch.cat([below.flip(0)[None, :].expand(z.shape[0], -1), u[None, :] * z[:, None]], dim=1)   # (N, G), croissant
+    pairs = gauss_legendre(QUADRATURE_POINTS)
+    xq = torch.tensor([x for x, _ in pairs], dtype=z.dtype, device=z.device)
+    wq = torch.tensor([w for _, w in pairs], dtype=z.dtype, device=z.device)
+    s0 = torch.clamp(-w, min=0.0)
+    s1 = z[:, None] - w
+    half = 0.5 * (s1 - s0)
+    s = s0[..., None] + half[..., None] * (xq + 1.0)                                                   # (N, G, Q)
+    exp = lambda v: v[:, None, None]
+    theta_int = half * (_vg_theta(s, exp(thetas), exp(theta_r), exp(alpha), exp(n)) * wq).sum(-1)
+    k_int = half * (_vg_k(s, exp(ks), exp(alpha), exp(n)) * wq).sum(-1)
+    h = torch.clamp(w, min=0.0)
+    theta_bar = (h * thetas[:, None] + theta_int) / z[:, None]
+    transmissivity = h * ks[:, None] + k_int
+    return theta_bar, transmissivity, h
+
+
+def interpolate(theta: Tensor, theta_bar: Tensor, transmissivity: Tensor, h: Tensor) -> tuple[Tensor, Tensor]:
+    """T et h à la teneur en eau `theta` (N,), interpolation linéaire dans la table ; bornés aux extrémités de la grille."""
+    g = theta_bar.shape[1]
+    idx = torch.searchsorted(theta_bar.contiguous(), theta.detach()[:, None].contiguous()).squeeze(1).clamp(1, g - 1)
+    lo = idx - 1
+    t0, t1 = theta_bar.gather(1, lo[:, None]).squeeze(1), theta_bar.gather(1, idx[:, None]).squeeze(1)
+    a = torch.clamp((theta - t0) / torch.clamp(t1 - t0, min=1e-12), 0.0, 1.0)
+    pick = lambda v: v.gather(1, lo[:, None]).squeeze(1) * (1.0 - a) + v.gather(1, idx[:, None]).squeeze(1) * a
+    return pick(transmissivity), pick(h)
