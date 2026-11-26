@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 616 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 617 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -618,3 +618,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R673 | 2026-11-25 | sans statut | perte | Exposant de l'aire contributive appris par tronçon (sortie `vsa_exponent` du champ, seule libre, 1e-4, commit dacf0a0)
 - R674 | 2026-11-25 | ÉTABLI | champ | Sur une colonne, l'écoulement latéral de Dupuit calculé sous équilibre hydrostatique (transmissivité T = ∫ K dy sur la courbe de van Genuchten, `column.later...
 - R675 | 2026-11-25 | ÉTABLI | routage | Lois physiques écrites le 25 au soir, à poids figés sur la province (débits 2001-2024, modèle du 21 novembre, part des lacs hors réseau mesurée pour toutes l...
+- R676 | 2026-11-26 | RÉFUTÉ | routage | Réentraînées quatre à six époques sur la Montérégie depuis le modèle du 21 novembre, les lois physiques du 25 (équilibre hydrostatique avec facteur de versan...
