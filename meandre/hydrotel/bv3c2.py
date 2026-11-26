@@ -291,6 +291,13 @@ class BV3C2Clone(torch.nn.Module):
             apport_mm = apport_mm - _r_decl
             runoff_before_soil = runoff_before_soil + _r_decl
             _vsa = None
+        if p.get("saturated_fraction") is not None and not _declared_runoff:
+            # AIRE SATUREE COMMANDEE PAR LA NAPPE (column.saturated_area_law = water_table, 2026-11-25) : la pluie tombee sur la
+            # part du troncon ou la nappe affleure ruisselle ; la part vient de la colonne (meandre/vertical/saturated_area.py).
+            _r_sat = apport_mm * torch.clamp(p["saturated_fraction"], 0.0, 1.0)
+            apport_mm = apport_mm - _r_sat
+            runoff_before_soil = runoff_before_soil + _r_sat
+            _vsa = None
         if _vsa is not None:
             _se1 = torch.clamp(theta1 / torch.clamp(ths1, min=1e-6), 0.0, 1.0)
             if settings.get("column.saturated_area_exponent_from_field") and p.get("vsa_exponent") is not None:

@@ -758,6 +758,18 @@ class HydrotelColumn(nn.Module):
             # a la conductivite de matrice, le debit de secheresse tombe a 0,003 de la moyenne de juin).
             _k_lateral = spatial_params.K_aquifer if self._rock_k is None else self._rock_k * spatial_params.hillslope_factor
             self._boussinesq_coeff = 2.0 * _k_lateral / length.pow(2)
+        # AIRE SATUREE COMMANDEE PAR LA NAPPE (column.saturated_area_law = water_table, 2026-11-25) : distribution de
+        # ln(a / tan beta) du troncon et longueur de versant, lues une fois ; la part saturee se calcule chaque jour sur la charge de la veille.
+        self._saturation_index = None
+        if settings.get("column.saturated_area_law") == "water_table":
+            if not settings.get("groundwater.dupuit_boussinesq") or self._water_table is None:
+                raise ValueError("column.saturated_area_law = 'water_table' demande la nappe libre de Dupuit-Boussinesq (groundwater.water_table, groundwater.dupuit_boussinesq)")
+            from meandre.vertical.saturated_area import saturation_index_at
+            _lam, _logf = saturation_index_at(node_coords)
+            _dev = spatial_params.K_sat_1.device
+            self._saturation_index = (_lam.to(_dev), _logf.to(_dev), hillslope_length_at(node_coords).to(_dev))
+        elif settings.get("column.saturated_area_law") != "surface_layer":
+            raise ValueError(f"column.saturated_area_law inconnu : {settings.get('column.saturated_area_law')}")
         self.params_from_nerf(spatial_params, territorial, node_coords)
         n = init_state.theta1.shape[0]
         dev, dt = init_state.theta1.device, init_state.theta1.dtype
@@ -1338,6 +1350,13 @@ class HydrotelColumn(nn.Module):
         if getattr(self, "_day_s_gw", None) is not None:
             pso = dict(pso)
             pso["s_gw"] = self._day_s_gw / 1000.0
+        if getattr(self, "_saturation_index", None) is not None:
+            from meandre.vertical.saturated_area import saturated_fraction
+            _lam, _logf, _length = self._saturation_index
+            _wt = self._water_table
+            _sy = torch.full_like(self._day_s_gw, _wt["sy"]) if getattr(self, "_rock_porosity", None) is None else self._rock_porosity.to(self._day_s_gw.dtype)
+            pso = dict(pso)
+            pso["saturated_fraction"] = saturated_fraction(self._day_s_gw / (1000.0 * _sy), _length.to(self._day_s_gw.dtype), _lam, _logf)
         # Facteur de gradient du drainage profond, calcule chaque jour sur la nappe de la veille. Il n'etait lu
         # que par les parametres statiques, batis une fois par simulation avant le premier jour : le couplage
         # nappe-colonne n'agissait jamais (2026-11-19).
