@@ -377,7 +377,9 @@ class SoilProcess:
             # Sans occupation, `share` est la part du flux prise sur toutes les occupations
             # (2026-10-15).
             q = q * torch.clamp(torch.as_tensor(self.params["share"], dtype=q.dtype, device=q.device), 0.0, 1.0)
-        if self.ceiling is not None:
+        # PLAFOND RETIRE (groundwater.percolation_ceiling = none, 2026-11-26) : la boucle du sol pose `percolation_ceiling_off`
+        # dans le contexte ; une percolation suit alors sa loi seule, bornee par la conductivite du dessous.
+        if self.ceiling is not None and not (self.kind == "percolation" and ctx.get("percolation_ceiling_off", False)):
             if isinstance(self.ceiling, str):
                 raise RuntimeError(f"plafond « {self.ceiling} » non resolu : appeler "
                                    f"SoilProfile.resolved() avec les sorties du champ")
