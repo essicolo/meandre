@@ -16,3 +16,13 @@ def _default_dtype_returned():
         yield
     finally:
         torch.set_default_dtype(old)
+
+
+@pytest.fixture(autouse=True)
+def _settings_returned():
+    """`settings.configure` fige chaque réglage, y compris à son défaut : une variable d'environnement posée ensuite par un autre banc n'était plus lue (bancs du milieu humide en échec après `test_settings_pilot_sections.py`, 2026-11-26). Les réglages résolus sont oubliés après chaque test."""
+    from meandre.utils import settings
+    try:
+        yield
+    finally:
+        settings._configured.clear()

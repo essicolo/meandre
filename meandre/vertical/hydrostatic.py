@@ -45,7 +45,17 @@ def _vg_k(s, ks, alpha, n):
 
 
 def table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-    """θ̄, T (m²/h si ks en m/h) et h sur la grille des hauteurs de nappe, (N, G), θ̄ croissant le long de G. Tous les arguments sont par tronçon, (N,)."""
+    """θ̄, T (m²/h si ks en m/h) et h sur la grille des hauteurs de nappe, (N, G), θ̄ croissant le long de G. Tous les arguments sont par tronçon, (N,).
+
+    Sous gradient, la quadrature est recalculée à la rétropropagation au lieu d'être gardée : ses intermédiaires (N, G, Q) pèsent 2,2 Go par couche à la taille de la province (27 834 tronçons, float32) et restaient en mémoire pendant tout le bloc. Valeurs et gradients identiques."""
+    args = (z, thetas, theta_r, alpha, n, ks)
+    if torch.is_grad_enabled() and any(a.requires_grad for a in args):
+        from torch.utils.checkpoint import checkpoint
+        return checkpoint(_table, *args, use_reentrant=False)
+    return _table(*args)
+
+
+def _table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor) -> tuple[Tensor, Tensor, Tensor]:
     u = torch.linspace(0.0, 1.0, N_ABOVE, dtype=z.dtype, device=z.device)
     below = -torch.tensor(DEPTHS_BELOW_M, dtype=z.dtype, device=z.device)
     w = torch.cat([below.flip(0)[None, :].expand(z.shape[0], -1), u[None, :] * z[:, None]], dim=1)   # (N, G), croissant

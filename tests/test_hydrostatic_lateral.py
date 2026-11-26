@@ -88,3 +88,30 @@ def test_table_gradient_is_finite_at_zero_suction():
         grads = torch.autograd.grad((t + h + tb.sum() + tt.sum()).sum(), [ths, fc, n, ks])
         assert all(torch.isfinite(g).all() for g in grads)
         assert abs(float(tt[0, -1]) - float(ks * z)) <= 1e-6 * float(ks * z)
+
+
+def test_table_is_recomputed_in_backward_with_identical_values_and_gradients():
+    """Province : les intermédiaires de la quadrature ne sont plus gardés pour la rétropropagation (2,2 Go par couche) ; valeurs et gradients inchangés."""
+    import meandre.vertical.hydrostatic as hs
+    torch.manual_seed(0)
+    n = 64
+    leaves = lambda: [torch.rand(n, dtype=torch.float64).mul(s).add(o).requires_grad_(True) for s, o in ((0.5, 0.3), (0.1, 0.4), (0.05, 0.01), (2.0, 0.5), (1.0, 1.2), (0.01, 0.001))]
+    a, b = leaves(), [t.detach().clone().requires_grad_(True) for t in leaves()]
+    for x, y in zip(a, b):
+        y.data.copy_(x.data)
+    ref = hs._table(*a)
+    new = hs.table(*b)
+    for r, m in zip(ref, new):
+        assert torch.equal(r, m)
+    sum(o.sum() for o in ref).backward()
+    sum(o.sum() for o in new).backward()
+    for x, y in zip(a, b):
+        assert torch.equal(x.grad, y.grad)
+    saved = {"b": 0}
+    def pack(t):
+        saved["b"] += t.numel() * t.element_size()
+        return t
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+        hs.table(*[t.detach().clone().requires_grad_(True) for t in a])
+    # Seuls les six arguments (n valeurs chacun) sont gardés, pas les (n, G, Q) de la quadrature.
+    assert saved["b"] <= 6 * n * 8
