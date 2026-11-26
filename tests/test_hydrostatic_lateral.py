@@ -75,3 +75,16 @@ def test_lateral_flow_has_no_threshold_and_matches_the_saturated_layer():
     assert torch.isfinite(g).all()
     i = int(torch.searchsorted(theta.detach(), torch.tensor(0.179, dtype=D)))
     assert float(g[i + 1]) < 5.0 * float(g[i - 1]) + 1e-12
+
+
+def test_table_gradient_is_finite_at_zero_suction():
+    # Le sommet de la grille (nappe à la surface) a une succion nulle partout : 0^n et (1 − Se^(1/m))^m y avaient une dérivée infinie ou indéterminée, et l'entraînement jetait tous ses blocs (gradient non fini).
+    for dt in (torch.float64, torch.float32):
+        f = lambda x: torch.tensor([x], dtype=dt, requires_grad=True)
+        ths, fc, wp, n, ks, z = f(0.371), f(0.179), f(0.0765), f(2.01), f(0.39 / 24.0), f(1.0)
+        thr, alpha = vg_through(ths, fc, wp, n)
+        tb, tt, hh = table(z, ths, thr, alpha, n, ks)
+        t, h = interpolate(torch.tensor([0.30], dtype=dt), tb, tt, hh)
+        grads = torch.autograd.grad((t + h + tb.sum() + tt.sum()).sum(), [ths, fc, n, ks])
+        assert all(torch.isfinite(g).all() for g in grads)
+        assert abs(float(tt[0, -1]) - float(ks * z)) <= 1e-6 * float(ks * z)

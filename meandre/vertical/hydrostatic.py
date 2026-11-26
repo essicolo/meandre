@@ -23,15 +23,25 @@ DEPTHS_BELOW_M = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0, 1.5, 
 QUADRATURE_POINTS = 24
 
 
-def _vg_theta(s, thetas, theta_r, alpha, n):
+def _safe_pow(x, p):
+    """x^p pour x ≥ 0, nul en x = 0 avec une dérivée finie (0^p a une dérivée en p infinie ou indéterminée, ce qui rendait le gradient NaN au sommet de la grille, où la succion est nulle)."""
+    pos = x > 0.0
+    return torch.where(pos, torch.where(pos, x, torch.ones_like(x)).pow(p), torch.zeros_like(x))
+
+
+def _effective_saturation(s, alpha, n):
     m = 1.0 - 1.0 / n
-    return theta_r + (thetas - theta_r) * (1.0 + (alpha * s).pow(n)).pow(-m)
+    return (1.0 + _safe_pow(alpha * s, n)).pow(-m)
+
+
+def _vg_theta(s, thetas, theta_r, alpha, n):
+    return theta_r + (thetas - theta_r) * _effective_saturation(s, alpha, n)
 
 
 def _vg_k(s, ks, alpha, n):
     m = 1.0 - 1.0 / n
-    se = (1.0 + (alpha * s).pow(n)).pow(-m).clamp(1e-12, 1.0)
-    return ks * se.sqrt() * (1.0 - (1.0 - se.pow(1.0 / m)).clamp(min=0.0).pow(m)).pow(2.0)
+    se = _effective_saturation(s, alpha, n).clamp(1e-12, 1.0)
+    return ks * se.sqrt() * (1.0 - _safe_pow((1.0 - se.pow(1.0 / m)).clamp(min=0.0), m)).pow(2.0)
 
 
 def table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor) -> tuple[Tensor, Tensor, Tensor]:
