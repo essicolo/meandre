@@ -100,6 +100,18 @@ def reset_routing_modulation(sd: dict, recorded: dict | None) -> bool:
     return done
 
 
+def lake_share_at(node_coords, path):
+    """Part mesuree de la production locale qui traverse un plan d'eau hors reseau, par noeud, lue dans le parquet `path` (colonnes lon, lat, lake_drained_fraction) et appariee aux coordonnees arrondies a 1e-4 degre ; un noeud absent (lac route) prend 0."""
+    import os
+    import numpy as np
+    import pandas as pd
+    path = os.path.expandvars(str(path).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
+    t = pd.read_parquet(path, columns=["lon", "lat", "lake_drained_fraction"])
+    keys = (np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)).tolist()
+    table = dict(zip(keys, t["lake_drained_fraction"].tolist()))
+    c = node_coords.detach().cpu().double().numpy()
+    return torch.tensor([table.get(k, 0.0) for k in (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist()], dtype=torch.float32)
+
 def remap_field_outputs(sd: dict, stored_names, encoder) -> None:
     """Reprend, par leur NOM, les sorties du champ spatial d'un point de reprise (en place).
 
@@ -779,7 +791,7 @@ class HydroModel(nn.Module):
             if _ld is not None:
                 _f = _ld["f"].to(lateral_inflow.device)
                 _kc = self.distributed_lakes_values()
-                _rd = 1.0 - torch.exp(-_kc["c"] * _f)
+                _rd = _kc["share"].to(_f.device)
                 if diffuse_lake_S is None:
                     # repris du dernier appel comme le stock des lacs routes (continue_state)
                     _lp = getattr(self, "_diffuse_lake_last", None)
@@ -1241,13 +1253,20 @@ class HydroModel(nn.Module):
                 t = getattr(self, f"lakes_fixed_{field_name}")
             lo, hi = (math.log(x) for x in ld["bounds"][field_name])
             out[field_name] = torch.exp(lo + (hi - lo) * torch.sigmoid(t))
+        # Part de la production locale qui traverse les lacs : mesuree sur la topographie si lakes.share_table est pose (set_lake_share), sinon 1 - exp(-c f).
+        measured = getattr(self, "_lake_share_measured", None)
+        out["share"] = measured.to(ld["f"].device) if measured is not None else 1.0 - torch.exp(-out["c"] * ld["f"])
         if ld.get("runoff") is not None:
             # sejour deduit du volume des lacs : T = D f / (rd R), D en mm (2026-11-05)
             out["D"] = out["T"]
-            rd = 1.0 - torch.exp(-out["c"] * ld["f"])
+            rd = out["share"]
             out["T"] = torch.clamp(out["D"] * ld["f"] / torch.clamp(rd * ld["runoff"], min=1e-6), min=1.0)
         out["k"] = 1.0 / (out["T"] * ld["h_ref"] ** (ld["beta"] - 1.0))
         return out
+
+    def set_lake_share(self, share) -> None:
+        """Pose la part mesuree de la production locale qui traverse un plan d'eau hors reseau, par noeud (tenseur, entre 0 et 1) ; None revient a 1 - exp(-c f) (lakes.share_table, 2026-11-25)."""
+        self._lake_share_measured = None if share is None else torch.clamp(torch.as_tensor(share, dtype=torch.float32), 0.0, 1.0)
 
     def set_lake_area(self, lake_area_km2) -> None:
         """Pose la surface d'EAU LIBRE des noeuds-lacs (km2, tenseur de taille n_nodes).

@@ -797,6 +797,12 @@ if _settings.raw("evaporation.open_water", "0") == "1":
         # un reservoir de la surface d'eau libre hors lacs routes, qui retient la fonte et la rend
         # l'ete (R267-R279, R491) ; le ruissellement des processus declares le contourne (R492).
         # Sejour deduit du volume des lacs (2026-11-05) : R = precipitation moyenne x coefficient d'ecoulement.
+        if _settings.get("lakes.share_table"):
+            # Part mesuree sur la topographie (lakes.share_table, 2026-11-25) : remplace 1 - exp(-c f).
+            from meandre.model import lake_share_at
+            _share_m = lake_share_at(td.node_coords, _settings.get("lakes.share_table"))
+            model.set_lake_share(_share_m.to(DEVICE))
+            print(f"[etl] lacs hors reseau : part mesuree sur la topographie, moyenne {float(_share_m.mean()):.3f} (formule 1 - exp(-c f) : {float((1.0 - torch.exp(-float(_settings.get('lakes.share_coefficient')) * _fw)).mean()):.3f})")
         model.set_distributed_lakes_from_settings(_fw.to(DEVICE), model._lakes_forcing_P_mean)
         _c_l = float(_settings.get("lakes.share_coefficient"))
         _learn_l = _settings.get("lakes.learn")

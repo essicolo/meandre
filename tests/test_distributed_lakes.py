@@ -46,7 +46,7 @@ def test_recipe_keys_match_old_string_form(clean_settings):
     old = _bare_model()
     old.set_distributed_lakes(f, c, T, beta, h_ref, bounds, learn=("c", "T"), runoff_mm_day=precip * 0.5)
     a, b = new.distributed_lakes_values(), old.distributed_lakes_values()
-    assert set(a) == set(b) == {"c", "T", "D", "k"}
+    assert set(a) == set(b) == {"c", "T", "D", "k", "share"}
     for key in a:
         assert torch.equal(a[key], b[key]), key
     # Noms stockés des points de reprise inchangés.
