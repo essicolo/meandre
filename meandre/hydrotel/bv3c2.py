@@ -118,7 +118,18 @@ def vg_through(thetas, theta_fc, theta_wp, n, iterations=60):
             above = x(theta_wp, mid) / x(theta_fc, mid) > target
             hi = torch.where(above, mid, hi)
             lo = torch.where(above, lo, mid)
-        theta_r = torch.where(x(theta_wp, torch.zeros_like(lo)) / x(theta_fc, torch.zeros_like(lo)) > target, torch.zeros_like(lo), 0.5 * (lo + hi))
+        at_zero = x(theta_wp, torch.zeros_like(lo)) / x(theta_fc, torch.zeros_like(lo)) > target
+        theta_r = torch.where(at_zero, torch.zeros_like(lo), 0.5 * (lo + hi))
+    if settings.get("column.retention_implicit_gradient"):
+        # Théorème des fonctions implicites (2026-11-26) : g(θr, θs, θfc, θwp, n) = ln x(θwp) − ln x(θfc) − ln cible = 0 à la racine ; un pas de Newton
+        # θr − g / (∂g/∂θr), la dérivée détachée, garde la valeur et donne dθr/dp = −(∂g/∂p) / (∂g/∂θr). Sans lui, le point de flétrissement n'a aucun gradient.
+        r0 = theta_r.detach().requires_grad_(True)
+        with torch.enable_grad():
+            g0 = torch.log(x(theta_wp.detach(), r0)) - torch.log(x(theta_fc.detach(), r0))
+            dg, = torch.autograd.grad(g0.sum(), r0)
+        g = torch.log(x(theta_wp, theta_r)) - torch.log(x(theta_fc, theta_r)) - torch.log(torch.as_tensor(target, dtype=theta_r.dtype))
+        step = g / torch.where(dg.abs() > 1e-12, dg, torch.ones_like(dg))
+        theta_r = torch.where(at_zero, theta_r, theta_r - (step - step.detach()))
     alpha = x(theta_fc, theta_r) / PSI_FC_M
     return theta_r, alpha
 
