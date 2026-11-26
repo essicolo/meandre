@@ -383,6 +383,20 @@ class BV3C2Clone(torch.nn.Module):
             _per_layer = True
         elif settings.get("column.frozen_conductivity") != "gate":
             raise ValueError(f"column.frozen_conductivity inconnu : {settings.get('column.frozen_conductivity')}")
+        # PERCOLATION PAR DARCY SEUL (2026-11-26, SOL-7). `column.deep_drainage_frost = layer_share` remplace le facteur 0,5 du clone
+        # par le frein de la couche 3 seule, nul tant que le gel n'atteint pas son sommet, donc sans saut au premier millimetre de
+        # gel, et sans seuil de neige (le module de gel compte deja l'isolation du manteau). `groundwater.percolation_ceiling = none`
+        # retire le plafond du processus de percolation declare.
+        _perc_frost = settings.get("column.deep_drainage_frost")
+        if _perc_frost not in ("half", "layer_share"):
+            raise ValueError(f"column.deep_drainage_frost inconnu : {_perc_frost}")
+        if _perc_frost == "layer_share":
+            _perc_share3 = torch.clamp((frozen_depth_cm / 100.0 - z1 - z2) / z3, 0.0, 1.0)
+            _perc_throttle = torch.clamp(1.0 - _gate_amp * _perc_share3, 0.0, 1.0)
+        _ceiling_rule = settings.get("groundwater.percolation_ceiling")
+        if _ceiling_rule not in ("declared", "none"):
+            raise ValueError(f"groundwater.percolation_ceiling inconnu : {_ceiling_rule}")
+        _ceiling_off = _ceiling_rule == "none"
         tr = torch.full_like(t1, DT_H)                  # temps restant (h) par nœud
         fdtcmin = DT_H / (24.0 * 60.0 * 60.0 * 1000.0)  # _fDTCMin C++ (l.744)
 
@@ -445,7 +459,7 @@ class BV3C2Clone(torch.nn.Module):
                          "conductivity": k3_, "k_sat": _ks3_flow, "sin_slope": sin_slope, "porosity": ths3,
                          "theta_wp": p.get("thetapf3"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc3"),
                          "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False),
-                         "hydrostatic": p.get("hydrostatic3")}
+                         "hydrostatic": p.get("hydrostatic3"), "percolation_ceiling_off": _ceiling_off}
                 _zero = torch.zeros_like(q2_)
                 _q2 = _profile.total(2, "lateral", _ctx2)
                 q2_ = _zero if _q2 is None else _q2
@@ -460,7 +474,12 @@ class BV3C2Clone(torch.nn.Module):
             # la teneur en eau de L3 culmine en avril mais la recharge y atteint son
             # MINIMUM annuel, inversion qu'aucun autre terme de q3 ne peut produire. Le
             # facteur est expose pour pouvoir juger la porte ; 0.5 == fidele.
-            q3_ = q3_ * throttle3 if _per_layer else torch.where(frozen, q3_ * p.get("l3_gel_facteur", 0.5), q3_)
+            if _per_layer:
+                q3_ = q3_ * throttle3
+            elif _perc_frost == "layer_share":
+                q3_ = q3_ * _perc_throttle
+            else:
+                q3_ = torch.where(frozen, q3_ * p.get("l3_gel_facteur", 0.5), q3_)
             # Gradient disponible sous le profil : 1 quand la nappe est loin, 0 quand elle
             # affleure la base du sol. Absent du dictionnaire = clone fidele.
             if "l3_gradient" in p:
