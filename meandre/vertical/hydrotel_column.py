@@ -94,6 +94,36 @@ def initial_water_table_depth_at(node_coords):
 
 
 _ROCK_CACHE: dict = {}
+_BEDROCK_CACHE: dict = {}
+
+
+def bedrock_depth_at(node_coords):
+    """Profondeur du roc (m) de chaque troncon, lue dans column.bedrock_depth_table (colonnes lon, lat, depth_to_bedrock_m ;
+    experiments/bedrock-depth/build_depth_to_bedrock.py, carte de Shangguan et al. 2017) et appariee aux coordonnees [lon, lat]
+    arrondies a 1e-4 degre ; un troncon absent prend la mediane de la table."""
+    import numpy as np
+    import pandas as pd
+    path = os.path.expandvars(str(settings.get("column.bedrock_depth_table")).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
+    if path not in _BEDROCK_CACHE:
+        t = pd.read_parquet(path, columns=["lon", "lat", "depth_to_bedrock_m"])
+        keys = (np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)).tolist()
+        _BEDROCK_CACHE[path] = (dict(zip(keys, t["depth_to_bedrock_m"].tolist())), float(t["depth_to_bedrock_m"].median()))
+    table, median = _BEDROCK_CACHE[path]
+    c = node_coords.detach().cpu().double().numpy()
+    return torch.tensor([table.get(k, median) for k in (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist()], dtype=torch.float32)
+
+
+def layers_to_bedrock(z1, z2, z3, depth):
+    """Epaisseurs des trois couches quand le profil descend jusqu'au roc (column.bedrock_depth_table, 2026-11-27).
+    Roc plus profond que les trois couches apprises : couches 1 et 2 inchangees, la couche 3 descend jusqu'au roc.
+    Roc moins profond : les trois epaisseurs apprises sont reduites dans la meme proportion, leur somme vaut la profondeur
+    du roc. Les deux regles se rejoignent quand la profondeur du roc egale la somme apprise : aucune constante, aucun saut."""
+    learned = z1 + z2 + z3
+    deep = depth >= learned
+    scale = depth / torch.clamp(learned, min=1e-6)
+    return (torch.where(deep, z1, z1 * scale), torch.where(deep, z2, z2 * scale), torch.where(deep, depth - z1 - z2, z3 * scale))
+
+
 
 
 def rock_properties_at(node_coords):
@@ -474,6 +504,15 @@ class HydrotelColumn(nn.Module):
             if reach_length is not None and local_area is not None:
                 hillslope_length = local_area * 1e6 / (2.0 * torch.clamp(reach_length, min=1.0))
         z1_node = getattr(sp, "Z1", None)
+        if settings.get("column.bedrock_depth_table"):
+            # PROFIL JUSQU'AU ROC (2026-11-27) : la couche 3 porte la zone saturee jusqu'a la base de l'aquifere ; la nappe est la
+            # surface de pression nulle de son equilibre hydrostatique, et son ecoulement lateral de Dupuit le debit de base.
+            import copy as _copy
+            _z1 = torch.full_like(like, self.z1) if z1_node is None else z1_node
+            _z1, _z2, _z3 = layers_to_bedrock(_z1, sp.Z2, sp.Z3, bedrock_depth_at(node_coords).to(device=like.device, dtype=like.dtype))
+            sp = _copy.copy(sp)
+            sp.Z1, sp.Z2, sp.Z3 = _z1, _z2, _z3
+            z1_node = _z1
         p_soil = dict(z1=torch.full_like(like, self.z1) if z1_node is None else z1_node, z2=sp.Z2, z3=sp.Z3,
                       thetas1=sp.porosity_1, thetas2=sp.porosity_2, thetas3=sp.porosity_3,
                       ks1=sp.K_sat_1 / 24.0, ks2=sp.K_sat_2 / 24.0, ks3=sp.K_sat_3 / 24.0,
@@ -1026,7 +1065,16 @@ class HydrotelColumn(nn.Module):
             diag["lateral_mm"] = prod
         else:
             S_gw_new = state.S_gw
-            if gw_withdrawal_mm is not None:
+            if gw_withdrawal_mm is not None and settings.get("column.bedrock_depth_table"):
+                # Prelevement souterrain pris dans l'eau de la couche 3, qui porte la zone saturee jusqu'au roc : borne par l'eau
+                # au-dessus de la teneur residuelle, un rejet (positif) entre sans borne ; la part non satisfaite n'est pas prelevee.
+                _soil = self._static["soil"]
+                _z3m = _soil["z3"] * 1000.0
+                _available = torch.clamp(a.theta3 - _soil["theta_r3"], min=0.0) * _z3m
+                _taken = torch.maximum(gw_withdrawal_mm, -_available)
+                a.theta3 = a.theta3 + _taken / _z3m
+                diag["gw_withdrawal_mm"] = -_taken
+            elif gw_withdrawal_mm is not None:
                 pb_new = torch.clamp(pb + gw_withdrawal_mm, min=0.0)
                 prod = prod + (pb_new - pb)
                 diag["prod_base"] = pb_new
