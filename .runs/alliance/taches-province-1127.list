@@ -1,3 +1,3 @@
-# 2026-11-27 : entrainements provinciaux depuis zero, recette du 21 novembre plus remontee capillaire, stress hydrique matriciel, part des lacs mesuree et profondeur du lit par troncon ; sans puis avec l'equilibre hydrostatique. 24 epoques (environ 30 a 40 min par epoque sur l'A100).
+# 2026-11-27 : entrainements provinciaux depuis zero, recette du 21 novembre plus remontee capillaire, stress hydrique matriciel et part des lacs mesuree ; sans puis avec l'equilibre hydrostatique. 24 epoques (environ 30 a 40 min par epoque sur l'A100).
 experiments/unified-profile/recipe-province-1127.toml 7 -prov-1127 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
 experiments/unified-profile/recipe-province-1127-hydrostatic.toml 7 -prov-hydro-1127 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn

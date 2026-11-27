@@ -1,4 +1,4 @@
-# Recette provinciale du 27 novembre : profil unifie (recipe-unified.toml) plus les reglages du modele du 21 novembre, jusqu ici poses en variables d environnement, et les pieces qui ont gagne seules (remontee capillaire, stress hydrique matriciel, part des lacs mesuree) avec la profondeur du lit par troncon. Entrainement depuis zero.
+# Recette provinciale du 27 novembre : profil unifie (recipe-unified.toml) plus les reglages du modele du 21 novembre, jusqu ici poses en variables d environnement, et les pieces qui ont gagne seules (remontee capillaire, stress hydrique matriciel, part des lacs mesuree). Entrainement depuis zero.
 # Avec equilibre hydrostatique.
 # Profil unifie du sous-sol : copie de .runs/quebec/recipe.toml ou seuls [column] retention, [groundwater] rock_table et water_table_coupling, et les processus du sol different.
 # Point de reprise de reference : best-quebec-etl-cultures-vent-s7.pt (graine 7, entraine sur Narval de zero sur le Quebec entier, 27 834 troncons, 2001-2018, arret anticipe a l'epoque 28).
@@ -135,7 +135,6 @@ extraction_capped_by_demand = true
 dupuit_boussinesq = true
 hillslope_length_table = "{DERIVES}/auxiliaires/longueur-versant-grhq.parquet"
 capillary_rise = "darcy" # remontee capillaire de Darcy de la nappe vers la couche 3 a la place de l extraction directe (gain 0,049 en Monteregie, R680)
-river_depth_table = "{DERIVES}/auxiliaires/profondeur-lit-troncons.parquet" # profondeur du lit par troncon, hauteur au-dessus du drainage ramenee au reseau du GRHQ (2026-11-27)
 rock_table = "{DERIVES}/auxiliaires/roc-sigeom-troncons.parquet" # roc tire de la lithologie du SIGEOM (docs/rock-properties.toml)
 water_table_coupling = 0.5 # la percolation vers le roc cesse quand sa nappe atteint la base du sol, sur une frange de 0,5 m
 aquifer = true
