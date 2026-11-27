@@ -1,0 +1,3 @@
+# Profil jusqu'au roc (R686) : entrainement provincial depuis zero, recette recipe-profil-roc-1127.toml (equilibre hydrostatique, sans reservoir de nappe, couche 3 jusqu'au roc de Shangguan et al. 2017 corrigee par troncon). A lancer si le banc du Saint-Laurent sud-ouest le soutient.
+#   sbatch --account=def-atlas01 --array=0 .runs/alliance/province.sbatch .runs/alliance/taches-profil-roc.list
+experiments/unified-profile/recipe-profil-roc-1127.toml 7 -prov-profil-roc ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
