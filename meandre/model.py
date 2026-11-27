@@ -112,6 +112,20 @@ def lake_share_at(node_coords, path):
     c = node_coords.detach().cpu().double().numpy()
     return torch.tensor([table.get(k, 0.0) for k in (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist()], dtype=torch.float32)
 
+def river_depth_at(node_coords, path, default):
+    """Profondeur du lit sous la surface (m) par noeud, lue dans le parquet `path` (colonnes lon, lat, river_depth_m) et appariee aux coordonnees arrondies a 1e-4 degre ; un noeud absent (lac route, tronçon sans cellule) prend `default` (groundwater.river_depth_m)."""
+    import os
+    import numpy as np
+    import pandas as pd
+    path = os.path.expandvars(str(path).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
+    t = pd.read_parquet(path, columns=["lon", "lat", "river_depth_m"])
+    keys = (np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)).tolist()
+    table = dict(zip(keys, t["river_depth_m"].tolist()))
+    c = node_coords.detach().cpu().double().numpy()
+    values = [table.get(k) for k in (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist()]
+    known = sum(v is not None for v in values)
+    return torch.tensor([float(default) if v is None else float(v) for v in values], dtype=torch.float32), known
+
 def remap_field_outputs(sd: dict, stored_names, encoder) -> None:
     """Reprend, par leur NOM, les sorties du champ spatial d'un point de reprise (en place).
 

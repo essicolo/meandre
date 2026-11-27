@@ -395,6 +395,12 @@ if _settings.raw("groundwater.water_table", "0") == "1":
                exponent=_water_table_exponent())
     model.vertical_column.enable_free_water_table(**_np)
     print(f"[etl] NAPPE LIBRE active : {_np}")
+    if _settings.get("groundwater.river_depth_table"):
+        # Profondeur du lit par tronçon (groundwater.river_depth_table, 2026-11-27) : encaissement mesuré sur le relief au lieu d'une valeur uniforme.
+        from meandre.model import river_depth_at
+        _bed, _bed_known = river_depth_at(td.node_coords, _settings.get("groundwater.river_depth_table"), _np["z_riv"])
+        model.vertical_column.set_river_depth(_bed)
+        print(f"[etl] profondeur du lit par troncon : {_bed_known} troncons sur {_bed.numel()} lus dans la table, mediane {float(_bed.median()):.1f} m, centiles 10 et 90 {float(_bed.quantile(0.1)):.1f} et {float(_bed.quantile(0.9)):.1f} m ; les autres a {_np['z_riv']:g} m")
 # PROFIL DE SOL DECLARE (2026-09-20). Une section `[soil]` du TOML remplace les variables
 # d'environnement ci-dessous, qui etaient dix-sept a s'etre accumulees. Elle est COMPLETE :
 # une couche sans processus declare n'a pas de flux. Sans la section, rien ne change.

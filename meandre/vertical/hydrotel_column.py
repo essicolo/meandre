@@ -890,12 +890,12 @@ class HydrotelColumn(nn.Module):
         self._water_table_distance = None
         if self._water_table is not None and settings.get("groundwater.deep_drainage_gradient") == "darcy":
             _p = self._water_table
-            _z_previous_day = _p["z_riv"] - state.S_gw / (1000.0 * (_p["sy"] if getattr(self, "_rock_porosity", None) is None else self._rock_porosity))
+            _z_previous_day = self._bed_depth(state.S_gw) - state.S_gw / (1000.0 * (_p["sy"] if getattr(self, "_rock_porosity", None) is None else self._rock_porosity))
             _soil = self._static["soil"]
             self._water_table_distance = _z_previous_day - (_soil["z1"] + _soil["z2"] + 0.5 * _soil["z3"])
         elif self._water_table is not None and self._water_table.get("coupling", 0.0) > 0.0:
             _p = self._water_table
-            _z_previous_day = _p["z_riv"] - state.S_gw / (1000.0 * (_p["sy"] if getattr(self, "_rock_porosity", None) is None else self._rock_porosity))
+            _z_previous_day = self._bed_depth(state.S_gw) - state.S_gw / (1000.0 * (_p["sy"] if getattr(self, "_rock_porosity", None) is None else self._rock_porosity))
             # Profondeur de la base du sol, sous laquelle la nappe doit se tenir pour que
             # le drainage garde son gradient. `couplage` est l'epaisseur, en metres, sur
             # laquelle le facteur passe de 0 a 1 : c'est la frange capillaire effective.
@@ -939,7 +939,7 @@ class HydrotelColumn(nn.Module):
                 # points de reprise restent lisibles.
                 p = self._water_table
                 sy = torch.full_like(pb, p["sy"]) if getattr(self, "_rock_porosity", None) is None else self._rock_porosity.to(pb.dtype)
-                z = torch.full_like(pb, p["z_riv"]) - state.S_gw / (1000.0 * sy)
+                z = self._bed_depth(pb) - state.S_gw / (1000.0 * sy)
                 # La demande atmosphérique vient de la colonne elle-même, pas d'une saison
                 # imposée : c'est la même ETP qui sèche le sol au-dessus.
                 if getattr(self, "_water_table_learned", False):
@@ -991,7 +991,7 @@ class HydrotelColumn(nn.Module):
                 _h_c = float(settings.get("groundwater.connectivity_head_m"))
                 _divert = torch.zeros_like(pb)
                 if _h_c > 0.0:
-                    _head = torch.clamp(torch.full_like(pb, p["z_riv"]) - z, min=0.0)
+                    _head = torch.clamp(self._bed_depth(pb) - z, min=0.0)
                     _conn = torch.clamp(_head / _h_c, max=1.0)
                     _divert = (1.0 - _conn) * diag["prod_hypo"]
                     prod = prod - _divert
@@ -1002,7 +1002,7 @@ class HydrotelColumn(nn.Module):
                     recharge_mm = pb + _divert - _rise
                 z_new, q_m, e_m = self.free_water_table(
                     z, (pb + _divert - _rise) / 1000.0, sy, torch.ones_like(pb) * _kb_t,
-                    torch.full_like(pb, p["z_riv"]), torch.full_like(pb, _h_ref),
+                    self._bed_depth(pb), torch.full_like(pb, _h_ref),
                     e_max, torch.full_like(pb, p["z_ext"]), withdrawal=prel)
                 Q_bf = q_m * 1000.0
                 # MEMOIRE DU DEFICIT (2026-11-10, R528) : le stock peut devenir negatif quand le pompage
@@ -1010,7 +1010,7 @@ class HydrotelColumn(nn.Module):
                 # reste nul tant que la recharge n'a pas comble ce deficit. Borne a zero, le stock
                 # effacait chaque jour l'eau tiree sous le lit (80 % du pompage souterrain de la
                 # Chateauguay venait de nulle part).
-                S_gw_new = (torch.full_like(pb, p["z_riv"]) - z_new) * sy * 1000.0
+                S_gw_new = (self._bed_depth(pb) - z_new) * sy * 1000.0
                 # L'eau évaporée depuis la zone saturée est une SORTIE ATMOSPHÉRIQUE : sans
                 # elle au bilan, l'audit de fermeture lirait une fuite du volume de la nappe.
                 etr_water_table = e_m * 1000.0
@@ -1059,8 +1059,19 @@ class HydrotelColumn(nn.Module):
             print(f"[nappe] depart lu dans {settings.get('groundwater.initial_depth_table')} : {int(known.sum())} troncons sur {depth.numel()}, "
                   f"profondeur moyenne {float(depth[known].mean()) if bool(known.any()) else float('nan'):.2f} m ; les autres partent a froid", flush=True)
             self._initial_depth_reported = True
-        start = ((p["z_riv"] - torch.where(known, depth, torch.zeros_like(depth))) * 1000.0 * sy).to(storage.dtype)
+        start = ((self._bed_depth(depth) - torch.where(known, depth, torch.zeros_like(depth))) * 1000.0 * sy).to(storage.dtype)
         return torch.where(known, start, storage)
+
+    def _bed_depth(self, like):
+        """Profondeur du lit sous la surface (m), par tronçon si groundwater.river_depth_table l'a posée (set_river_depth), sinon la valeur uniforme de la nappe libre, au format de `like`."""
+        bed = getattr(self, "_river_depth", None)
+        if bed is None:
+            return torch.full_like(like, self._water_table["z_riv"])
+        return bed.to(device=like.device, dtype=like.dtype).expand_as(like)
+
+    def set_river_depth(self, depth):
+        """Pose la profondeur du lit par tronçon (tenseur (n,), m) ; None revient à la valeur uniforme groundwater.river_depth_m (groundwater.river_depth_table, 2026-11-27)."""
+        self._river_depth = None if depth is None else torch.as_tensor(depth, dtype=torch.float32)
 
     def enable_free_water_table(self, sy=0.05, k_b=2.0e-3, z_riv=8.0, h_ref=4.0, e_frac=0.35,
                             z_ext=9.0, exponent=2.0, n_substep=None, coupling=None, learned=None):
