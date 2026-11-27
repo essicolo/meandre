@@ -52,3 +52,11 @@ def test_table_is_matched_on_coordinates_and_missing_reaches_take_the_median(tmp
     _BEDROCK_CACHE.clear()
     depth = bedrock_depth_at(torch.tensor([[-71.2662, 46.7669], [-60.0, 50.0], [-70.7951, 47.1295]], dtype=torch.float64))
     assert torch.allclose(depth, torch.tensor([12.0, 8.0, 3.0]))
+
+
+def test_depth_factor_output_is_centred_on_the_map():
+    from meandre.spatial.field_network import FIELD_BOUNDS, SpatialParams, _log_center
+    assert "bedrock_depth_factor" in SpatialParams.__dataclass_fields__
+    lo, hi, scale = FIELD_BOUNDS["bedrock_depth_factor"]
+    assert (lo, hi, scale) == (0.25, 4.0, "log10")
+    assert _log_center("bedrock_depth_factor") == 1.0

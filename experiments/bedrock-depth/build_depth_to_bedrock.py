@@ -5,7 +5,7 @@ Source : ISRIC, https://files.isric.org/soilgrids/former/2017-03-10/data/BDTICM_
 Étape 1 (`fenetre`) : la fenêtre du Québec est lue à distance dans l'aperçu au facteur 2 du fichier (environ 500 m) et écrite en local. Étape 2 (`troncons`) : pour chaque territoire, la carte est rééchantillonnée sur la grille des unités hydrologiques de PHYSITEL (100 m, moyenne) et moyennée sur chaque tronçon ; la table donne, par tronçon, la moyenne, la médiane et les centiles 10 et 90 en mètres.
 
     python experiments/bedrock-depth/build_depth_to_bedrock.py fenetre <carte-quebec.tif>
-    python experiments/bedrock-depth/build_depth_to_bedrock.py troncons <carte-quebec.tif> <sortie.parquet> ABIT CNDA ...
+    python experiments/bedrock-depth/build_depth_to_bedrock.py troncons <carte-quebec.tif> <dossier des bases DuckDB> <sortie.parquet> ABIT CNDA ...
 """
 import sys
 from pathlib import Path
@@ -71,5 +71,13 @@ if __name__ == "__main__":
     if sys.argv[1] == "fenetre":
         read_window(sys.argv[2])
     else:
+        import duckdb
         platforms = "C:/Users/parse01/documents-locaux/GitHub/plateformes-hydrotel"
-        pl.concat([reach_table(sys.argv[2], t, platforms) for t in sys.argv[4:]]).write_parquet(sys.argv[3])
+        parts = []
+        for t in sys.argv[5:]:
+            table = reach_table(sys.argv[2], t, platforms)
+            nodes = pl.from_arrow(duckdb.connect(f"{sys.argv[3]}/{t.lower()}.duckdb", read_only=True).sql("select node_id, lon, lat from nodes where not is_lake").arrow())
+            parts.append(nodes.join(table, on="node_id").select("territory", "node_id", "lon", "lat", pl.exclude("territory", "node_id", "lon", "lat")))
+        out = pl.concat(parts)
+        out.write_parquet(sys.argv[4])
+        print(f"province : {out.height} tronçons, profondeur du roc moyenne par tronçon : médiane {out['depth_to_bedrock_m'].median():.1f} m, centiles 10 et 90 {out['depth_to_bedrock_m'].quantile(0.1):.1f} et {out['depth_to_bedrock_m'].quantile(0.9):.1f} m, minimum {out['depth_to_bedrock_m'].min():.2f} m -> {sys.argv[4]}")

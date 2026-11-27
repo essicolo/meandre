@@ -76,6 +76,9 @@ FIELD_BOUNDS = {
     "K_aquifer": (0.01, 1000.0, "log10"),
     # Exposant de l'aire contributive par troncon (2026-11-25, R672), sans dimension, en log10 ; centre 8, l'exposant uniforme de la recette.
     "vsa_exponent": (2.0, 32.0, "log10"),
+    # Facteur sur la profondeur du roc de la carte de Shangguan et al. (2017), par troncon (2026-11-27), sans dimension, en log10 ;
+    # centre 1 ; bornes d'un facteur 4 de part et d'autre, l'ecart median entre la carte et l'epaisseur des depots du SIGEOM.
+    "bedrock_depth_factor": (0.25, 4.0, "log10"),
 }
 # PLANCHER ET PLAFOND DE SECURITE des sorties centrees sur un prior (etape 3, 2026-10-26) : la
 # loi p = centre * exp(sigma * z) n'a pas de borne ; la penalite sur z tient le parametre pres
@@ -110,7 +113,7 @@ LEGACY_FIELD_ORDER = (
 # Centre (valeur pour une sortie brute nulle) et pente au centre des sorties log-normales,
 # repris des anciennes lois exp(0,3 x + log centre) pour que les points de reprise existants
 # rendent la meme valeur au voisinage du centre. Valeurs declarees dans [field_constraints].
-_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent")
+_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor")
 
 
 def _log_center(field_name: str) -> float:
@@ -270,8 +273,10 @@ class SpatialParams:
     K_aquifer: Tensor       # [0,01, 1000] m/j, en log10
     # Exposant b de la part ruisselee sur aire saturee, (theta1/thetas1)^b, par troncon (2026-11-25) ; lu si column.saturated_area_exponent_from_field.
     vsa_exponent: Tensor    # [2, 32] sans dimension, en log10
+    # Facteur sur la profondeur du roc de la carte, par troncon (2026-11-27) ; lu si column.bedrock_depth_table est pose.
+    bedrock_depth_factor: Tensor  # [0.25, 4] sans dimension, en log10
 
-    N_PARAMS: ClassVar[int] = 36
+    N_PARAMS: ClassVar[int] = 37
 
     @classmethod
     def from_tensor(cls, x: Tensor) -> "SpatialParams":
@@ -1075,7 +1080,7 @@ class SpatialFieldNetwork(nn.Module):
             # Un noeud a ancre NaN, un lac notamment, garde le parametre borne libre.
             constrained.append(torch.where(torch.isfinite(_a), _anc,
                                            bounded(cols[i], _kmusk()[0], _kmusk()[1]))); i += 1
-        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent"):
+        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor"):
             constrained.append(bound(field_name, cols[i])); i += 1
 
         sp = SpatialParams.from_tensor(torch.stack(constrained, dim=-1))
@@ -1282,6 +1287,11 @@ class SpatialFieldNetwork(nn.Module):
 
         # vg_n
         loss = loss + ((params.vg_n.mean() - tg("vg_n", 1.5)) ** 2) * wt("vg_n")
+
+        # Facteur sur la profondeur du roc (2026-11-27) : moyenne du logarithme rappelee vers 0, la carte de Shangguan et al. (2017) ;
+        # la differenciation entre troncons reste libre. Sans effet si column.bedrock_depth_table n'est pas pose.
+        if settings.get("column.bedrock_depth_table") and getattr(params, "bedrock_depth_factor", None) is not None:
+            loss = loss + (torch.log(params.bedrock_depth_factor).mean() ** 2) * wt("bedrock_depth_factor")
 
         # k_gw récession (log-espace)
         loss = loss + ((torch.log(params.k_gw + 1e-8).mean() - math.log(tg("k_gw", 0.02))) ** 2) * wt("k_gw")

@@ -509,7 +509,11 @@ class HydrotelColumn(nn.Module):
             # surface de pression nulle de son equilibre hydrostatique, et son ecoulement lateral de Dupuit le debit de base.
             import copy as _copy
             _z1 = torch.full_like(like, self.z1) if z1_node is None else z1_node
-            _z1, _z2, _z3 = layers_to_bedrock(_z1, sp.Z2, sp.Z3, bedrock_depth_at(node_coords).to(device=like.device, dtype=like.dtype))
+            _depth = bedrock_depth_at(node_coords).to(device=like.device, dtype=like.dtype)
+            if getattr(sp, "bedrock_depth_factor", None) is not None:
+                # Profondeur de la carte corrigee par le facteur appris par troncon, borne de 0,25 a 4 et rappele vers 1 en moyenne.
+                _depth = _depth * sp.bedrock_depth_factor
+            _z1, _z2, _z3 = layers_to_bedrock(_z1, sp.Z2, sp.Z3, _depth)
             sp = _copy.copy(sp)
             sp.Z1, sp.Z2, sp.Z3 = _z1, _z2, _z3
             z1_node = _z1
