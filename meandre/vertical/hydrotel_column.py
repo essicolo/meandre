@@ -671,6 +671,18 @@ class HydrotelColumn(nn.Module):
                      z11=z11, z22=z22, z33=z33, classes=et_classes, K_c=kc, class_names=list(self._pheno_names))
         if settings.get("column.root_zone_stress") == "layered":
             p_etr["layered"] = ((fc2, wp2), (sp.theta_fc_3, wp3))
+        # STRESS EN POTENTIEL MATRICIEL (column.water_stress = matric, 2026-11-26) : succion de chaque couche par sa courbe de van Genuchten, loi en S de van Genuchten (1987), compensation de Jarvis (1989).
+        _water_stress = settings.get("column.water_stress")
+        if _water_stress == "matric":
+            if settings.get("column.retention") != "van_genuchten":
+                raise ValueError("column.water_stress = 'matric' demande column.retention = 'van_genuchten'")
+            _wc = float(settings.get("column.water_stress_compensation"))
+            if not 0.0 < _wc <= 1.0:
+                raise ValueError(f"column.water_stress_compensation doit etre dans ]0, 1] : {_wc}")
+            p_etr["matric"] = {"layers": tuple((_ths, p_soil[f"vg_n{_i}"], p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"]) for _i, _ths in ((1, sp.porosity_1), (2, sp.porosity_2), (3, sp.porosity_3))),
+                               "psi50": float(settings.get("column.water_stress_psi50_m")), "shape": float(settings.get("column.water_stress_shape")), "compensation": _wc}
+        elif _water_stress != "available_water":
+            raise ValueError(f"column.water_stress inconnu : {_water_stress}")
 
         # milieu humide isolé : actif SI le territorial porte la géométrie par nœud
         # (wet_a_raw). Sinon None (colonne sol seul, ex SLSO). Masqué + sûr gradient.
@@ -942,11 +954,31 @@ class HydrotelColumn(nn.Module):
                     # q = 2 K h^2 / L^2 : coefficient par troncon, charge de reference 1 m, exposant 2.
                     _kb_t, _h_ref = self._boussinesq_coeff.to(pb.dtype), 1.0
                     self.free_water_table.exponent = 2.0
-                e_max = torch.clamp(diag["etp"], min=0.0) * _ef_t / 1000.0
-                # Plafond par la demande restante (2026-11-18) : l'extraction s'ajoutait a l'ETR du sol sans regarder
-                # la demande deja satisfaite, si bien que l'ETR totale pouvait depasser l'ETP.
-                if settings.get("groundwater.extraction_capped_by_demand"):
-                    e_max = torch.minimum(e_max, torch.clamp(diag["etp"] - diag["etr"], min=0.0) / 1000.0)
+                _rise_law = settings.get("groundwater.capillary_rise")
+                if _rise_law == "extraction":
+                    e_max = torch.clamp(diag["etp"], min=0.0) * _ef_t / 1000.0
+                    # Plafond par la demande restante (2026-11-18) : l'extraction s'ajoutait a l'ETR du sol sans regarder
+                    # la demande deja satisfaite, si bien que l'ETR totale pouvait depasser l'ETP.
+                    if settings.get("groundwater.extraction_capped_by_demand"):
+                        e_max = torch.minimum(e_max, torch.clamp(diag["etp"] - diag["etr"], min=0.0) / 1000.0)
+                elif _rise_law == "darcy":
+                    e_max = None
+                else:
+                    raise ValueError(f"groundwater.capillary_rise inconnu : {_rise_law!r} (attendu extraction ou darcy)")
+                # REMONTEE CAPILLAIRE (groundwater.capillary_rise = darcy, 2026-11-26) : Darcy stationnaire de la nappe de la veille
+                # (profondeur z) vers le milieu de la couche 3, apres le pas du sol ; l'eau entre dans la couche 3, que la transpiration
+                # prend ensuite normalement, et sort de la nappe par la recharge nette. Flux en m par unite de surface de SOL, d'ou fsa
+                # pour la nappe, rapportee au troncon comme le drainage pb.
+                _rise = torch.zeros_like(pb)
+                if _rise_law == "darcy":
+                    if settings.get("column.retention") != "van_genuchten":
+                        raise ValueError("groundwater.capillary_rise = 'darcy' demande column.retention = 'van_genuchten'")
+                    from meandre.vertical.water_table import capillary_rise
+                    _soil = self._static["soil"]
+                    _q_up = capillary_rise(a.theta3, z - (_soil["z1"] + _soil["z2"] + 0.5 * _soil["z3"]), _soil["z3"], _soil["thetas3"], _soil["theta_r3"], _soil["vg_n3"], _soil["vg_alpha3"], _soil["ks3"] * 24.0, settings.get("column.interlayer_conductivity"))
+                    a.theta3 = a.theta3 + _q_up / _soil["z3"]
+                    _rise = _q_up * _soil["fsa"] * 1000.0
+                    diag["capillary_rise_mm"] = _rise
                 prel = None if gw_withdrawal_mm is None else -gw_withdrawal_mm / 1000.0
                 # Prélèvement souterrain net (mm/j, positif quand on retire) : il quitte la nappe sans
                 # passer par la rivière ; l'audit du bilan le compte parmi les sorties (R527).
@@ -965,8 +997,11 @@ class HydrotelColumn(nn.Module):
                     prod = prod - _divert
                     diag["prod_hypo"] = diag["prod_hypo"] - _divert
                     recharge_mm = pb + _divert
+                if _rise_law == "darcy":
+                    # Recharge nette : drainage profond moins remontee capillaire ; le bilan de la nappe ferme sur elle.
+                    recharge_mm = pb + _divert - _rise
                 z_new, q_m, e_m = self.free_water_table(
-                    z, (pb + _divert) / 1000.0, sy, torch.ones_like(pb) * _kb_t,
+                    z, (pb + _divert - _rise) / 1000.0, sy, torch.ones_like(pb) * _kb_t,
                     torch.full_like(pb, p["z_riv"]), torch.full_like(pb, _h_ref),
                     e_max, torch.full_like(pb, p["z_ext"]), withdrawal=prel)
                 Q_bf = q_m * 1000.0
@@ -1333,7 +1368,7 @@ class HydrotelColumn(nn.Module):
         e1, e2, e3 = calcule_etr(state.theta1, state.theta2, state.theta3,
                                  etp_classes, roots, leaves, pe["thetacc"], pe["thetapf"],
                                  pe["alpha"], pe["z11"], pe["z22"], pe["z33"], pe["des"], pe["coef_assech"],
-                                 layered=pe.get("layered"))
+                                 layered=pe.get("layered"), matric=pe.get("matric"))
 
         # 5. bilan sol BV3C2 (porte gel via prof_gel_cm + couvert nival)
         cover_mm = snow_new["couvert_nival_mm"]

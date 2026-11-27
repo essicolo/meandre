@@ -680,6 +680,8 @@ if _cd and getattr(model.vertical_column, "soil_profile", None) is not None:
             print(f"[etl] couche {_pr.layer} {_pr.kind} {_pr.form} : drainage_select={_select}, actif sur {int(_share.sum())}/{n_nodes} troncons (classe {'>' if _select == 'poor' else '<='} {_class_threshold:g})")
         _resolved_procs.append(_pr)
     model.vertical_column.soil_profile = type(_sp)(layers=_sp.layers, processes=tuple(_resolved_procs))
+    if _settings.get("groundwater.percolation_ceiling") == "none":
+        print("[etl] groundwater.percolation_ceiling = none : le plafond de percolation ci-dessus est IGNORE par la boucle du sol (Darcy seul, borne par le roc)")
 # PLAFOND PAR LE MATERIAU SOUS LE SOL (2026-11-16) : `[soil.ceiling_from_materials]`, cle `table`
 # (parquet region, troncon, plafond_mm_j, construit par builders/substratum_ceiling depuis des
 # conductivites declarees). Exclusif de la regle de drainage. Un processus de percolation a plafond
@@ -1702,7 +1704,8 @@ if os.environ.get("ETL_DUMP_REACH"):
                                # Elle se compare en ANOMALIES, l'elevation absolue demandant
                                # l'altitude du lit, donc c'est la serie mensuelle qui sert.
                                ("water_depth_m", "profondeur_eau", False),
-                               ("etr_mh", "etr_mh", True)):
+                               ("etr_mh", "etr_mh", True),
+                               ("capillary_rise", "remontee_capillaire", True)):
         _v = getattr(_dg_r, _att, None) if _dg_r is not None else None
         if _v is None or not hasattr(_v, "shape") or _v.shape[-1:] != (n_nodes,):
             continue

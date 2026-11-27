@@ -10,6 +10,7 @@ Constantes : BETA=1.1 (constantes.hpp:48). Params sol (thetacc/thetapf/alpha)
 de proprietehydrolique.sol ; des/coef_assech/krec de bv3c.csv.
 """
 from __future__ import annotations
+import math
 import torch
 from torch import Tensor
 
@@ -23,8 +24,24 @@ def _stress(ftheta: Tensor, alpha: Tensor) -> Tensor:
     return (1.0 - eaf) / (1.0 - 2.0 * ea + eaf)
 
 
+def log_suction_vg(theta: Tensor, thetas: Tensor, n: Tensor, theta_r: Tensor, alpha: Tensor) -> Tensor:
+    """Logarithme de la succion de van Genuchten (psi en m, positive) : ln psi = ln(Se^(-1/m) - 1) / n - ln alpha.
+
+    Calcul en logarithme, ln(e^x - 1) = x + ln(1 - e^(-x)) avec x = -ln(Se) / m, pour rester fini quand Se est petit et n proche de 1 (Se^(-1/m) dépasse le plus grand flottant à 32 bits dès Se = 1e-3 pour n = 1,09). Les bornes de Se ne sont que numériques : au plus petit flottant positif la succion est telle que le stress vaut déjà zéro à la précision machine, et VG_SE_MAX est celle de `vg_psi`."""
+    from meandre.hydrotel.bv3c2 import VG_SE_MAX
+    m = 1.0 - 1.0 / n
+    se = torch.clamp((theta - theta_r) / torch.clamp(thetas - theta_r, min=1e-6), min=torch.finfo(theta.dtype).tiny, max=VG_SE_MAX)
+    x = -torch.log(se) / m
+    return (x + torch.log(-torch.expm1(-x))) / n - torch.log(alpha)
+
+
+def matric_stress(log_psi: Tensor, psi50, shape) -> Tensor:
+    """Facteur de prélèvement racinaire de van Genuchten (1987), loi continue en S : 1 / (1 + (psi / psi50)^p), écrit sigmoid(-p (ln psi - ln psi50)). psi50 en m de succion, p sans dimension."""
+    return torch.sigmoid(-float(shape) * (log_psi - math.log(float(psi50))))
+
+
 def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
-                thetacc, thetapf, alpha, z11, z22, z33, des, coef_assech, layered=None):
+                thetacc, thetapf, alpha, z11, z22, z33, des, coef_assech, layered=None, matric=None):
     """CalculeEtr (bv3c2.cpp:2211), un pas de temps, sommé sur les classes
     perméables. Tout vectorisé sur les nœuds ; les listes par classe sont des
     listes Python (peu de classes).
@@ -37,6 +54,7 @@ def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
     point de fletrissement de la couche 1), ou ((cc2, pf2), (cc3, pf3)) : stress juge sur l'eau
     utile de chaque couche ponderee par sa part racinaire (2026-10-29, R445). Hydrotel suppose une
     texture homogene ; une couche 1 organique jugeait les couches minerales presque seches.
+    matric : None (eau utile ci-dessus), ou un dictionnaire {"layers": ((thetas, n, theta_r, alpha_vg) par couche), "psi50", "shape", "compensation"} (column.water_stress = "matric", 2026-11-26). Le facteur de chaque couche est la loi en S de van Genuchten (1987) sur la succion de sa courbe de rétention ; l'évaporation du sol nu lit celui de la couche 1. La transpiration totale lit l'indice de stress pondéré par les racines omega = somme r_i a_i (Jarvis 1989), r_i part de la profondeur racinaire dans la couche i, par la forme continue omega / (omega_c + (1 - omega_c) omega) : omega_c = 1 sans compensation, plus petit une couche humide compense davantage une couche sèche. La transpiration se répartit entre couches au prorata de r_i a_i : une couche sèche cède sa part aux couches humides. Ni capacité au champ ni point de flétrissement, ni le alpha d'assèchement appris.
     Retourne (etr1, etr2, etr3) [m]."""
     z1 = z11
     z2 = z11 + z22
@@ -45,13 +63,19 @@ def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
     etr2 = torch.zeros_like(theta1)
     etr3 = torch.zeros_like(theta1)
     denom_cc = (thetacc - thetapf)
+    if matric is not None:
+        _psi50, _shape, _wc = matric["psi50"], matric["shape"], float(matric["compensation"])
+        s1, s2, s3 = (matric_stress(log_suction_vg(th, *layer), _psi50, _shape) for th, layer in zip((theta1, theta2, theta3), matric["layers"]))
 
     for etp, z, lai in zip(etp_classes, root_depth, leaf_index):
         pos = etp > 0.0
         evapo = etp * torch.exp(-des * lai)
         # évaporation sol nu depuis la couche 1
-        ftheta1 = torch.clamp((theta1 - thetapf) / denom_cc, 0.0, 1.0)
-        kas = _stress(ftheta1, alpha)
+        if matric is None:
+            ftheta1 = torch.clamp((theta1 - thetapf) / denom_cc, 0.0, 1.0)
+            kas = _stress(ftheta1, alpha)
+        else:
+            kas = s1
         esnu = (coef_assech * kas) * evapo
         etr1 = etr1 + torch.where(pos, esnu, torch.zeros_like(esnu))
 
@@ -66,7 +90,20 @@ def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
         dz1 = torch.clamp(torch.minimum(zc, z1t), min=0.0)
         dz2 = torch.clamp(torch.minimum(zc, z2t) - z1t, min=0.0)
         dz3 = torch.clamp(zc - z2t, min=0.0)
-        theta_rz = (theta1 * dz1 + theta2 * dz2 + theta3 * dz3) / torch.clamp(zc, min=1e-12)
+        if matric is not None:
+            zc_safe = torch.clamp(zc, min=1e-12)
+            w1, w2, w3 = dz1 / zc_safe * s1, dz2 / zc_safe * s2, dz3 / zc_safe * s3
+            omega = w1 + w2 + w3
+            kat = omega / (_wc + (1.0 - _wc) * omega)
+            ratio = torch.where(evapo > 0.0, esnu / torch.clamp(evapo, min=1e-12), torch.zeros_like(evapo))
+            tp = (coef_assech * kat) * ((etp - evapo) * (BETA + (1.0 - BETA) * ratio))
+            ok = pos & (zc > 0.0)
+            omega_safe = torch.clamp(omega, min=1e-12)
+            etr1 = etr1 + torch.where(ok, tp * w1 / omega_safe, torch.zeros_like(tp))
+            etr2 = etr2 + torch.where(ok, tp * w2 / omega_safe, torch.zeros_like(tp))
+            etr3 = etr3 + torch.where(ok, tp * w3 / omega_safe, torch.zeros_like(tp))
+            continue
+        theta_rz =(theta1 * dz1 + theta2 * dz2 + theta3 * dz3) / torch.clamp(zc, min=1e-12)
         if layered is None:
             ftheta_rz = torch.clamp((theta_rz - thetapf) / denom_cc, 0.0, 1.0)
         else:
