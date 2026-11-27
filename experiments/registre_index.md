@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 620 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 621 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -622,3 +622,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R677 | 2026-11-26 | ÉTABLI | nappe | Partie à froid (stock nul en 2000), la nappe libre de la Montérégie s'enfonce pendant toute la simulation
 - R678 | 2026-11-26 | RÉFUTÉ | nappe | L'aire saturée commandée par la nappe selon le critère d'O'Loughlin (`column.saturated_area_law = "water_table"`, sans paramètre
 - R679 | 2026-11-26 | MESURÉ | nappe | Le Saint-Laurent sud-ouest porte le défaut de couplage sans autre défaut d'orage
+- R680 | 2026-11-27 | MESURÉ | routage | Affinages de six époques à 3e-5 depuis le modèle du 21 novembre (Narval, 26 novembre), meilleure perte de sélection 2019-2021
