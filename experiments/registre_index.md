@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 623 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 624 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -625,3 +625,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R680 | 2026-11-27 | MESURÉ | routage | Affinages de six époques à 3e-5 depuis le modèle du 21 novembre (Narval, 26 novembre), meilleure perte de sélection 2019-2021
 - R681 | 2026-11-27 | ÉTABLI | routage | La succion de demi-prélèvement du stress hydrique matriciel (`column.water_stress_psi50_m`) est sans effet
 - R682 | 2026-11-27 | MESURÉ | sol | Profondeur du lit par tronçon (`groundwater.river_depth_table`)
+- R683 | 2026-11-27 | ÉTABLI | nappe | Une part de la dépendance des crues d'été au stock lent passe par la nappe mesurée
