@@ -82,6 +82,9 @@ FIELD_BOUNDS = {
     # Longueur de decroissance de la conductivite de la couche 3 avec la profondeur, par troncon (2026-11-28), en m, en log10 ; de 0,1 m
     # (transmissivite confinee au sommet de la couche) a 100 m, ordre des valeurs de Fan et al. (2013, 5 a 120 m) ou la couche est uniforme.
     "conductivity_decay_length": (0.1, 100.0, "log10"),
+    # Epaisseur du roc fracture sous le profil, par troncon (2026-11-28), en m, en log10 ; centre 30 m, l'aquifere regional de roc
+    # fracture des rapports PACES etant les trente a soixante premiers metres du roc.
+    "rock_layer_thickness": (5.0, 100.0, "log10"),
 }
 # PLANCHER ET PLAFOND DE SECURITE des sorties centrees sur un prior (etape 3, 2026-10-26) : la
 # loi p = centre * exp(sigma * z) n'a pas de borne ; la penalite sur z tient le parametre pres
@@ -116,7 +119,7 @@ LEGACY_FIELD_ORDER = (
 # Centre (valeur pour une sortie brute nulle) et pente au centre des sorties log-normales,
 # repris des anciennes lois exp(0,3 x + log centre) pour que les points de reprise existants
 # rendent la meme valeur au voisinage du centre. Valeurs declarees dans [field_constraints].
-_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length")
+_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness")
 
 
 def _log_center(field_name: str) -> float:
@@ -280,8 +283,10 @@ class SpatialParams:
     bedrock_depth_factor: Tensor  # [0.25, 4] sans dimension, en log10
     # Longueur de decroissance de la conductivite de la couche 3 avec la profondeur (2026-11-28) ; lue si column.conductivity_decay est pose.
     conductivity_decay_length: Tensor  # [0.1, 100] m, en log10
+    # Epaisseur du roc fracture sous le profil (2026-11-28) ; lue si groundwater.fractured_rock est pose.
+    rock_layer_thickness: Tensor  # [5, 100] m, en log10
 
-    N_PARAMS: ClassVar[int] = 38
+    N_PARAMS: ClassVar[int] = 39
 
     @classmethod
     def from_tensor(cls, x: Tensor) -> "SpatialParams":
@@ -1085,7 +1090,7 @@ class SpatialFieldNetwork(nn.Module):
             # Un noeud a ancre NaN, un lac notamment, garde le parametre borne libre.
             constrained.append(torch.where(torch.isfinite(_a), _anc,
                                            bounded(cols[i], _kmusk()[0], _kmusk()[1]))); i += 1
-        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length"):
+        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness"):
             constrained.append(bound(field_name, cols[i])); i += 1
 
         sp = SpatialParams.from_tensor(torch.stack(constrained, dim=-1))

@@ -859,6 +859,16 @@ class HydrotelColumn(nn.Module):
         elif settings.get("column.saturated_area_law") != "surface_layer":
             raise ValueError(f"column.saturated_area_law inconnu : {settings.get('column.saturated_area_law')}")
         self.params_from_nerf(spatial_params, territorial, node_coords)
+        # ROC FRACTURE SOUS LE PROFIL (groundwater.fractured_rock, 2026-11-28) : porosite de drainage et conductivite de la table du
+        # roc, epaisseur sortie du champ, conductivite laterale du roc multipliee par le facteur de versant comme sous la nappe libre.
+        self._fractured = None
+        if settings.get("groundwater.fractured_rock"):
+            if not settings.get("column.bedrock_depth_table") or not settings.get("groundwater.rock_table") or self.use_aquifer:
+                raise ValueError("groundwater.fractured_rock demande column.bedrock_depth_table, groundwater.rock_table et groundwater.aquifer faux")
+            _k, _n = rock_properties_at(node_coords)
+            _dev, _dt = spatial_params.K_sat_1.device, spatial_params.K_sat_1.dtype
+            _soil = self._static["soil"]
+            self._fractured = dict(porosity=_n.to(_dev, _dt), thickness=spatial_params.rock_layer_thickness, k_lateral=_k.to(_dev, _dt) * spatial_params.hillslope_factor, sin_slope=torch.sin(torch.atan(torch.as_tensor(_soil["slope"], device=_dev, dtype=_dt))), length=hillslope_length_at(node_coords).to(_dev, _dt))
         n = init_state.theta1.shape[0]
         dev, dt = init_state.theta1.device, init_state.theta1.dtype
         previous = getattr(self, "_aux", None)
@@ -949,6 +959,11 @@ class HydrotelColumn(nn.Module):
             _soil = self._static["soil"]
             _z_soil = _soil["z1"] + _soil["z2"] + _soil["z3"]
             self._l3_gradient = torch.clamp((_z_previous_day - _z_soil) / _p["coupling"], 0.0, 1.0)
+        if getattr(self, "_fractured", None) is not None:
+            # Roc fracture : la percolation de la couche 3 garde la part non saturee du roc de la veille, 1 - S / S_max.
+            from meandre.vertical.fractured_rock import percolation_gradient
+            _fr = self._fractured
+            self._l3_gradient = percolation_gradient(state.S_gw, _fr["porosity"], _fr["thickness"])
         # Stock de nappe de la VEILLE, en millimetres : la recharge du jour y entre plus bas. Il est
         # la manette des formes d'aire saturee du profil de sol declare, comme SPILL_GW (R447) :
         # une nappe qui tient l'etiage haut elargit l'aire ruisselante. Pose avant l'appel au sol.
@@ -1073,6 +1088,27 @@ class HydrotelColumn(nn.Module):
             diag["lateral_mm"] = prod
         else:
             S_gw_new = state.S_gw
+            if getattr(self, "_fractured", None) is not None:
+                # ROC FRACTURE (groundwater.fractured_rock, 2026-11-28) : la percolation de la couche 3 (pb) recharge le roc au lieu de sortir
+                # le jour meme ; le roc se vide vers la riviere par Dupuit-Forchheimer ; un prelevement souterrain est pris dans le roc,
+                # le reste dans la couche 3 plus bas.
+                from meandre.vertical.fractured_rock import step as _rock_step
+                _fr = self._fractured
+                _demand = None if gw_withdrawal_mm is None else torch.clamp(-gw_withdrawal_mm, min=0.0)
+                S_gw_new, Q_rock, _taken_rock = _rock_step(state.S_gw, pb, _fr["porosity"], _fr["thickness"], _fr["k_lateral"], _fr["sin_slope"], _fr["length"], withdrawal=_demand, n_substep=int(settings.get("groundwater.water_table_substeps")))
+                prod = prod - pb + Q_rock
+                diag["prod_base"] = Q_rock
+                diag["lateral_mm"] = prod
+                diag["rock_storage_mm"] = S_gw_new
+                if gw_withdrawal_mm is not None:
+                    # Rejets (positifs) au roc ; part du pompage que le roc n'a pas fournie, a la couche 3.
+                    _rejection = torch.clamp(gw_withdrawal_mm, min=0.0)
+                    S_gw_new, _q_rej, _ = _rock_step(S_gw_new, _rejection, _fr["porosity"], _fr["thickness"], _fr["k_lateral"], _fr["sin_slope"], _fr["length"], n_substep=1, dt=0.0)
+                    prod = prod + _q_rej
+                    diag["prod_base"] = diag["prod_base"] + _q_rej
+                    diag["lateral_mm"] = prod
+                    gw_withdrawal_mm = -(_demand - _taken_rock)
+                    diag["gw_withdrawal_rock_mm"] = _taken_rock - _rejection
             if gw_withdrawal_mm is not None and settings.get("column.bedrock_depth_table"):
                 # Prelevement souterrain pris dans l'eau de la couche 3, qui porte la zone saturee jusqu'au roc : borne par l'eau
                 # au-dessus de la teneur residuelle, un rejet (positif) entre sans borne ; la part non satisfaite n'est pas prelevee.
@@ -1082,6 +1118,8 @@ class HydrotelColumn(nn.Module):
                 _taken = torch.maximum(gw_withdrawal_mm, -_available)
                 a.theta3 = a.theta3 + _taken / _z3m
                 diag["gw_withdrawal_mm"] = -_taken
+                if "gw_withdrawal_rock_mm" in diag:
+                    diag["gw_withdrawal_mm"] = diag["gw_withdrawal_mm"] + diag["gw_withdrawal_rock_mm"]
             elif gw_withdrawal_mm is not None:
                 pb_new = torch.clamp(pb + gw_withdrawal_mm, min=0.0)
                 prod = prod + (pb_new - pb)

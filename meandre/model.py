@@ -445,7 +445,7 @@ class HydroModel(nn.Module):
         return dict(c)
 
     def _equilibrium_start(self, forcing, state, graph, node_coords, territorial, withdrawals, day_of_year, dam_data, days) -> HydroState:
-        """État d'équilibre périodique du départ à froid : les `days` premiers jours du forçage sont rejoués, état conservé, jusqu'à ce que l'eau du sol varie d'un cycle au suivant de moins de la tolérance déclarée, en moyenne sur les tronçons. Sans gradient : l'état de départ n'est pas appris."""
+        """État d'équilibre périodique du départ à froid : les `days` premiers jours du forçage sont rejoués, état conservé, jusqu'à ce que l'eau du sol et le stock souterrain varient d'un cycle au suivant de moins de la tolérance déclarée, en moyenne sur les tronçons. Sans gradient : l'état de départ n'est pas appris."""
         days = min(int(days), forcing.shape[0])
         tolerance = float(settings.get("column.equilibrium_start_tolerance_mm"))
         max_cycles = int(settings.get("column.equilibrium_start_max_cycles"))
@@ -457,7 +457,8 @@ class HydroModel(nn.Module):
                 soil = self.vertical_column._static["soil"]
 
                 def soil_water_mm(s):
-                    return 1000.0 * (s.theta1 * soil["z1"] + s.theta2 * soil["z2"] + s.theta3 * soil["z3"])
+                    # Eau du sol et stock souterrain (nappe libre ou roc fracture, S_gw en mm) : un roc qui se remplit lentement retarde l'equilibre.
+                    return 1000.0 * (s.theta1 * soil["z1"] + s.theta2 * soil["z2"] + s.theta3 * soil["z3"]) + s.S_gw
 
                 first = previous = soil_water_mm(state)
                 n_cycles, change = 1, None
