@@ -57,10 +57,27 @@ def table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, 
     return _table(*args)
 
 
-def _table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, decay_length: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
+def _water_table_grid(z: Tensor) -> Tensor:
+    """Grille des hauteurs de nappe w au-dessus de la base de la couche, (N, G), croissante : sous la base jusqu'à 100 m, puis de la base au sommet."""
     u = torch.linspace(0.0, 1.0, N_ABOVE, dtype=z.dtype, device=z.device)
     below = -torch.tensor(DEPTHS_BELOW_M, dtype=z.dtype, device=z.device)
-    w = torch.cat([below.flip(0)[None, :].expand(z.shape[0], -1), u[None, :] * z[:, None]], dim=1)   # (N, G), croissant
+    return torch.cat([below.flip(0)[None, :].expand(z.shape[0], -1), u[None, :] * z[:, None]], dim=1)
+
+
+def top_suction(theta: Tensor, theta_bar: Tensor, z: Tensor) -> Tensor:
+    """Succion au sommet de la couche à l'équilibre hydrostatique, z − w (m), w la hauteur de la nappe au-dessus de la base lue dans la table θ̄(w) à la teneur en eau `theta` (column.interface_suction = hydrostatic_top, 2026-11-28). Nulle quand la couche est saturée, z + 100 m au plus sec de la grille."""
+    w = _water_table_grid(z)
+    g = theta_bar.shape[1]
+    idx = torch.searchsorted(theta_bar.contiguous(), theta.detach()[:, None].contiguous()).squeeze(1).clamp(1, g - 1)
+    lo = idx - 1
+    t0, t1 = theta_bar.gather(1, lo[:, None]).squeeze(1), theta_bar.gather(1, idx[:, None]).squeeze(1)
+    a = torch.clamp((theta - t0) / torch.clamp(t1 - t0, min=1e-12), 0.0, 1.0)
+    w_theta = w.gather(1, lo[:, None]).squeeze(1) * (1.0 - a) + w.gather(1, idx[:, None]).squeeze(1) * a
+    return z - w_theta
+
+
+def _table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, decay_length: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
+    w = _water_table_grid(z)
     pairs = gauss_legendre(QUADRATURE_POINTS)
     xq = torch.tensor([x for x, _ in pairs], dtype=z.dtype, device=z.device)
     wq = torch.tensor([w for _, w in pairs], dtype=z.dtype, device=z.device)

@@ -155,6 +155,11 @@ def interlayer_conductivity(k_a: torch.Tensor, k_b: torch.Tensor, rule: str) -> 
     raise ValueError(f"column.interlayer_conductivity = {rule!r} : attendu l'une de {INTERLAYER_RULES}")
 
 
+def exchange_flux(k: torch.Tensor, suction_above: torch.Tensor, suction_below: torch.Tensor, distance: torch.Tensor) -> torch.Tensor:
+    """Flux de Darcy entre deux points superposés, positif vers le bas : q = k ((s_dessous − s_dessus) / distance + 1), succions en m, distance verticale en m."""
+    return k * ((suction_below - suction_above) / distance + 1.0)
+
+
 def vg_K_of_suction(psi, ks, n, alpha):
     """Conductivité de Mualem-van Genuchten en fonction de la succion (m, positive) : Se = (1 + (alpha·psi)^n)^(−m), puis la même expression que `vg_K`."""
     m = 1.0 - 1.0 / n
@@ -436,6 +441,24 @@ class BV3C2Clone(torch.nn.Module):
             _path_nodes = gauss_legendre(settings.get("column.interlayer_path_points"))
             _path_span = float(settings.get("column.interlayer_path_span"))
         _profile = p.get("soil_profile")
+        # SUCCION D'INTERFACE AU SOMMET DE LA COUCHE 3 (column.interface_suction = hydrostatic_top, 2026-11-28) : l'echange 2-3 lit la
+        # succion du sommet de la couche 3 a l'equilibre hydrostatique, z3 - w, a z2 / 2 du milieu de la couche 2, et la conductivite
+        # de la couche 3 a cette succion ; une couche 3 epaisse rend alors l'eau de sa zone saturee aux racines.
+        _top = settings.get("column.interface_suction") == "hydrostatic_top"
+        if _top:
+            if p.get("hydrostatic3") is None or _KS3 is None:
+                raise ValueError("column.interface_suction = 'hydrostatic_top' demande column.lateral_transmissivity = 'hydrostatic' et column.retention = 'van_genuchten'")
+            if _path:
+                raise ValueError("column.interface_suction = 'hydrostatic_top' n'est pas ecrit pour column.interlayer_conductivity = 'suction_path'")
+            from meandre.vertical.hydrostatic import top_suction as _top_suction
+            _theta_bar3 = p["hydrostatic3"][0]
+            _P3i = lambda t: _top_suction(t, _theta_bar3, z3)
+            _K3i = lambda t: _KS3(_P3i(t))
+            _d23 = 0.5 * z2
+        elif settings.get("column.interface_suction") != "layer_mean":
+            raise ValueError(f"column.interface_suction inconnu : {settings.get('column.interface_suction')}")
+        else:
+            _P3i, _K3i, _d23 = _P3, _K3, 0.5 * (z2 + z3)
 
         def _outflows(t2_, t3_, k2_, k3_):
             """Sorties propres aux couches 2 et 3 (m/h) : latérale de la couche 2, latérale et percolation de la couche 3, freins de gel compris."""
@@ -501,10 +524,16 @@ class BV3C2Clone(torch.nn.Module):
             if _path:
                 k12 = suction_path_conductivity(ps1, ps2, _KS1, _KS2, z1, z2, _path_nodes, _path_span)
                 k23 = suction_path_conductivity(ps2, ps3, _KS2, _KS3, z2, z3, _path_nodes, _path_span)
+            elif _top:
+                ps3i = _P3i(t3); k3i = _K3i(t3)
+                k12 = interlayer_conductivity(k1, k2, _rule); k23 = interlayer_conductivity(k2, k3i, _rule)
             else:
                 k12 = interlayer_conductivity(k1, k2, _rule); k23 = interlayer_conductivity(k2, k3, _rule)
             qq12 = k12 * (2.0 * (ps2 - ps1) / (z1 + z2) + 1.0)
-            qq23 = k23 * (2.0 * (ps3 - ps2) / (z2 + z3) + 1.0)
+            if _top:
+                qq23 = exchange_flux(k23, ps2, ps3i, _d23)
+            else:
+                qq23 = k23 * (2.0 * (ps3 - ps2) / (z2 + z3) + 1.0)
             q2, q3_lat, q3 = _outflows(t2, t3, k2, k3)
             qq12 = qq12 * throttle; qq23 = qq23 * throttle2
             # CalculeRuisselement (l.2191-2201) sur t1 COURANT : si t1 saturé,
@@ -597,17 +626,24 @@ class BV3C2Clone(torch.nn.Module):
                     g23 = 2.0 * (ps3 - ps2) / (z2 + z3) + 1.0
                     c12 = 2.0 / (z1 + z2)
                     c23 = 2.0 / (z2 + z3)
+                    if _top:
+                        # Echange 2-3 au sommet de la couche 3 : succion, conductivite et distance de l'interface.
+                        dk3 = (_K3i(t3 + h) - k3i) / h
+                        dp3 = (_P3i(t3 + h) - ps3i) / h
+                        g23 = (ps3i - ps2) / _d23 + 1.0
+                        c23 = 1.0 / _d23
+                    k3w = k3i if _top else k3
                     # Derivees de la conductivite d'interface par rapport a celle de chaque couche.
                     if _rule == "harmonic":
-                        _s12 = torch.clamp(k1 + k2, min=1e-30) ** 2; _s23 = torch.clamp(k2 + k3, min=1e-30) ** 2
+                        _s12 = torch.clamp(k1 + k2, min=1e-30) ** 2; _s23 = torch.clamp(k2 + k3w, min=1e-30) ** 2
                         w12_1 = 2.0 * k2 * k2 / _s12; w12_2 = 2.0 * k1 * k1 / _s12
-                        w23_2 = 2.0 * k3 * k3 / _s23; w23_3 = 2.0 * k2 * k2 / _s23
+                        w23_2 = 2.0 * k3w * k3w / _s23; w23_3 = 2.0 * k2 * k2 / _s23
                     elif _rule == "geometric":
                         w12_1 = 0.5 * k12 / torch.clamp(k1, min=1e-30); w12_2 = 0.5 * k12 / torch.clamp(k2, min=1e-30)
-                        w23_2 = 0.5 * k23 / torch.clamp(k2, min=1e-30); w23_3 = 0.5 * k23 / torch.clamp(k3, min=1e-30)
+                        w23_2 = 0.5 * k23 / torch.clamp(k2, min=1e-30); w23_3 = 0.5 * k23 / torch.clamp(k3w, min=1e-30)
                     elif not _path:
                         w12_1 = (k1 >= k2).to(t1.dtype); w12_2 = 1.0 - w12_1
-                        w23_2 = (k2 >= k3).to(t1.dtype); w23_3 = 1.0 - w23_2
+                        w23_2 = (k2 >= k3w).to(t1.dtype); w23_3 = 1.0 - w23_2
                     if _path:
                         # La conductivité d'interface dépend des succions des deux nœuds, non de leurs conductivités : ses dérivées par la règle de Leibniz.
                         s12_1, s12_2 = suction_path_slopes(ps1, ps2, k1, k2, k12, _KS1, _KS2, z1, z2, dk1, dk2, dp1, dp2)
