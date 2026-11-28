@@ -559,8 +559,12 @@ class HydrotelColumn(nn.Module):
             if settings.get("column.retention") != "van_genuchten":
                 raise ValueError("column.lateral_transmissivity = 'hydrostatic' demande column.retention = 'van_genuchten'")
             from meandre.vertical.hydrostatic import table as _hydrostatic_table
-            for _i, (_z, _ths, _ks) in ((2, (sp.Z2, sp.porosity_2, sp.K_sat_2 / 24.0)), (3, (sp.Z3, sp.porosity_3, sp.K_sat_3 / 24.0))):
-                p_soil[f"hydrostatic{_i}"] = _hydrostatic_table(_z, _ths, p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"], p_soil[f"vg_n{_i}"], _ks) + (_ks,)
+            # CONDUCTIVITE DECROISSANTE AVEC LA PROFONDEUR (column.conductivity_decay, 2026-11-28) : couche 3 seulement, longueur apprise par troncon.
+            _decay3 = sp.conductivity_decay_length if settings.get("column.conductivity_decay") else None
+            for _i, (_z, _ths, _ks, _decay) in ((2, (sp.Z2, sp.porosity_2, sp.K_sat_2 / 24.0, None)), (3, (sp.Z3, sp.porosity_3, sp.K_sat_3 / 24.0, _decay3))):
+                p_soil[f"hydrostatic{_i}"] = _hydrostatic_table(_z, _ths, p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"], p_soil[f"vg_n{_i}"], _ks, decay_length=_decay) + (_ks,)
+        elif settings.get("column.conductivity_decay"):
+            raise ValueError("column.conductivity_decay demande column.lateral_transmissivity = 'hydrostatic'")
         elif settings.get("column.lateral_transmissivity") != "field_capacity":
             raise ValueError(f"column.lateral_transmissivity inconnu : {settings.get('column.lateral_transmissivity')}")
         # PROFIL DE SOL DECLARE (2026-09-20). Quand une section `[soil]` a ete lue, elle

@@ -44,18 +44,20 @@ def _vg_k(s, ks, alpha, n):
     return ks * se.sqrt() * (1.0 - _safe_pow((1.0 - se.pow(1.0 / m)).clamp(min=0.0), m)).pow(2.0)
 
 
-def table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+def table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, decay_length: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
     """θ̄, T (m²/h si ks en m/h) et h sur la grille des hauteurs de nappe, (N, G), θ̄ croissant le long de G. Tous les arguments sont par tronçon, (N,).
 
+    `decay_length` (m, par tronçon, column.conductivity_decay, 2026-11-28) : la conductivité à saturation décroît en exp(−d / e) avec la profondeur d sous le sommet de la couche, forme de Fan et al. (2013, Science 339, éq. S5, K = K0 exp(−z'/f) sous le sol) ; la partie saturée de hauteur h donne K e [exp(−(z − h) / e) − exp(−z / e)] et la transmissivité reste bornée par K e quelle que soit l'épaisseur. Absent, conductivité uniforme.
+
     Sous gradient, la quadrature est recalculée à la rétropropagation au lieu d'être gardée : ses intermédiaires (N, G, Q) pèsent 2,2 Go par couche à la taille de la province (27 834 tronçons, float32) et restaient en mémoire pendant tout le bloc. Valeurs et gradients identiques."""
-    args = (z, thetas, theta_r, alpha, n, ks)
-    if torch.is_grad_enabled() and any(a.requires_grad for a in args):
+    args = (z, thetas, theta_r, alpha, n, ks, decay_length)
+    if torch.is_grad_enabled() and any(a is not None and a.requires_grad for a in args):
         from torch.utils.checkpoint import checkpoint
         return checkpoint(_table, *args, use_reentrant=False)
     return _table(*args)
 
 
-def _table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+def _table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, decay_length: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
     u = torch.linspace(0.0, 1.0, N_ABOVE, dtype=z.dtype, device=z.device)
     below = -torch.tensor(DEPTHS_BELOW_M, dtype=z.dtype, device=z.device)
     w = torch.cat([below.flip(0)[None, :].expand(z.shape[0], -1), u[None, :] * z[:, None]], dim=1)   # (N, G), croissant
@@ -68,10 +70,19 @@ def _table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor,
     s = s0[..., None] + half[..., None] * (xq + 1.0)                                                   # (N, G, Q)
     exp = lambda v: v[:, None, None]
     theta_int = half * (_vg_theta(s, exp(thetas), exp(theta_r), exp(alpha), exp(n)) * wq).sum(-1)
-    k_int = half * (_vg_k(s, exp(ks), exp(alpha), exp(n)) * wq).sum(-1)
+    k_point = _vg_k(s, exp(ks), exp(alpha), exp(n))
     h = torch.clamp(w, min=0.0)
+    if decay_length is None:
+        saturated = h * ks[:, None]
+    else:
+        e = decay_length[:, None]
+        # Profondeur sous le sommet de la couche au point de quadrature : z − y, y = w + s la hauteur au-dessus de la base.
+        k_point = k_point * torch.exp(-(z[:, None, None] - w[..., None] - s) / e[..., None])
+        # K e [exp(−(z − h)/e) − exp(−z/e)], ecrit avec expm1 : la difference directe perd sa precision en float32 quand e est grand.
+        saturated = ks[:, None] * e * torch.exp(-z[:, None] / e) * torch.expm1(h / e)
+    k_int = half * (k_point * wq).sum(-1)
     theta_bar = (h * thetas[:, None] + theta_int) / z[:, None]
-    transmissivity = h * ks[:, None] + k_int
+    transmissivity = saturated + k_int
     return theta_bar, transmissivity, h
 
 
