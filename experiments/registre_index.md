@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 627 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 628 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -629,3 +629,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R684 | 2026-11-27 | MESURÉ | neige-gel | Contrôles de la recette provinciale du 27 novembre (`recipe-province-1127-hydrostatic.toml`, poids du 21 novembre, zéro époque, Gaspésie et Saint-Laurent sud...
 - R685 | 2026-11-27 | ÉTABLI | sol | La troncature de la boucle des sous-pas du sol est sans effet sur le débit
 - R686 | 2026-11-27 | OUVERT | nappe | Profil jusqu'au roc (`column.bedrock_depth_table`, sortie `bedrock_depth_factor` du champ)
+- R687 |  | ÉTABLI | nappe | Entraînés depuis zéro (24 époques, graine 7, arrêt anticipé après 8 époques sans progrès), le profil jusqu'au roc (R686) perd contre l'équilibre hydrostatiqu...
