@@ -1,0 +1,6 @@
+# Depart a l'equilibre (2026-11-28), entrainements depuis zero, 24 epoques, graine 7. Le profil jusqu'au roc avec depart a l'equilibre tourne sur Ubuntu au Saint-Laurent sud-ouest ; ici le meme et son temoin au meme territoire, sur la meme machine, et la paire profil / temoin en Gaspesie, ou l'equilibre hydrostatique coutait le plus (R680).
+#   sbatch --account=def-atlas01 --time=16:00:00 --array=0-3 .runs/alliance/territoire_court.sbatch .runs/alliance/taches-equilibre-1128.list
+experiments/unified-profile/recipe-hydrostatic-equilibre-1128.toml zero slso -temoin-eq-slso-1128 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-roc-equilibre-1128.toml zero slso -profil-eq-slso-1128 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-roc-equilibre-1128.toml zero gasp -profil-eq-gasp-1128 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-hydrostatic-equilibre-1128.toml zero gasp -temoin-eq-gasp-1128 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn

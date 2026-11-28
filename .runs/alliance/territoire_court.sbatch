@@ -65,6 +65,9 @@ cp "$TRAVAIL"/meandre/points-de-reprise/*.pt "$GARDE"/ 2>/dev/null || true
 rm -rf .runs/quebec/checkpoints
 ln -s "$GARDE" .runs/quebec/checkpoints
 
-env PYTHONIOENCODING=utf-8 ETL_FORCE=1 $RESTE python -u -m meandre run "$CONFIG" --region "$REGION" --epochs "${ETL_EPOCHS:-6}" --seed "$GRAINE" --tag="$TAG" --warm-from "$POINT"
+# Point de reprise « zero » : entrainement depuis zero, sans --warm-from (2026-11-28).
+DEPART=(--warm-from "$POINT")
+[ "$POINT" = "zero" ] && DEPART=()
+env PYTHONIOENCODING=utf-8 ETL_FORCE=1 $RESTE python -u -m meandre run "$CONFIG" --region "$REGION" --epochs "${ETL_EPOCHS:-6}" --seed "$GRAINE" --tag="$TAG" "${DEPART[@]}"
 ls -la "$GARDE"
 echo "fin $(date)"
