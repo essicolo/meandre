@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 629 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 630 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -631,3 +631,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R686 | 2026-11-27 | OUVERT | nappe | Profil jusqu'au roc (`column.bedrock_depth_table`, sortie `bedrock_depth_factor` du champ)
 - R687 |  | ÉTABLI | nappe | Entraînés depuis zéro (24 époques, graine 7, arrêt anticipé après 8 époques sans progrès), le profil jusqu'au roc (R686) perd contre l'équilibre hydrostatiqu...
 - R688 | 2026-11-28 | OUVERT | évaporation | Succion d'interface au sommet de la couche 3 (`column.interface_suction = "hydrostatic_top"`, commit 45e4973, choix d'Essi du 28 novembre entre ce correctif ...
+- R689 | 2026-11-28 | OUVERT | nappe | Roc fracturé sous le profil (`groundwater.fractured_rock`, commit 67bb2c5, choix d'Essi du 28 novembre)
