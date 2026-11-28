@@ -444,6 +444,37 @@ class HydroModel(nn.Module):
         """Copie superficielle du report d'un segment, pour que le recalcul reparte du meme."""
         return dict(c)
 
+    def _equilibrium_start(self, forcing, state, graph, node_coords, territorial, withdrawals, day_of_year, dam_data, days) -> HydroState:
+        """État d'équilibre périodique du départ à froid : les `days` premiers jours du forçage sont rejoués, état conservé, jusqu'à ce que l'eau du sol varie d'un cycle au suivant de moins de la tolérance déclarée, en moyenne sur les tronçons. Sans gradient : l'état de départ n'est pas appris."""
+        days = min(int(days), forcing.shape[0])
+        tolerance = float(settings.get("column.equilibrium_start_tolerance_mm"))
+        max_cycles = int(settings.get("column.equilibrium_start_max_cycles"))
+        cycle = dict(forcing=forcing[:days], graph=graph, node_coords=node_coords, territorial=territorial, withdrawals=withdrawals.slice(0, days), day_of_year=day_of_year[:days], dam_data=dam_data)
+        self._equilibrium_running = True
+        try:
+            with torch.no_grad():
+                _, state = self.simulate(initial_state=state, **cycle)[:2]
+                soil = self.vertical_column._static["soil"]
+
+                def soil_water_mm(s):
+                    return 1000.0 * (s.theta1 * soil["z1"] + s.theta2 * soil["z2"] + s.theta3 * soil["z3"])
+
+                first = previous = soil_water_mm(state)
+                n_cycles, change = 1, None
+                while n_cycles < max_cycles:
+                    _, state = self.simulate(initial_state=state, continue_state=True, **cycle)[:2]
+                    n_cycles += 1
+                    current = soil_water_mm(state)
+                    change = (current - previous).abs()
+                    previous = current
+                    if float(change.mean()) < tolerance:
+                        break
+        finally:
+            self._equilibrium_running = False
+        converged = change is not None and float(change.mean()) < tolerance
+        print(f"[equilibre] depart a l'equilibre : {n_cycles} cycles de {days} jours, {'atteint' if converged else 'NON ATTEINT'} ; variation de l'eau du sol au dernier cycle {float(change.mean()) if change is not None else float('nan'):.2f} mm en moyenne, {float(change.max()) if change is not None else float('nan'):.1f} mm au plus ; eau du sol moyenne {float(first.mean()):.0f} mm apres le premier cycle, {float(previous.mean()):.0f} mm au dernier", flush=True)
+        return state.detach()
+
     def simulate(
         self,
         forcing: Tensor,
@@ -487,6 +518,13 @@ class HydroModel(nn.Module):
         """
         n_timesteps = forcing.shape[0]
         state = initial_state
+        # DEPART A L'EQUILIBRE (column.equilibrium_start_days, 2026-11-28) : un depart a froid repete les premiers jours du
+        # forcage, etat conserve, jusqu'a ce que l'eau du sol ne change plus d'un cycle au suivant ; la simulation poursuit ensuite cet etat.
+        _equilibrium_days = int(settings.get("column.equilibrium_start_days") or 0)
+        if (_equilibrium_days > 0 and state.cold and not continue_state and not getattr(self, "_equilibrium_running", False)
+                and getattr(self, "column_mode", "meandre") == "hydrotel"):
+            state = self._equilibrium_start(forcing, state, graph, node_coords, territorial, withdrawals, day_of_year, dam_data, _equilibrium_days)
+            continue_state = True
         # Sonde du banc (variante withdrawal_scale) : facteurs sur les prelevements nets de surface et
         # souterrains ; absent de tout entrainement.
         _withdrawal_scale = getattr(self, "withdrawal_scale", None)
@@ -517,7 +555,9 @@ class HydroModel(nn.Module):
             # 0.9 de la porosite, sans quoi l'humidite du sol accumulee sur le bloc
             # precedent est perdue tous les 45 jours en meme temps que le manteau.
             frac = getattr(self, "column_theta_init_frac", 0.9)
-            if frac > 0.0 and not continue_state:
+            # Sous le depart a l'equilibre, seul un depart a froid est remis a frac de la porosite : un etat repris
+            # (mise en regime chaude, annee de selection) garde ses teneurs en eau.
+            if frac > 0.0 and not continue_state and (_equilibrium_days == 0 or state.cold):
                 import dataclasses
                 state = dataclasses.replace(
                     state,
