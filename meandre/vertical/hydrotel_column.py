@@ -1557,6 +1557,8 @@ class HydrotelColumn(nn.Module):
         if getattr(self, "_water_table_distance", None) is not None:
             pso = dict(pso)
             pso["water_table_distance_m"] = self._water_table_distance
+        if self.gradient_trace is not None:
+            self.gradient_trace.capture_soil(doy_t, dict(theta1=state.theta1, theta2=state.theta2, theta3=state.theta3, apport=apport, etp=etp, frost_depth_cm=frost_depth_cm, cover_mm=cover_mm, etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water), pso)
         ps_surf, ph, pb, rech, (t1, t2, t3), sdiag = self.soil(
             state.theta1, state.theta2, state.theta3, apport, etp, frost_depth_cm, cover_mm, pso,
             etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water)

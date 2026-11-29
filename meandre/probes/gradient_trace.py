@@ -11,9 +11,13 @@ from torch import Tensor
 
 class GradientTrace:
     def __init__(self, spec: str) -> None:
-        node, path = spec.split(":", 1)
+        # « indice:fichier.npz » ou « indice:fichier.npz:rang » : avec un rang de jour (compte depuis le premier jour avec gradient, comme day_index), les entrees du pas de sol de ce jour (premiere passe) sont aussi ecrites, pour tous les troncons, dans fichier.npz.sol.pt (2026-11-29).
+        node, rest = spec.split(":", 1)
+        path, _, capture_doy = rest.partition(".npz:")
         self.node = int(node)
-        self.path = path
+        self.path = path + ".npz" if capture_doy else rest
+        self.capture_index = int(capture_doy) if capture_doy else None
+        self._captured = False
         self.grad_abs: dict[str, np.ndarray] = {}
         self.grad_signed: dict[str, np.ndarray] = {}
         self.values: dict[str, list] = {}
@@ -42,6 +46,28 @@ class GradientTrace:
                 self.values.setdefault(name, []).append(float(v.detach()))
             if t.requires_grad:
                 t.register_hook(self._hook(name, d))
+
+    def capture_soil(self, doy: Tensor, args: dict, pso: dict) -> None:
+        """Entrees du pas de sol au jour demande, premiere passe seulement, detachees, pour rejouer le pas hors du modele."""
+        if self.capture_index is None or self._captured or not torch.is_grad_enabled():
+            return
+        # Appelee avant observe du meme jour : le rang du jour courant est _count + 1, en premiere passe seulement.
+        d = int(doy.reshape(-1)[0])
+        if self._count + 1 != self.capture_index or not (self._cur_doy is None or d == self._cur_doy % 366 + 1 or (self._cur_doy >= 365 and d == 1)):
+            return
+        import dataclasses
+        det = lambda v: v.detach().cpu() if torch.is_tensor(v) else v
+        out = {k: det(v) for k, v in args.items()}
+        soil = {}
+        for k, v in pso.items():
+            if isinstance(v, tuple):
+                soil[k] = tuple(det(x) for x in v)
+            elif k == "soil_profile":
+                soil[k] = dataclasses.replace(v, processes=tuple(dataclasses.replace(q, params={a: det(b) for a, b in q.params.items()}) for q in v.processes))
+            else:
+                soil[k] = det(v)
+        torch.save({"node": self.node, "index": self.capture_index, "doy": d, "args": out, "p": soil}, self.path + ".sol.pt")
+        self._captured = True
 
     def _hook(self, name: str, d: int):
         def f(g: Tensor) -> None:
