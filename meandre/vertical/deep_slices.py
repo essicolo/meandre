@@ -1,0 +1,330 @@
+"""Sol à N tranches (`column.deep_slices`), écrit le 2026-11-29.
+
+Motif (registre R690). Avec le profil jusqu'au roc, l'écoulement latéral de la couche 3 lisait sa transmissivité dans une table d'équilibre hydrostatique, fonction de la teneur en eau moyenne de la couche. Quand la nappe approche du sommet, la frange capillaire occupe toute la zone non saturée : la teneur en eau ne varie presque plus d'un point de la table au suivant alors que la transmissivité et l'épaisseur saturée varient encore. La dérivée implicite, prise par une différence finie qui sortait du dernier segment de la table, ne coïncidait plus avec la dérivée vue par la rétropropagation, et le gradient d'un tronçon saturé et gelé croissait de deux à trois fois par jour (tronçon 2390 du Saint-Laurent sud-ouest, février 2007), assez pour tripler le facteur de versant de tout le domaine en une époque.
+
+Ici les couches 2 et 3 deviennent un seul sol, aux paramètres de la couche 3 (porosité, conductivité à saturation corrigée de la viscosité, courbe de rétention), sur l'épaisseur Z2 + Z3 du profil jusqu'au roc, découpé en N tranches égales d'épaisseur Δz. La couche 1 est inchangée (infiltration, ruissellement, évaporation du sol). Chaque tranche a sa teneur en eau et sa succion ; la nappe n'est plus lue dans une table, elle est la frontière du bloc de tranches saturées qui repose sur la base.
+
+Flux, en m/h par unité de surface de sol, positifs vers le bas :
+- entre la couche 1 et la tranche 1, q = k (2 (ψ_s1 − ψ1) / (z1 + Δz) + 1) ; entre tranches voisines, q = k ((ψ_i+1 − ψ_i) / Δz + 1), ψ succion positive, k conductivité d'interface selon `column.interlayer_conductivity` (harmonique, géométrique ou maximum) ; base fermée ;
+- écoulement latéral de Dupuit-Forchheimer de chaque tranche, l_i = f K(θ_i) Δz (sin β + 2 h / L) / L, f le facteur de versant de la couche 3 déclarée, L la longueur de versant ; h = Σ Δz K(θ_j) / K_s, épaisseur saturée équivalente : elle vaut l'épaisseur du bloc saturé quand les autres tranches sont sèches et varie continûment avec la teneur en eau, sans table. Sur terrain plat et colonne saturée, la loi est celle de Boussinesq, 2 f K_s h² / L².
+
+Pression dans la zone saturée. La rétention ne donne pas de pression positive. Au-delà de la saturation, la tranche stocke de l'eau par compressibilité, forme mixte de Richards : θ = θ_s + S_s p, p la pression en mètres d'eau, S_s l'emmagasinement spécifique (`column.slice_specific_storage_per_m`) ; la succion vaut ψ_sat − (θ − θ_s) / S_s, ψ_sat la succion de la courbe à saturation (l'entrée d'air). La succion est ainsi continue et strictement décroissante en teneur en eau sur tout le domaine, la charge hydrostatique de la zone saturée émerge des échanges de Darcy (une colonne au repos y reste au repos), et la jacobienne est exacte partout. Une première écriture, charge hydrostatique posée sur le bloc de tranches saturées reposant sur la base, avait une dérivée nulle dans le bloc et un saut à sa frontière : avec 24 tranches, le pas implicite figeait la colonne.
+
+Schéma. Pas égaux (`column.n_substeps` par jour), Euler linéairement implicite : (I − Δt A) d = Δt F, A la jacobienne EXACTE de F par rapport aux teneurs en eau, assemblée à partir des dérivées de K et ψ de chaque tranche, elles-mêmes prises par différentiation automatique sur la loi réellement employée, et détachée (méthode de Rosenbrock). La dérivée d'un pas par rapport à l'état vaut alors (I − Δt A)⁻¹, de module au plus un quand les flux drainent, quelle que soit leur raideur. Les sorties latérales sont comptées au point linéarisé, l + (∂l/∂θ) d, ce qui ferme le bilan exactement. Le débordement d'une tranche saturée remonte vers la tranche du dessus, puis vers la couche 1, et ruisselle quand le profil est plein ; une teneur négative est refoulée depuis la tranche du dessous.
+
+Lois (`column.slice_retention`) :
+- gardner_kirchhoff (défaut) : rétention exponentielle Se = exp(−a ψ) et K = K_s exp(−a ψ) = K_s Se (Gardner 1958), dont le potentiel de flux matriciel de Kirchhoff, Φ = K / a, est linéaire en K. Règle pour a : même succion de demi-saturation que la courbe de van Genuchten du tronçon, ψ½ = (2^(1/m) − 1)^(1/n) / α, d'où a = ln 2 / ψ½ ; c'est la taille de pore médiane, la seule grandeur que deux formes aussi différentes puissent partager. Pente de rétention non nulle à saturation, conductivité linéaire en teneur en eau.
+- van_genuchten_ippisch : Mualem-van Genuchten modifiée par une succion d'entrée d'air ψ_e (Ippisch, Vogel et Bastian 2006), Se = [1 + (α ψ)^n]^−m / S_c pour ψ ≥ ψ_e, S_c = [1 + (α ψ_e)^n]^−m, et K = K_s Se^½ {[1 − (1 − (Se S_c)^(1/m))^m] / [1 − (1 − S_c^(1/m))^m]}², ψ_e le réglage `column.slice_air_entry_m`. La dérivée de K à saturation devient finie, mais reste raide : au tronçon 2390 (n = 1,38, ψ_e = 2 cm), K perd 3 % pour une désaturation de 7e-5 et 37 % pour 3e-3 ; la jacobienne d'un jour d'une colonne saturée atteint 158 en norme 1 et la récession ne converge pas en N (banc du 2026-11-29). Gardée pour comparaison.
+
+Gel. Le frein de chaque flux suit `column.frozen_throttle` comme dans le clone : la part gelée de la couche 1 pour tous les flux par défaut, la part gelée de la tranche qui porte le flux avec per_layer. L'impédance de la glace (`column.frozen_conductivity = ice_impedance`) n'est pas écrite pour les tranches et lève une erreur.
+
+Transpiration. La colonne calcule toujours l'ETR des couches 2 et 3 sur leurs anciennes épaisseurs (distribution racinaire, stress hydrique), à partir des teneurs moyennes des tranches qui les recouvrent ; chaque ETR est répartie sur ces tranches au prorata de l'épaisseur recouverte.
+
+Non écrit : percolation vers le roc ou la nappe (la base est fermée ; un processus de percolation déclaré sur la couche 3 lève une erreur), succion d'interface hydrostatique, chemin de succion entre couches.
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+from torch import Tensor
+from torch import nn
+
+from meandre.hydrotel.bv3c2 import DT_H, vg_K, vg_psi
+from meandre.utils import settings
+
+# Saturation effective minimale des tranches : sous elle la succion de van Genuchten diverge ; même plancher que vg_psi du clone.
+_SE_MIN = 1e-3
+
+
+def overlap_weights(z2: Tensor, z3: Tensor, n: int) -> tuple[Tensor, Tensor, Tensor]:
+    """Épaisseur de chaque tranche recouverte par l'ancienne couche 2 et par l'ancienne couche 3, (M, N) en m, et l'épaisseur Δz (M,)."""
+    dz = (z2 + z3) / n
+    i = torch.arange(n, device=z2.device, dtype=z2.dtype)
+    top = i[None, :] * dz[:, None]
+    bottom = top + dz[:, None]
+    w2 = torch.clamp(torch.minimum(bottom, z2[:, None]) - top, min=0.0)
+    w2 = torch.minimum(w2, dz[:, None])
+    w3 = dz[:, None] - w2
+    return w2, w3, dz
+
+
+def slices_from_layers(theta2: Tensor, theta3: Tensor, z2: Tensor, z3: Tensor, n: int) -> Tensor:
+    """Teneurs des tranches qui conservent l'eau des couches 2 et 3 : θ_i = (w2_i θ2 + w3_i θ3) / Δz."""
+    w2, w3, dz = overlap_weights(z2, z3, n)
+    return (w2 * theta2[:, None] + w3 * theta3[:, None]) / dz[:, None]
+
+
+def layers_from_slices(slices: Tensor, z2: Tensor, z3: Tensor) -> tuple[Tensor, Tensor]:
+    """Teneurs moyennes des anciennes couches 2 et 3, pondérées par l'épaisseur recouverte : l'eau totale est conservée."""
+    w2, w3, _ = overlap_weights(z2, z3, slices.shape[1])
+    return (w2 * slices).sum(1) / torch.clamp(z2, min=1e-9), (w3 * slices).sum(1) / torch.clamp(z3, min=1e-9)
+
+
+class SliceLaw:
+    """Rétention et conductivité des tranches, (M, N) ; paramètres de la couche 3 par tronçon, (M,)."""
+
+    def __init__(self, kind: str, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, air_entry_m: float, specific_storage_per_m: float) -> None:
+        if kind not in ("van_genuchten_ippisch", "gardner_kirchhoff"):
+            raise ValueError(f"column.slice_retention inconnu : {kind!r} (attendu van_genuchten_ippisch ou gardner_kirchhoff)")
+        self.kind = kind
+        c = lambda v: v[:, None]
+        self.thetas, self.theta_r, self.alpha, self.n, self.ks = c(thetas), c(theta_r), c(alpha), c(n), c(ks)
+        self.m = 1.0 - 1.0 / self.n
+        self.storage = float(specific_storage_per_m)
+        if kind == "van_genuchten_ippisch":
+            self.psi_e = torch.full_like(self.alpha, float(air_entry_m))
+            self.s_c = (1.0 + (self.alpha * self.psi_e) ** self.n) ** (-self.m)
+            self.k_norm = (1.0 - (1.0 - self.s_c ** (1.0 / self.m)) ** self.m) ** 2
+        else:
+            psi_half = (2.0 ** (1.0 / self.m) - 1.0) ** (1.0 / self.n) / self.alpha
+            self.a = math.log(2.0) / psi_half
+            self.psi_e = torch.zeros_like(self.alpha)
+
+    def se(self, theta: Tensor) -> Tensor:
+        # A saturation et au-dela, Se = 1 de derivee nulle : une tranche pleine ne peut pas conduire davantage, et la derivee de clamp au bord
+        # (un) gonflerait l'ecoulement lateral linearise d'une tranche qui recoit de l'eau qu'elle rendra par debordement.
+        x = (theta - self.theta_r) / torch.clamp(self.thetas - self.theta_r, min=1e-6)
+        return torch.where(theta >= self.thetas, torch.ones_like(x), torch.clamp(x, _SE_MIN, 1.0))
+
+    def psi(self, theta: Tensor) -> Tensor:
+        """Succion (m, positive ; negative quand l'eau est sous pression). Au-dela de la saturation, forme mixte de Richards : psi = psi_sat − (theta − theta_s) / S_s."""
+        se = self.se(theta)
+        if self.kind == "gardner_kirchhoff":
+            unsat = -torch.log(se) / self.a
+        else:
+            x = (se * self.s_c) ** (-1.0 / self.m) - 1.0
+            unsat = torch.clamp(x, min=1e-12) ** (1.0 / self.n) / self.alpha
+        pressured = self.psi_e - (theta - self.thetas) / self.storage
+        return torch.where(theta > self.thetas, pressured, unsat)
+
+    def k(self, theta: Tensor) -> Tensor:
+        se = self.se(theta)
+        if self.kind == "gardner_kirchhoff":
+            return self.ks * se
+        inner = 1.0 - torch.clamp(1.0 - (se * self.s_c) ** (1.0 / self.m), min=0.0) ** self.m
+        return self.ks * se.sqrt() * inner ** 2 / self.k_norm
+
+
+def _value_and_slope(fn, x: Tensor) -> tuple[Tensor, Tensor]:
+    """Valeur et dérivée d'une fonction élément par élément, détachées : la dérivée est celle de la loi réellement employée."""
+    with torch.enable_grad():
+        xd = x.detach().requires_grad_(True)
+        y = fn(xd)
+        g, = torch.autograd.grad(y.sum(), xd, allow_unused=True)
+    if g is None:
+        g = torch.zeros_like(xd)
+    return y.detach(), g.detach()
+
+
+def _interface(ka: Tensor, kb: Tensor, rule: str) -> tuple[Tensor, Tensor, Tensor]:
+    """Conductivité d'interface et ses dérivées par rapport à ka et kb."""
+    if rule == "harmonic":
+        s = torch.clamp(ka + kb, min=1e-30)
+        return 2.0 * ka * kb / s, 2.0 * kb * kb / s ** 2, 2.0 * ka * ka / s ** 2
+    if rule == "geometric":
+        k = torch.sqrt(torch.clamp(ka * kb, min=1e-60))
+        return k, 0.5 * k / torch.clamp(ka, min=1e-30), 0.5 * k / torch.clamp(kb, min=1e-30)
+    if rule == "max":
+        wa = (ka >= kb).to(ka.dtype)
+        return torch.maximum(ka, kb), wa, 1.0 - wa
+    raise ValueError(f"column.interlayer_conductivity = {rule!r} n'est pas ecrit pour les tranches profondes (attendu harmonic, geometric ou max)")
+
+
+class DeepSliceSoil(nn.Module):
+    """Pas journalier du sol à couche 1 et N tranches profondes ; même interface de production que BV3C2Clone."""
+
+    def __init__(self, n_slices: int, n_substep: int, frozen_gate_continuous: bool = False) -> None:
+        super().__init__()
+        self.frozen_gate_continuous = bool(frozen_gate_continuous)
+        if n_slices < 2:
+            raise ValueError("column.deep_slices doit valoir au moins 2")
+        self.n_slices = int(n_slices)
+        self.n_substep = int(n_substep)
+
+    def forward(self, theta1: Tensor, slices: Tensor, apport_mm: Tensor, etp_mm: Tensor, frozen_depth_cm: Tensor, swe_mm: Tensor, p: dict, etr1_mm: Tensor, etr_slices_mm: Tensor, etp_water_mm: Tensor | None = None):
+        """Retourne prod_surf, prod_hypo, prod_base (mm, tronçon), recharge (mm), theta1, tranches et diagnostics."""
+        n = self.n_slices
+        z1, z2, z3 = p["z1"], p["z2"], p["z3"]
+        ths1, ks1 = p["thetas1"], p["ks1"]
+        fsa, fse, fsi = p["fsa"], p["fse"], p["fsi"]
+        coef_rech = p["coef_recharge"]
+        if p.get("vg_alpha1") is None:
+            raise ValueError("column.deep_slices demande column.retention = 'van_genuchten'")
+        if settings.get("column.frozen_conductivity") != "gate":
+            raise ValueError("column.deep_slices n'est ecrit que pour column.frozen_conductivity = 'gate'")
+        profile = p.get("soil_profile")
+        factor = None
+        for q in getattr(profile, "processes", ()):
+            if q.kind == "percolation" and q.layer == 3:
+                raise ValueError("column.deep_slices : la base des tranches est fermee ; un processus de percolation de la couche 3 n'est pas ecrit")
+            if q.kind == "lateral" and q.layer == 3:
+                if q.form != "BASE_DUPUIT":
+                    raise ValueError(f"column.deep_slices : l'ecoulement lateral de la couche 3 doit etre BASE_DUPUIT, pas {q.form}")
+                factor = q.params["factor"]
+        if factor is None:
+            raise ValueError("column.deep_slices demande un ecoulement lateral BASE_DUPUIT declare sur la couche 3 : il donne le facteur de versant")
+        factor = torch.as_tensor(factor, dtype=theta1.dtype, device=theta1.device)
+        length = torch.clamp(torch.as_tensor(p["hillslope_length_m"], dtype=theta1.dtype, device=theta1.device), min=1.0)
+
+        # Ruissellement avant le sol : aire contributive ou part saturee, comme le clone.
+        apport_total_mm = apport_mm
+        runoff_before = torch.zeros_like(apport_mm)
+        if [q for q in getattr(profile, "processes", ()) if q.kind == "runoff"]:
+            raise ValueError("column.deep_slices : les processus de ruissellement declares ne sont pas ecrits")
+        _vsa = settings.get("column.saturated_area_exponent")
+        if p.get("saturated_fraction") is not None:
+            _r = apport_mm * torch.clamp(p["saturated_fraction"], 0.0, 1.0)
+            apport_mm = apport_mm - _r
+            runoff_before = runoff_before + _r
+            _vsa = None
+        if _vsa is not None:
+            _se1 = torch.clamp(theta1 / torch.clamp(ths1, min=1e-6), 0.0, 1.0)
+            if settings.get("column.saturated_area_exponent_from_field") and p.get("vsa_exponent") is not None:
+                _r = apport_mm * torch.clamp(_se1, min=1e-6) ** p["vsa_exponent"]
+            else:
+                _r = apport_mm * _se1 ** float(_vsa)
+            apport_mm = apport_mm - _r
+            runoff_before = runoff_before + _r
+
+        prec = (apport_mm / 1000.0) / DT_H
+        frozen = (frozen_depth_cm > 0.0) & (swe_mm < settings.get("column.frozen_gate_snow_cutoff_mm"))
+        gate_amp = settings.get("column.frozen_gate_amplitude")
+        froz_frac = torch.clamp(frozen_depth_cm / 100.0 / z1, 0.0, 1.0)
+        throttle1 = torch.where(frozen, torch.clamp(1.0 - gate_amp * froz_frac, 0.0, 1.0), torch.ones_like(theta1))
+        dz = (z2 + z3) / n
+        if settings.get("column.frozen_throttle") == "per_layer":
+            depth = frozen_depth_cm / 100.0
+            i = torch.arange(n, device=theta1.device, dtype=theta1.dtype)
+            share = torch.clamp((depth[:, None] - z1[:, None] - i[None, :] * dz[:, None]) / dz[:, None], 0.0, 1.0)
+            throttle = torch.where(frozen[:, None], torch.clamp(1.0 - gate_amp * share, 0.0, 1.0), torch.ones_like(share))
+        else:
+            throttle = throttle1[:, None].expand(-1, n)
+
+        law = SliceLaw(settings.get("column.slice_retention"), p["thetas3"], p["theta_r3"], p["vg_alpha3"], p["vg_n3"], p["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"))
+        rule = settings.get("column.interlayer_conductivity")
+        k1f = lambda t: vg_K(t, ths1, ks1, p["vg_n1"], p["theta_r1"])
+        p1f = lambda t: vg_psi(t, ths1, p["vg_n1"], p["theta_r1"], p["vg_alpha1"])
+        sin_slope = torch.sin(torch.atan(p["slope"]))
+        e1 = etr1_mm / 1000.0 / DT_H
+        es = etr_slices_mm / 1000.0 / DT_H
+        dt = DT_H / self.n_substep
+        idx = torch.arange(n, device=theta1.device)
+        eye = torch.eye(n + 1, dtype=theta1.dtype, device=theta1.device)
+
+        t1, s = theta1, slices
+        lruis = torch.zeros_like(t1)
+        lhyp = torch.zeros_like(t1)
+        omega_tol = 1e-4  # meme tolerance que la porte de saturation de la couche 1 du clone
+        for _ in range(self.n_substep):
+            omega1_sat = t1 >= (ths1 - omega_tol)
+            if self.frozen_gate_continuous:
+                infil_cap = torch.minimum(prec, ks1 * (1.0 - gate_amp * froz_frac * frozen.to(froz_frac.dtype)))
+                pinf = torch.where(omega1_sat, torch.zeros_like(prec), infil_cap)
+            else:
+                pinf = torch.where(frozen | omega1_sat, torch.zeros_like(prec), torch.minimum(prec, ks1))
+            ruis_rate = torch.clamp(prec - pinf, min=0.0)
+
+            k1, dk1 = _value_and_slope(k1f, t1)
+            ps1, dp1 = _value_and_slope(p1f, t1)
+            k1 = k1f(t1)
+            ps1 = p1f(t1)
+            ks_, dks = _value_and_slope(law.k, s)
+            _, dps = _value_and_slope(law.psi, s)
+            ks_ = law.k(s)
+            ps = law.psi(s)
+
+            # Echanges verticaux (positifs vers le bas).
+            k01, w01a, w01b = _interface(k1, ks_[:, 0], rule)
+            g01 = 2.0 * (ps[:, 0] - ps1) / (z1 + dz) + 1.0
+            q01 = k01 * g01 * throttle1
+            kin, wa, wb = _interface(ks_[:, :-1], ks_[:, 1:], rule)
+            gin = (ps[:, 1:] - ps[:, :-1]) / dz[:, None] + 1.0
+            qin = kin * gin * throttle[:, :-1]
+            # Ecoulement lateral de Dupuit-Forchheimer par tranche.
+            h = (ks_ * dz[:, None]).sum(1) / torch.clamp(law.ks[:, 0], min=1e-30)
+            G = sin_slope + 2.0 * h / length
+            cl = factor * dz / length
+            lat = cl[:, None] * ks_ * G[:, None] * throttle
+
+            q_top = torch.cat([q01[:, None], qin], 1)                    # flux entrant par le haut de chaque tranche
+            q_bot = torch.cat([qin, torch.zeros_like(q01)[:, None]], 1)  # flux sortant par le bas (base fermee)
+            f1 = (pinf - q01 - e1) / z1
+            fs = (q_top - q_bot - lat - es) / dz[:, None]
+
+            with torch.no_grad():
+                # Jacobienne exacte, assemblee depuis les derivees des lois.
+                A = torch.zeros(t1.shape[0], n + 1, n + 1, dtype=t1.dtype, device=t1.device)
+                c01 = 2.0 / (z1 + dz)
+                d01_1 = throttle1 * (w01a * dk1 * g01 - k01 * c01 * dp1)
+                d01_s = throttle1 * (w01b * dks[:, 0] * g01 + k01 * c01 * dps[:, 0])
+                A[:, 0, 0] = -d01_1 / z1
+                A[:, 0, 1] = -d01_s / z1
+                A[:, 1, 0] += d01_1 / dz
+                A[:, 1, 1] += d01_s / dz
+                th = throttle[:, :-1]
+                dq_a = th * (wa * dks[:, :-1] * gin - kin * dps[:, :-1] / dz[:, None])   # d qin / d theta_i (tranche du dessus)
+                dq_b = th * (wb * dks[:, 1:] * gin + kin * dps[:, 1:] / dz[:, None])     # d qin / d theta_i+1
+                r = idx[:-1] + 1
+                A[:, r, r] -= dq_a / dz[:, None]
+                A[:, r, r + 1] -= dq_b / dz[:, None]
+                A[:, r + 1, r] += dq_a / dz[:, None]
+                A[:, r + 1, r + 1] += dq_b / dz[:, None]
+                # Lateral : d lat_i / d theta_j = cl tau_i [delta_ij K_i' G + K_i (2 / L) dz K_j' / K_s].
+                dh = dz[:, None] * dks / torch.clamp(law.ks, min=1e-30)
+                dlat = (cl[:, None, None] * throttle[:, :, None]) * (torch.diag_embed(dks * G[:, None]) + ks_.detach()[:, :, None] * (2.0 / length)[:, None, None] * dh[:, None, :])
+                A[:, 1:, 1:] -= dlat / dz[:, None, None]
+                A = torch.nan_to_num(A, nan=0.0, posinf=0.0, neginf=0.0)
+                M = eye.expand_as(A) - dt * A
+            F = torch.cat([f1[:, None], fs], 1)
+            d = torch.linalg.solve(M, (F * dt)[:, :, None])[:, :, 0]
+            t1 = t1 + d[:, 0]
+            s = s + d[:, 1:]
+            # Sorties laterales au point linearise : exactement l'eau que le pas a retiree. La conductivite ne depasse pas K_s : la part de
+            # l'increment qui porterait une tranche au-dela de la saturation (eau qui debordera) n'augmente pas l'ecoulement lateral ; cette
+            # part de sortie est rendue a la tranche, que la cascade fait ensuite deborder, et le bilan reste ferme.
+            d_s = d[:, 1:]
+            d_cap = torch.minimum(d_s, torch.clamp(law.thetas - (s - d_s), min=0.0))
+            over = torch.bmm(dlat, (d_s - d_cap)[:, :, None])[:, :, 0]
+            lat_lin = lat + torch.bmm(dlat, d_s[:, :, None])[:, :, 0] - over
+            s = s + over * dt / dz[:, None]
+            lhyp = lhyp + lat_lin.sum(1) * dt
+            lruis = lruis + ruis_rate * dt
+
+            s, t1, ov1 = self._cascade(t1, s, ths1, law.thetas, z1, dz)
+            lruis = lruis + ov1 * z1
+
+        lprec = apport_total_mm / 1000.0
+        leau = torch.clamp((apport_total_mm - (etp_mm if etp_water_mm is None else etp_water_mm)) / 1000.0, min=0.0)
+        lruis = lruis + runoff_before / 1000.0
+        prod_surf = lruis * fsa + leau * fse + lprec * fsi
+        prod_hypo = lhyp * fsa
+        prod_base = torch.zeros_like(prod_hypo)
+        recharge = coef_rech * (prod_hypo + prod_base)
+        prod_hypo = prod_hypo - prod_hypo * coef_rech
+        diag = dict(sat_t1=t1 / (ths1 + 1e-9), temps_non_traite=torch.zeros_like(t1), evap_eau_mm=(lprec - leau) * fse * 1000.0, ruiss_eau_mm=leau * fse * 1000.0, ruiss_declare_mm=torch.zeros_like(t1), slice_saturated=(s >= law.thetas).to(s.dtype).sum(1))
+        return (torch.clamp(prod_surf, min=0.0) * 1000.0, torch.clamp(prod_hypo, min=0.0) * 1000.0, prod_base * 1000.0, recharge * 1000.0, t1, s, diag)
+
+    @staticmethod
+    def _cascade(t1: Tensor, s: Tensor, ths1: Tensor, ths: Tensor, z1: Tensor, dz: Tensor):
+        """Debordement de la couche 1 vers les tranches qui ont de la place, puis ruissellement ; negativite refoulee depuis le dessous. Les tranches ne debordent pas : au-dela de la saturation leur eau est sous pression et remonte par Darcy."""
+        n = s.shape[1]
+        cols = [s[:, i] for i in range(n)]
+        thc = ths[:, 0]
+        ex1 = torch.clamp(t1 - ths1, min=0.0) * z1
+        t1 = t1 - ex1 / z1
+        for i in range(n):
+            room = torch.clamp(thc - cols[i], min=0.0) * dz
+            put = torch.minimum(ex1, room)
+            cols[i] = cols[i] + put / dz
+            ex1 = ex1 - put
+        ov1 = ex1 / z1
+        neg = torch.clamp(-t1, min=0.0)
+        t1 = t1 + neg
+        cols[0] = cols[0] - neg * z1 / dz
+        for i in range(n - 1):
+            neg = torch.clamp(-cols[i], min=0.0)
+            cols[i] = cols[i] + neg
+            cols[i + 1] = cols[i + 1] - neg
+        cols[n - 1] = torch.clamp(cols[n - 1], min=0.0)
+        return torch.stack(cols, 1), t1, ov1
