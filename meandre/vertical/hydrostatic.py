@@ -13,6 +13,8 @@ les intégrales courant sur s de max(−w, 0) à z − w, sont tabulées sur une
 from __future__ import annotations
 
 import torch
+
+from meandre.utils import settings
 from torch import Tensor
 
 from meandre.hydrotel.bv3c2 import gauss_legendre
@@ -111,4 +113,10 @@ def interpolate(theta: Tensor, theta_bar: Tensor, transmissivity: Tensor, h: Ten
     t0, t1 = theta_bar.gather(1, lo[:, None]).squeeze(1), theta_bar.gather(1, idx[:, None]).squeeze(1)
     a = torch.clamp((theta - t0) / torch.clamp(t1 - t0, min=1e-12), 0.0, 1.0)
     pick = lambda v: v.gather(1, lo[:, None]).squeeze(1) * (1.0 - a) + v.gather(1, idx[:, None]).squeeze(1) * a
-    return pick(transmissivity), pick(h)
+    t, hh = pick(transmissivity), pick(h)
+    if settings.get("column.hydrostatic_saturated_top"):
+        # Couche saturee : nappe au sommet, T et h du sommet de la table, sans dependre des bornes du dernier segment (R690).
+        top = theta.detach() >= theta_bar[:, -1].detach()
+        t = torch.where(top, transmissivity[:, -1], t)
+        hh = torch.where(top, h[:, -1], hh)
+    return t, hh
