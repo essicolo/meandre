@@ -1,4 +1,4 @@
-# 2026-11-29 : recipe-hydrostatic-equilibre-1128.toml avec column.hydrostatic_saturated_top (R690).
+# 2026-11-29 : recipe-hydrostatic-equilibre-1128.toml avec column.hydrostatic_saturated_top et la garde des blocs aberrants (R690).
 # Temoin du profil jusqu'au roc avec depart a l'equilibre, 28 novembre : recette hydrostatique du 27 (recipe-province-1127-hydrostatic.toml, reservoir de nappe) avec le meme depart a l'equilibre, pour separer l'effet du profil de celui du depart.
 # Recette provinciale du 27 novembre : profil unifie (recipe-unified.toml) plus les reglages du modele du 21 novembre, jusqu ici poses en variables d environnement, et les pieces qui ont gagne seules (remontee capillaire, stress hydrique matriciel, part des lacs mesuree). Entrainement depuis zero.
 # Avec equilibre hydrostatique.
@@ -70,6 +70,7 @@ log_step = 0.05 # largeur de chaque niveau de quantile, dans le logarithme du de
 log_bound = 4.0 # un quantile extreme reste entre e^-4 et e^4 fois la mediane
 
 [trainer]
+block_norm_skip_ratio = 50.0 # garde des blocs aberrants : pas saute au-dela de 50 fois la mediane ; blocs ordinaires sous 13 fois, blocs aberrants de 119 a 1625 fois au Saint-Laurent sud-ouest (R690)
 # Reglages de l'entraineur, declares dans meandre/utils/settings.py.
 step_per_block = true # un pas d'optimisation par bloc ; sans lui une epoque = un pas (R78, R288)
 lr_mult_heads = 1.0 # tetes du champ au taux commun : la volatilite venait d'elles (R195, R276)

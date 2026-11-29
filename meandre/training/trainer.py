@@ -72,6 +72,13 @@ def restrict_trainable(model, patterns) -> list[str]:
     return free
 
 
+def block_is_aberrant(norm: float, history: list[float], ratio: float) -> bool:
+    """Vrai si la norme du gradient d'un bloc depasse `ratio` fois la mediane des normes deja vues (trainer.block_norm_skip_ratio, R690) ; faux si la garde est eteinte (ratio 0) ou sans historique."""
+    if ratio <= 0.0 or not history:
+        return False
+    return norm > ratio * sorted(history)[len(history) // 2]
+
+
 @dataclass
 class TrainingConfig:
     """Hyperparameters of the training loop."""
@@ -1958,7 +1965,19 @@ class Trainer:
                     _norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.grad_clip)
                     # Norme du gradient avant la coupure, par bloc : un bloc dont la norme depasse de loin les autres oriente seul son pas (R663).
                     self._block_norms.append((int(t_start), float(_norm)))
-                    self.optimizer.step()
+                    # GARDE DES BLOCS ABERRANTS (trainer.block_norm_skip_ratio, 2026-11-29, R690) : un bloc dont la norme avant coupure depasse
+                    # ce multiple de la mediane des blocs deja vus ne fait pas de pas ; ces blocs viennent chacun d'un seul troncon et
+                    # orientent seuls le champ partage (le facteur de versant triple en une epoque au Saint-Laurent sud-ouest).
+                    _ratio = float(settings.get("trainer.block_norm_skip_ratio") or 0.0)
+                    _seen = getattr(self, "_block_norm_history", [])
+                    _skip = block_is_aberrant(float(_norm), _seen, _ratio)
+                    if _skip:
+                        self._n_blocks_skipped = getattr(self, "_n_blocks_skipped", 0) + 1
+                        print(f"[gradient] bloc t={t_start} : norme {float(_norm):.3g} > {_ratio:g} x mediane {sorted(_seen)[len(_seen) // 2]:.3g}, pas SAUTE", flush=True)
+                    else:
+                        _seen.append(float(_norm))
+                        self._block_norm_history = _seen
+                        self.optimizer.step()
                     self.optimizer.zero_grad()
             elif not loss_chunk.requires_grad and loss_chunk.item() == 0.0:
                 n_no_grad = getattr(self, "_n_no_grad_chunks", 0) + 1

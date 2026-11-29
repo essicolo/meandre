@@ -1,4 +1,4 @@
-# 2026-11-29 : recipe-profil-roc-equilibre-1128.toml avec column.hydrostatic_saturated_top (R690).
+# 2026-11-29 : recipe-profil-roc-equilibre-1128.toml avec column.hydrostatic_saturated_top et la garde des blocs aberrants (R690).
 # Profil jusqu'au roc avec depart a l'equilibre, 28 novembre : recette du 27 (recipe-profil-roc-1127.toml) ou le depart a froid rejoue l'annee 2000 jusqu'a ce que l'eau du sol ne change plus d'un cycle au suivant, et ou la mise en regime de chaque epoque garde ses teneurs en eau au lieu de les remettre a 0,9 de la porosite. Motif : sans lui, l'entrainement du 27 voyait a chaque epoque la vidange d'une couche 3 de 9 m partie a 0,9 de la porosite, et le facteur de profondeur du roc s'est colle a sa borne basse des la premiere epoque.
 # Profil jusqu'au roc, 27 novembre : recette provinciale avec equilibre hydrostatique (recipe-province-1127-hydrostatic.toml), sans reservoir de nappe. La couche 3 descend jusqu'au roc (carte de Shangguan et al. 2017) ; la nappe est la surface de pression nulle de son equilibre hydrostatique, son ecoulement lateral de Dupuit le debit de base ; base fermee ; prelevements souterrains pris dans la couche 3.
 # Roc fracture comme couche stockante : version suivante.
@@ -71,6 +71,7 @@ log_step = 0.05 # largeur de chaque niveau de quantile, dans le logarithme du de
 log_bound = 4.0 # un quantile extreme reste entre e^-4 et e^4 fois la mediane
 
 [trainer]
+block_norm_skip_ratio = 50.0 # garde des blocs aberrants : pas saute au-dela de 50 fois la mediane ; blocs ordinaires sous 13 fois, blocs aberrants de 119 a 1625 fois au Saint-Laurent sud-ouest (R690)
 # Reglages de l'entraineur, declares dans meandre/utils/settings.py.
 step_per_block = true # un pas d'optimisation par bloc ; sans lui une epoque = un pas (R78, R288)
 lr_mult_heads = 1.0 # tetes du champ au taux commun : la volatilite venait d'elles (R195, R276)
