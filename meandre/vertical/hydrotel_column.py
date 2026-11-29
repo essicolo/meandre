@@ -161,6 +161,8 @@ class HydrotelColumnState:
     uh_s2: Tensor | None = None
     uh_s3: Tensor | None = None
     uh_s4: Tensor | None = None
+    # Teneurs des tranches profondes (column.deep_slices), (n_nodes, N) ; None sans tranches ou avant le premier pas.
+    slices: Tensor | None = None
 
     def detach(self) -> "HydrotelColumnState":
         sn = {}
@@ -170,7 +172,7 @@ class HydrotelColumnState:
         return HydrotelColumnState(
             self.theta1.detach(), self.theta2.detach(), self.theta3.detach(),
             sn, self.frost_profile.detach(), self.wet_vol.detach(),
-            _d(self.uh_s1), _d(self.uh_s2), _d(self.uh_s3), _d(self.uh_s4))
+            _d(self.uh_s1), _d(self.uh_s2), _d(self.uh_s3), _d(self.uh_s4), _d(self.slices))
 
 
 class HydrotelColumn(nn.Module):
@@ -261,6 +263,13 @@ class HydrotelColumn(nn.Module):
         # à 0.63/0.55 d'Hydrotel contre 0.96/0.95 sur OUTV).
         self.soil = BV3C2Clone(n_substep=soil_n_substep, static=soil_static,
                                frozen_gate_continuous=frozen_gate_continuous)
+        # SOL A N TRANCHES (column.deep_slices, 2026-11-29) : les couches 2 et 3 deviennent un seul sol decoupe en tranches egales
+        # (meandre/vertical/deep_slices.py) ; 0 garde le clone, sans rien changer.
+        self.deep_slices = int(settings.get("column.deep_slices") or 0)
+        self.deep_soil = None
+        if self.deep_slices:
+            from meandre.vertical.deep_slices import DeepSliceSoil
+            self.deep_soil = DeepSliceSoil(self.deep_slices, soil_n_substep, frozen_gate_continuous=frozen_gate_continuous)
         if compile_soil:
             # FORMES DYNAMIQUES, opt-in (2026-09-15). A formes fixes, chaque domaine d'une
             # taille differente recompile de zero : mesure du jour, huit minutes et demie
@@ -1559,9 +1568,28 @@ class HydrotelColumn(nn.Module):
             pso["water_table_distance_m"] = self._water_table_distance
         if self.gradient_trace is not None:
             self.gradient_trace.capture_soil(doy_t, dict(theta1=state.theta1, theta2=state.theta2, theta3=state.theta3, apport=apport, etp=etp, frost_depth_cm=frost_depth_cm, cover_mm=cover_mm, etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water), pso)
-        ps_surf, ph, pb, rech, (t1, t2, t3), sdiag = self.soil(
-            state.theta1, state.theta2, state.theta3, apport, etp, frost_depth_cm, cover_mm, pso,
-            etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water)
+        slices_new = None
+        if self.deep_soil is not None:
+            from meandre.vertical.deep_slices import layers_from_slices, overlap_weights, slices_from_layers
+            _z2, _z3 = pso["z2"], pso["z3"]
+            _w2, _w3, _dz = overlap_weights(_z2, _z3, self.deep_slices)
+            _sl = state.slices
+            if _sl is None or _sl.shape != (state.theta2.shape[0], self.deep_slices):
+                _sl = slices_from_layers(state.theta2, state.theta3, _z2, _z3, self.deep_slices)
+            else:
+                # Ce qui a change theta2 ou theta3 hors du sol (prelevement souterrain, rejet) est reporte sur les tranches qui les recouvrent,
+                # au prorata de l'epaisseur recouverte ; sans changement exterieur la correction est nulle.
+                _m2, _m3 = layers_from_slices(_sl, _z2, _z3)
+                _sl = _sl + ((state.theta2 - _m2)[:, None] * _w2 + (state.theta3 - _m3)[:, None] * _w3) / _dz[:, None]
+            # ETR des anciennes couches 2 et 3, repartie sur les tranches au prorata de l'epaisseur recouverte.
+            _etr_sl = (e2_soil * 1000.0)[:, None] * _w2 / _z2[:, None] + (e3_soil * 1000.0)[:, None] * _w3 / _z3[:, None]
+            ps_surf, ph, pb, rech, t1, slices_new, sdiag = self.deep_soil(
+                state.theta1, _sl, apport, etp, frost_depth_cm, cover_mm, pso, etr1_mm=e1_soil * 1000.0, etr_slices_mm=_etr_sl, etp_water_mm=etp_water)
+            t2, t3 = layers_from_slices(slices_new, _z2, _z3)
+        else:
+            ps_surf, ph, pb, rech, (t1, t2, t3), sdiag = self.soil(
+                state.theta1, state.theta2, state.theta3, apport, etp, frost_depth_cm, cover_mm, pso,
+                etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water)
         prod = ps_surf + ph + pb   # mm
 
         # 5b. Hydrogramme de VERSANT (cascade de Nash, fidèle Hydrotel, porté de
@@ -1619,7 +1647,7 @@ class HydrotelColumn(nn.Module):
             _wvol_mm = torch.where(w["wmask"], wet_vol / _ha10, torch.zeros_like(prod))
 
         new_state = HydrotelColumnState(t1, t2, t3, snow_new, frost_profile, wet_vol,
-                                        uh1n, uh2n, uh3n, uh4n)
+                                        uh1n, uh2n, uh3n, uh4n, slices_new)
         # ET du TRONÇON : sol (e1..e3, deja rapportees au tronçon) plus evaporation de l'eau
         # libre, perte atmospherique que le bilan doit voir (2026-10-02).
         etr_tot = (e1 + e2 + e3) * 1000.0 + sdiag.get("evap_eau_mm", 0.0)
