@@ -35,7 +35,8 @@ exec > "$TRAVAIL/meandre/journaux/territoire$TAG-$SLURM_ARRAY_JOB_ID.log" 2>&1
 echo "tache $SLURM_ARRAY_TASK_ID : $CONFIG graine $GRAINE etiquette $TAG $RESTE ; code $(git -C "$RACINE" rev-parse --short HEAD)"
 
 module purge && module load StdEnv/2023 gcc arrow mpi4py python/3.11 scipy-stack
-source "$HOME/venv-meandre/bin/activate"
+# MEANDRE_VENV choisit l'environnement : le 2026-11-28, /home rendait des erreurs de Lustre et l'environnement a ete reconstruit sur scratch.
+source "${MEANDRE_VENV:-$HOME/venv-meandre}/bin/activate"
 
 # Donnees sur le disque local du noeud : bases et forcages des quatorze territoires, cache du forcage
 # provincial, tables auxiliaires. Les projets PHYSITEL restent lus sur l'espace du projet.

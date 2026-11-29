@@ -1,0 +1,4 @@
+# Profil jusqu'au roc ouvert sur le roc fracture (2026-11-28, code 67bb2c5), entrainements depuis zero, 24 epoques, graine 7, depart a l'equilibre. Le Saint-Laurent sud-ouest a ete tue par manque de memoire vive sur Ubuntu avant sa premiere epoque ; la Gaspesie est le territoire ou l'equilibre hydrostatique coutait le plus. Environnement et code sur scratch, /home de Narval etant illisible :
+#   MEANDRE_RACINE=$HOME/scratch/meandre-wt/67bb2c5 MEANDRE_VENV=$HOME/scratch/venv-meandre sbatch --account=def-atlas01 --time=16:00:00 --array=0-1 .runs/alliance/territoire_court.sbatch .runs/alliance/taches-roche-1128.list
+experiments/unified-profile/recipe-profil-roc-roche-1128.toml zero slso -profil-roche-slso-1128 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-roc-roche-1128.toml zero gasp -profil-roche-gasp-1128 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
