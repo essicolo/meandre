@@ -1,4 +1,4 @@
-# Sol a trois tranches, 29 novembre : recette du profil jusqu'au roc a base fermee avec depart a l'equilibre (recipe-profil-roc-equilibre-1128.toml) ou les couches 2 et 3 deviennent un seul sol decoupe en trois tranches egales (column.deep_slices = 3, loi de Gardner-Kirchhoff par defaut). Motif : registre R690, le gradient de la table hydrostatique pres de la saturation triplait le facteur de versant en une epoque au Saint-Laurent sud-ouest.
+# Sol a six tranches (trois le 29 novembre, six le 30) : recette du profil jusqu'au roc a base fermee avec depart a l'equilibre (recipe-profil-roc-equilibre-1128.toml) ou les couches 2 et 3 deviennent un seul sol decoupe en trois tranches egales (column.deep_slices = 3, loi de Gardner-Kirchhoff par defaut). Motif : registre R690, le gradient de la table hydrostatique pres de la saturation triplait le facteur de versant en une epoque au Saint-Laurent sud-ouest.
 # Profil jusqu'au roc avec depart a l'equilibre, 28 novembre : recette du 27 (recipe-profil-roc-1127.toml) ou le depart a froid rejoue l'annee 2000 jusqu'a ce que l'eau du sol ne change plus d'un cycle au suivant, et ou la mise en regime de chaque epoque garde ses teneurs en eau au lieu de les remettre a 0,9 de la porosite. Motif : sans lui, l'entrainement du 27 voyait a chaque epoque la vidange d'une couche 3 de 9 m partie a 0,9 de la porosite, et le facteur de profondeur du roc s'est colle a sa borne basse des la premiere epoque.
 # Profil jusqu'au roc, 27 novembre : recette provinciale avec equilibre hydrostatique (recipe-province-1127-hydrostatic.toml), sans reservoir de nappe. La couche 3 descend jusqu'au roc (carte de Shangguan et al. 2017) ; la nappe est la surface de pression nulle de son equilibre hydrostatique, son ecoulement lateral de Dupuit le debit de base ; base fermee ; prelevements souterrains pris dans la couche 3.
 # Roc fracture comme couche stockante : version suivante.
@@ -41,7 +41,7 @@ interlayer_conductivity = "harmonic"
 canopy_interception = true
 kc_bounds_by_cover = true
 implicit_outflows = true # sorties du sol implicites : gradient assaini (R665)
-deep_slices = 3 # sol a trois tranches : couches 2 et 3 fondues sur Z2 + Z3, Darcy entre tranches et Dupuit-Forchheimer par tranche, forme mixte de Richards (2026-11-29, meandre/vertical/deep_slices.py)
+deep_slices = 6 # six tranches : epaisseur au plus la moitie de la longueur capillaire 1/alpha (environ 1,6 m au Saint-Laurent sud-ouest) sur tous les troncons ; tranche de 0,26 a 0,63 m du 10e au 90e centile (2026-11-30, choix d'Essi). sol a trois tranches : couches 2 et 3 fondues sur Z2 + Z3, Darcy entre tranches et Dupuit-Forchheimer par tranche, forme mixte de Richards (2026-11-29, meandre/vertical/deep_slices.py)
 water_stress = "matric" # stress hydrique par la succion de van Genuchten de chaque couche, sans capacite au champ ni point de fletrissement (gain 0,036 en Monteregie, R680)
 water_stress_psi50_m = 150.0 # succion de demi-prelevement, 1,5 MPa, fletrissement conventionnel ; 75 a 300 m changent la perte de 0,0008 et l ETR/ETP d ete de 0,001 au Saint-Laurent sud-ouest (2026-11-27) : sans effet, valeur de la litterature gardee
 water_stress_shape = 3.0 # exposant de la loi en S, van Genuchten (1987), repris par HYDRUS
@@ -71,7 +71,6 @@ log_step = 0.05 # largeur de chaque niveau de quantile, dans le logarithme du de
 log_bound = 4.0 # un quantile extreme reste entre e^-4 et e^4 fois la mediane
 
 [trainer]
-block_norm_skip_ratio = 50.0 # garde des blocs aberrants (R690)
 # Reglages de l'entraineur, declares dans meandre/utils/settings.py.
 step_per_block = true # un pas d'optimisation par bloc ; sans lui une epoque = un pas (R78, R288)
 lr_mult_heads = 1.0 # tetes du champ au taux commun : la volatilite venait d'elles (R195, R276)

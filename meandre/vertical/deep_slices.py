@@ -108,7 +108,10 @@ class SliceLaw:
 
 def _value_and_slope(fn, x: Tensor) -> tuple[Tensor, Tensor]:
     """Valeur et dérivée d'une fonction élément par élément, détachées : la dérivée est celle de la loi réellement employée."""
-    with torch.enable_grad():
+    # Crochets neutres : sous le recalcul par segments (compute.gradient_segments), les crochets du recalcul interceptent
+    # toutes les grandeurs gardees ; sans eux, ce petit gradient local declenche le recalcul de segments entiers et les garde
+    # en memoire (51 Go contre 2,1 Go pour le sol a trois couches au Saint-Laurent sud-ouest, 2026-11-30).
+    with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: t):
         xd = x.detach().requires_grad_(True)
         y = fn(xd)
         g, = torch.autograd.grad(y.sum(), xd, allow_unused=True)

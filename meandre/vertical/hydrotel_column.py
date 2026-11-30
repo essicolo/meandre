@@ -924,6 +924,8 @@ class HydrotelColumn(nn.Module):
                 a.frost_profile = a.frost_profile.detach()
             if "mh" in _dj and torch.is_tensor(a.wet_vol):
                 a.wet_vol = a.wet_vol.detach()
+            if "tranches" in _dj and torch.is_tensor(a.slices):
+                a.slices = a.slices.detach()
         P, tmin, tmax = enriched[:, 0], enriched[:, 1], enriched[:, 2]
         Rn, u2, ea = enriched[:, 3], enriched[:, 4], enriched[:, 5]
         canopy_new = state.canopy_storage
