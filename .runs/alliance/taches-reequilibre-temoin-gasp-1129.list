@@ -1,0 +1,3 @@
+# Depart a l'equilibre recalcule a chaque epoque (R690), Gaspesie, temoin a l'equilibre hydrostatique : complete la paire profil / temoin au meme reglage.
+#   MEANDRE_RACINE=$HOME/scratch/meandre-wt/2d92e73 MEANDRE_VENV=$HOME/scratch/venv-meandre sbatch --account=def-atlas01 --time=16:00:00 --array=0 .runs/alliance/territoire_court.sbatch .runs/alliance/taches-reequilibre-temoin-gasp-1129.list
+experiments/unified-profile/recipe-hydrostatic-reequilibre-1129.toml zero gasp -temoin-reequilibre-gasp-1129 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
