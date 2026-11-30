@@ -551,13 +551,36 @@ class HydrotelColumn(nn.Module):
         # MUALEM-VAN GENUCHTEN (column.retention = "van_genuchten", 2026-11-03) : n est la sortie
         # vg_n du champ ; theta_r et alpha font passer la courbe par la capacite au champ et le
         # point de fletrissement de chaque couche. Sans le reglage, Campbell (clone fidele).
-        fc2, wp2, wp3 = sp.theta_fc_2, sp.theta_wp_2, sp.theta_wp_3
+        # COURBE PARAMETREE DIRECTEMENT (column.vg_direct, 2026-11-30, decision d'Essi) : alpha et n appris par troncon pour la couche 1
+        # (vg_alpha_1, vg_n_1) et pour le sol profond, couches 2 et 3 et tranches (vg_alpha_deep, vg_n_deep) ; theta_s est la porosite de
+        # la couche, theta_r celui de la classe de texture du troncon (vg_residual, pose par le pilote, non appris). Ni capacite au champ ni
+        # point de fletrissement : fc2, wp2, wp3 valent None et toute lecture restante echoue au lieu d'agir en silence.
+        vg_direct = bool(settings.get("column.vg_direct"))
+        if vg_direct:
+            if settings.get("column.retention") != "van_genuchten":
+                raise ValueError("column.vg_direct demande column.retention = 'van_genuchten'")
+            if settings.get("column.water_stress") != "matric":
+                raise ValueError("column.vg_direct demande column.water_stress = 'matric' : le stress sur l'eau utile lit la capacite au champ et le point de fletrissement")
+            if getattr(self, "deep_retention", None) is not None:
+                raise ValueError("column.vg_direct et column.deep_retention_pedotransfer s'excluent : la pedotransfert donne une capacite au champ et un point de fletrissement")
+            _residual = getattr(self, "vg_residual", None)
+            if _residual is None:
+                raise ValueError("column.vg_direct demande la teneur residuelle par troncon (set_vg_residual, tiree de column.vg_texture_table)")
+            _thr1 = _residual["1"].to(like)
+            _thrd = _residual["deep"].to(like)
+            for _i, (_ths, _thr, _alpha, _n) in enumerate(((sp.porosity_1, _thr1, sp.vg_alpha_1, sp.vg_n_1), (sp.porosity_2, _thrd, sp.vg_alpha_deep, sp.vg_n_deep), (sp.porosity_3, _thrd, sp.vg_alpha_deep, sp.vg_n_deep)), start=1):
+                if not bool((_thr < _ths).all()):
+                    raise ValueError(f"column.vg_direct : teneur residuelle de la couche {_i} au-dessus de la porosite apprise sur certains troncons")
+                p_soil[f"vg_n{_i}"], p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"] = _n, _thr, _alpha
+            fc2 = wp2 = wp3 = None
+        else:
+            fc2, wp2, wp3 = sp.theta_fc_2, sp.theta_wp_2, sp.theta_wp_3
         deep = getattr(self, "deep_retention", None)
         if deep is not None:
             fc2 = torch.minimum(deep[2]["theta_fc"].to(like), sp.porosity_2 - 1e-4)
             wp2 = torch.minimum(deep[2]["theta_wp"].to(like), fc2 - 1e-4)
             wp3 = torch.minimum(deep[3]["theta_wp"].to(like), sp.theta_fc_3 - 1e-4)
-        if settings.get("column.retention") == "van_genuchten":
+        if settings.get("column.retention") == "van_genuchten" and not vg_direct:
             from meandre.hydrotel.bv3c2 import vg_through
             for _i, (_ths, _fc, _wp) in enumerate(((sp.porosity_1, sp.theta_fc_1, sp.theta_wp_1), (sp.porosity_2, fc2, wp2), (sp.porosity_3, sp.theta_fc_3, wp3)), start=1):
                 _thr, _alpha = vg_through(_ths, _fc, _wp, sp.vg_n)
@@ -612,13 +635,14 @@ class HydrotelColumn(nn.Module):
             _lca = getattr(self, "_land_cover", None) or {}
             if "f_agriculture_raw" in _lca:
                 p_soil["agri_frac"] = torch.as_tensor(_lca["f_agriculture_raw"]).to(like)
-            p_soil["thetacc2"] = fc2
-            p_soil["thetacc3"] = sp.theta_fc_3
-            # Points de fletrissement des couches 2 et 3, lus par la vidange lente au-dessus
-            # du point de fletrissement (2026-10-02) ; sorties du champ jusque-la mortes.
-            p_soil["thetapf1"] = sp.theta_wp_1
-            p_soil["thetapf2"] = wp2
-            p_soil["thetapf3"] = wp3
+            if not vg_direct:
+                p_soil["thetacc2"] = fc2
+                p_soil["thetacc3"] = sp.theta_fc_3
+                # Points de fletrissement des couches 2 et 3, lus par la vidange lente au-dessus
+                # du point de fletrissement (2026-10-02) ; sorties du champ jusque-la mortes.
+                p_soil["thetapf1"] = sp.theta_wp_1
+                p_soil["thetapf2"] = wp2
+                p_soil["thetapf3"] = wp3
         # COUPLAGE NAPPE-COLONNE (opt-in, 2026-09-19). La percolation au bas du profil
         # suppose un gradient unitaire, ce qui n'a de sens que si la surface libre est
         # NETTEMENT plus bas. Quand la nappe remonte jusqu'a la base du sol, le gradient
@@ -722,10 +746,10 @@ class HydrotelColumn(nn.Module):
             lo = forest * float(flo) + agri * float(alo) + other * float(olo)
             hi = forest * float(fhi) + agri * float(ahi) + other * float(ohi)
             kc = torch.clamp(kc, min=lo, max=hi)
-        p_etr = dict(thetacc=sp.theta_fc_1, thetapf=sp.theta_wp_1, alpha=alpha * torch.ones_like(like),
+        p_etr = dict(thetacc=None if vg_direct else sp.theta_fc_1, thetapf=None if vg_direct else sp.theta_wp_1, alpha=alpha * torch.ones_like(like),
                      des=torch.full_like(like, float(settings.get("column.etr_des"))), coef_assech=torch.full_like(like, float(settings.get("column.etr_drying_coefficient"))),
                      z11=z11, z22=z22, z33=z33, classes=et_classes, K_c=kc, class_names=list(self._pheno_names))
-        if settings.get("column.root_zone_stress") == "layered":
+        if settings.get("column.root_zone_stress") == "layered" and not vg_direct:
             p_etr["layered"] = ((fc2, wp2), (sp.theta_fc_3, wp3))
         # STRESS EN POTENTIEL MATRICIEL (column.water_stress = matric, 2026-11-26) : succion de chaque couche par sa courbe de van Genuchten, loi en S de van Genuchten (1987), compensation de Jarvis (1989).
         _water_stress = settings.get("column.water_stress")
@@ -1301,6 +1325,10 @@ class HydrotelColumn(nn.Module):
         profondeur_racinaire)}, en général chargés du projet Hydrotel par
         load_phenologie(). Priment sur les tables codées en dur _LEAF/_ROOT."""
         self._pheno = ph
+
+    def set_vg_residual(self, theta_r_1, theta_r_deep) -> None:
+        """Teneur résiduelle de van Genuchten par tronçon (column.vg_direct) : couche 1, et sol profond (couches 2 et 3, tranches), en m3/m3, tirées de la classe de texture du tronçon ; non apprises."""
+        self.vg_residual = {"1": torch.as_tensor(theta_r_1, dtype=torch.float32), "deep": torch.as_tensor(theta_r_deep, dtype=torch.float32)}
 
     def set_land_cover(self, lc: dict | None):
         """Fractions d'occupation du sol BRUTES par nœud (clés `f_*_raw`), en général

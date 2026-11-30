@@ -844,6 +844,16 @@ if _settings.get("column.deep_retention_pedotransfer"):
                              for k in ("theta_fc", "theta_wp")}
         print(f"[etl] pédotransfert L{_layer} : {_known.sum()}/{n_nodes} textures, repli loam ailleurs")
     model.vertical_column.deep_retention = _retention
+# COURBE DE VAN GENUCHTEN PARAMETREE DIRECTEMENT (column.vg_direct, 2026-11-30) : teneur residuelle par troncon, de la classe de
+# texture USDA (couche 1, et couche 3 pour le sol profond) dans column.vg_texture_table ; alpha et n sont des sorties du champ,
+# centrees sur la meme table par les priors (spatial.priors, priors.keys).
+if _settings.get("column.vg_direct"):
+    from meandre import priors as _priors_vg
+    _vgt = _priors_vg.vg_table_per_reach(n_nodes, r["domain"].texture_fractions)
+    model.vertical_column.set_vg_residual(_vgt["1"]["theta_r"], _vgt["deep"]["theta_r"])
+    for _part, _v in _vgt.items():
+        _cls, _cnt = np.unique(_v["class"], return_counts=True)
+        print(f"[etl] van Genuchten direct, {'couche 1' if _part == '1' else 'sol profond'} : {int(_v['known'].sum())}/{n_nodes} textures, repli loam ailleurs ; classes " + ", ".join(f"{c} {k}" for c, k in sorted(zip(_cls, _cnt), key=lambda t: -t[1])))
 # PRIORS PAR TRONCON (etape 3, 2026-10-26). Centres tires du domaine (texture par couche, epaisseur
 # des depots) ; les valeurs du modele charge sont conservees exactement a l'adoption. Un point de
 # reprise deja affine sous prior porte ses centres et decalages : on les relit, sans recalculer.
@@ -886,6 +896,12 @@ if _settings.get("spatial.priors"):
         print(f"[etl] priors par troncon adoptes ({len(_pri)} sorties) ; " + _priors.summary(_pri))
         for _k, (_m, _q) in sorted(_rap.items()):
             print(f"       {_k:16s} deviation standardisee au depart : mediane {_m:.2f}, 90e centile {_q:.2f}")
+if _settings.get("column.vg_direct"):
+    with torch.no_grad():
+        _sp_vg = model.spatial_encoder(td.node_coords, td.territorial.to_tensor())
+    for _k in ("vg_alpha_1", "vg_n_1", "vg_alpha_deep", "vg_n_deep"):
+        _v = getattr(_sp_vg, _k).detach().cpu().numpy()
+        print(f"[etl] depart {_k:13s} : 10e centile {np.quantile(_v, 0.1):.3g}, mediane {np.median(_v):.3g}, 90e centile {np.quantile(_v, 0.9):.3g}, min {_v.min():.3g}, max {_v.max():.3g}")
 # BANC JUMEAU, VERITE CONNUE (2026-11-16) : `bench.twin_truth = "graine,echelle"` pose sur les lignes de
 # sortie du champ nommees par `bench.twin_outputs` un motif spatial tire au hasard mais exprimable par
 # le champ : poids aleatoires sur les traits du tronc, renormalises pour que la sortie brute ait un

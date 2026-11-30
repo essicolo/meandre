@@ -62,7 +62,8 @@ def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
     etr1 = torch.zeros_like(theta1)
     etr2 = torch.zeros_like(theta1)
     etr3 = torch.zeros_like(theta1)
-    denom_cc = (thetacc - thetapf)
+    # Sous matric, thetacc et thetapf ne sont pas lus (None sous column.vg_direct).
+    denom_cc = (thetacc - thetapf) if matric is None else None
     if matric is not None:
         _psi50, _shape, _wc = matric["psi50"], matric["shape"], float(matric["compensation"])
         s1, s2, s3 = (matric_stress(log_suction_vg(th, *layer), _psi50, _shape) for th, layer in zip((theta1, theta2, theta3), matric["layers"]))

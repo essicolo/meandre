@@ -85,6 +85,11 @@ FIELD_BOUNDS = {
     # Epaisseur du roc fracture sous le profil, par troncon (2026-11-28), en m, en log10 ; centre 30 m, l'aquifere regional de roc
     # fracture des rapports PACES etant les trente a soixante premiers metres du roc.
     "rock_layer_thickness": (5.0, 100.0, "log10"),
+    # Courbe de Mualem-van Genuchten parametree directement (column.vg_direct, 2026-11-30) : alpha en 1/m et n sans dimension, de la
+    # couche 1 et du sol profond (couches 2 et 3, tranches), en log10. Plages publiees pour les sols mineraux : alpha de 0,5 (argile
+    # limoneuse) a 15 1/m (sable), n de 1,1 a 3,0 (Carsel et Parrish 1988, tableau 2 ; les argiles a n = 1,09 sont bornees a 1,1).
+    "vg_alpha_1": (0.5, 15.0, "log10"), "vg_n_1": (1.1, 3.0, "log10"),
+    "vg_alpha_deep": (0.5, 15.0, "log10"), "vg_n_deep": (1.1, 3.0, "log10"),
 }
 # PLANCHER ET PLAFOND DE SECURITE des sorties centrees sur un prior (etape 3, 2026-10-26) : la
 # loi p = centre * exp(sigma * z) n'a pas de borne ; la penalite sur z tient le parametre pres
@@ -104,7 +109,10 @@ def prior_safety(key: str, field_name: str) -> tuple[float, float]:
     return tuple(settings.get(PRIOR_SAFETY_SETTINGS[key] if key in PRIOR_SAFETY_SETTINGS else PRIOR_SAFETY_SETTINGS[field_name]))
 
 
-PRIOR_KEYS = tuple(f"{f}_{l}" for f in ("porosity", "theta_fc_frac", "theta_wp_frac", "K_sat") for l in (1, 2, 3)) + ("Z2", "Z3", "k_sub")
+# Sorties de van Genuchten sous prior (column.vg_direct) : leur plancher et leur plafond de securite sont les bornes declarees de la
+# sortie ([field.bounds]), et le centre y est ramene, pour qu'une seule declaration fixe la plage.
+VG_DIRECT_FIELDS = ("vg_alpha_1", "vg_n_1", "vg_alpha_deep", "vg_n_deep")
+PRIOR_KEYS = tuple(f"{f}_{l}" for f in ("porosity", "theta_fc_frac", "theta_wp_frac", "K_sat") for l in (1, 2, 3)) + ("Z2", "Z3", "k_sub") + VG_DIRECT_FIELDS
 
 # ORDRE DES SORTIES DU CHAMP JUSQU'AU 2026-11-07, quarante-trois sorties. Les sorties ont ete ajoutees en fin de liste au fil du temps, si bien qu'un point de reprise plus ancien, de 36 a 42 sorties, porte un PREFIXE de cet ordre. `HydroModel.load` s'en sert pour relire, par leur nom, les lignes d'un point de reprise qui ne porte pas la liste de ses sorties.
 LEGACY_FIELD_ORDER = (
@@ -119,7 +127,7 @@ LEGACY_FIELD_ORDER = (
 # Centre (valeur pour une sortie brute nulle) et pente au centre des sorties log-normales,
 # repris des anciennes lois exp(0,3 x + log centre) pour que les points de reprise existants
 # rendent la meme valeur au voisinage du centre. Valeurs declarees dans [field_constraints].
-_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness")
+_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness") + VG_DIRECT_FIELDS
 
 
 def _log_center(field_name: str) -> float:
@@ -285,8 +293,14 @@ class SpatialParams:
     conductivity_decay_length: Tensor  # [0.1, 100] m, en log10
     # Epaisseur du roc fracture sous le profil (2026-11-28) ; lue si groundwater.fractured_rock est pose.
     rock_layer_thickness: Tensor  # [5, 100] m, en log10
+    # Courbe de Mualem-van Genuchten parametree directement (2026-11-30) ; lues si column.vg_direct est pose, theta_s etant la porosite
+    # de la couche et theta_r celui de la classe de texture du troncon. Couche 1, puis sol profond (couches 2 et 3, tranches).
+    vg_alpha_1: Tensor      # [0,5, 15] 1/m, en log10
+    vg_n_1: Tensor          # [1,1, 3,0] sans dimension, en log10
+    vg_alpha_deep: Tensor   # [0,5, 15] 1/m, en log10
+    vg_n_deep: Tensor       # [1,1, 3,0] sans dimension, en log10
 
-    N_PARAMS: ClassVar[int] = 39
+    N_PARAMS: ClassVar[int] = 43
 
     @classmethod
     def from_tensor(cls, x: Tensor) -> "SpatialParams":
@@ -871,6 +885,10 @@ class SpatialFieldNetwork(nn.Module):
         c = torch.as_tensor(np.asarray(center), dtype=torch.float32)
         if not bool(torch.isfinite(c).all()) or not bool((c > 0).all()):
             raise ValueError(f"prior de {key} : il faut un centre fini et positif partout")
+        if key in VG_DIRECT_FIELDS:
+            # Centre ramene dans la plage declaree de la sortie : n = 1,09 des argiles de Carsel et Parrish est sous la borne de 1,1 ; hors
+            # de la plage, la sortie partirait collee a sa borne, sans gradient, et le rappel la tiendrait contre elle.
+            c = torch.clamp(c, *self.bounds[key][:2])
         if getattr(self, "priors", None) is None:
             self.priors = {}
         dev = next(self.parameters()).device
@@ -1024,7 +1042,7 @@ class SpatialFieldNetwork(nn.Module):
                 off = getattr(self, f"_pr_o_{k}", None)
                 z = x if off is None else x + off.to(x.device)
                 self._last_z[k] = z
-                lo_s, hi_s = prior_safety(k, field_name)
+                lo_s, hi_s = B[field_name][:2] if field_name in VG_DIRECT_FIELDS else prior_safety(k, field_name)
                 return torch.clamp(c * torch.exp(s * z), lo_s, hi_s)
             if field_name in NB:
                 llo = torch.log(getattr(self, f"_nb_lo_{field_name}")).to(x.device)
@@ -1090,7 +1108,7 @@ class SpatialFieldNetwork(nn.Module):
             # Un noeud a ancre NaN, un lac notamment, garde le parametre borne libre.
             constrained.append(torch.where(torch.isfinite(_a), _anc,
                                            bounded(cols[i], _kmusk()[0], _kmusk()[1]))); i += 1
-        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness"):
+        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness") + VG_DIRECT_FIELDS:
             constrained.append(bound(field_name, cols[i])); i += 1
 
         sp = SpatialParams.from_tensor(torch.stack(constrained, dim=-1))
