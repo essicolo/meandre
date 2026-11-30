@@ -1,0 +1,4 @@
+# Depart a l'equilibre recalcule a chaque epoque (warm_spinup_steps = 0, R690), Saint-Laurent sud-ouest, profil a base fermee et temoin, depuis zero, 24 epoques, graine 7, sans garde ni correctif de la table : le test d'Ubuntu (1,3125, 1,3423, 1,2586) a ete interrompu a 22 h 16 (signal d'arret, origine inconnue).
+#   MEANDRE_RACINE=$HOME/scratch/meandre-wt/<commit> MEANDRE_VENV=$HOME/scratch/venv-meandre sbatch --account=def-atlas01 --time=16:00:00 --array=0-1 .runs/alliance/territoire_court.sbatch .runs/alliance/taches-reequilibre-1129.list
+experiments/unified-profile/recipe-profil-roc-reequilibre-1129.toml zero slso -profil-reequilibre-slso-1129 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-hydrostatic-reequilibre-1129.toml zero slso -temoin-reequilibre-slso-1129 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
