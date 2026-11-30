@@ -1,0 +1,3 @@
+# Province du profil jusqu'au roc a base fermee avec depart a l'equilibre recalcule a chaque epoque (R690, nuit du 29 au 30 novembre), a lancer si le test du Saint-Laurent sud-ouest confirme ; comparaison : la province avec reprise d'etat (tache 11055136). Code et environnement sur scratch :
+#   MEANDRE_RACINE=$HOME/scratch/meandre-wt/<commit> MEANDRE_VENV=$HOME/scratch/venv-meandre sbatch --account=def-atlas01 --array=0 .runs/alliance/province.sbatch .runs/alliance/taches-province-reequilibre-1129.list
+experiments/unified-profile/recipe-profil-roc-reequilibre-prov-1129.toml 7 -prov-profil-reequilibre-1129 ETL_EPOCHS=32 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
