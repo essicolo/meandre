@@ -1,0 +1,4 @@
+# Taux d'apprentissage plus faible (R690, nuit du 29 au 30 novembre) : toutes les variantes du profil au Saint-Laurent sud-ouest sautent entre les epoques 2 et 5 (garde, depart recalcule a l'epoque 3) et la perte d'entrainement empire au saut ; profil au depart recalcule a 1e-4 et 5e-5 au lieu de 2e-4.
+#   MEANDRE_RACINE=$HOME/scratch/meandre-wt/2d92e73 MEANDRE_VENV=$HOME/scratch/venv-meandre sbatch --account=def-atlas01 --time=16:00:00 --array=0-1 .runs/alliance/territoire_court.sbatch .runs/alliance/taches-taux-1130.list
+experiments/unified-profile/recipe-profil-roc-reequilibre-1129.toml zero slso -profil-reequilibre-lr1e4-slso-1130 ETL_EPOCHS=24 ETL_LR=1e-4 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-roc-reequilibre-1129.toml zero slso -profil-reequilibre-lr5e5-slso-1130 ETL_EPOCHS=24 ETL_LR=5e-5 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
