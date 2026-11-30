@@ -86,6 +86,7 @@ z3_min = 0.50
 z3_max = 4.00
 
 [training]
+warm_spinup_steps = 0 # depart a l equilibre recalcule a chaque epoque (R690, 29 novembre au soir)
 lr = 2e-4 # taux de depart : trajectoires convergees, ecart entre graines divise par trois (R283)
 grad_clip = 1.0
 tbptt_steps = 365
