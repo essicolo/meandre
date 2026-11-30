@@ -12,6 +12,8 @@ Pression dans la zone saturée. La rétention ne donne pas de pression positive.
 
 Schéma. Pas égaux (`column.n_substeps` par jour), Euler linéairement implicite : (I − Δt A) d = Δt F, A la jacobienne EXACTE de F par rapport aux teneurs en eau, assemblée à partir des dérivées de K et ψ de chaque tranche, elles-mêmes prises par différentiation automatique sur la loi réellement employée, et détachée (méthode de Rosenbrock). La dérivée d'un pas par rapport à l'état vaut alors (I − Δt A)⁻¹, de module au plus un quand les flux drainent, quelle que soit leur raideur. Les sorties latérales sont comptées au point linéarisé, l + (∂l/∂θ) d, ce qui ferme le bilan exactement. Le débordement d'une tranche saturée remonte vers la tranche du dessus, puis vers la couche 1, et ruisselle quand le profil est plein ; une teneur négative est refoulée depuis la tranche du dessous.
 
+Franchissement de la saturation (`column.slices_saturation_scheme`, 2026-11-30). Le pas linéairement implicite (« linear », défaut) prend sa jacobienne au début du sous-pas. Quand une tranche non saturée y franchit la saturation, la pente de la succion passe de celle de la rétention à 1/S_s (1000 m par unité de teneur en eau) ; à 64 sous-pas, sables et loams sableux oscillent alors autour de la saturation, jusqu'à θ = 1,73 et à 1380 mm d'eau créée en un jour (banc tests/test_slices_saturation.py). « newton » résout le même pas implicite, résidu x − x_n − Δt F(x) écrit sur la teneur en eau (forme mixte de Celia, Bouloutas et Zarba 1990, conservative à chaque itéré), par `column.slices_newton_iterations` itérations sans gradient à jacobienne recalculée ; un itéré qui franchit la saturation par le bas s'y arrête et la jacobienne y est prise du côté sous pression (changement de variable primaire de Forsyth, Wu et Pruess 1995 ; sans cet arrêt, trois itérations recréent 990 mm d'eau sur le sable). Un dernier pas différentiable part de l'itéré détaché : sa dérivée par rapport à l'état de départ vaut (I − Δt A)⁻¹, celle du théorème des fonctions implicites, et le graphe ne garde qu'une évaluation des flux par sous-pas comme le schéma linéaire.
+
 Lois (`column.slice_retention`) :
 - gardner_kirchhoff (défaut) : rétention exponentielle Se = exp(−a ψ) et K = K_s exp(−a ψ) = K_s Se (Gardner 1958), dont le potentiel de flux matriciel de Kirchhoff, Φ = K / a, est linéaire en K. Règle pour a : même succion de demi-saturation que la courbe de van Genuchten du tronçon, ψ½ = (2^(1/m) − 1)^(1/n) / α, d'où a = ln 2 / ψ½ ; c'est la taille de pore médiane, la seule grandeur que deux formes aussi différentes puissent partager. Pente de rétention non nulle à saturation, conductivité linéaire en teneur en eau.
 - van_genuchten_ippisch : Mualem-van Genuchten modifiée par une succion d'entrée d'air ψ_e (Ippisch, Vogel et Bastian 2006), Se = [1 + (α ψ)^n]^−m / S_c pour ψ ≥ ψ_e, S_c = [1 + (α ψ_e)^n]^−m, et K = K_s Se^½ {[1 − (1 − (Se S_c)^(1/m))^m] / [1 − (1 − S_c^(1/m))^m]}², ψ_e le réglage `column.slice_air_entry_m`. La dérivée de K à saturation devient finie, mais reste raide : au tronçon 2390 (n = 1,38, ψ_e = 2 cm), K perd 3 % pour une désaturation de 7e-5 et 37 % pour 3e-3 ; la jacobienne d'un jour d'une colonne saturée atteint 158 en norme 1 et la récession ne converge pas en N (banc du 2026-11-29). Gardée pour comparaison.
@@ -64,7 +66,7 @@ def layers_from_slices(slices: Tensor, z2: Tensor, z3: Tensor) -> tuple[Tensor, 
 class SliceLaw:
     """Rétention et conductivité des tranches, (M, N) ; paramètres de la couche 3 par tronçon, (M,)."""
 
-    def __init__(self, kind: str, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, air_entry_m: float, specific_storage_per_m: float) -> None:
+    def __init__(self, kind: str, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, air_entry_m: float, specific_storage_per_m: float, pressured_at_saturation: bool = False) -> None:
         if kind not in ("van_genuchten_ippisch", "gardner_kirchhoff"):
             raise ValueError(f"column.slice_retention inconnu : {kind!r} (attendu van_genuchten_ippisch ou gardner_kirchhoff)")
         self.kind = kind
@@ -72,6 +74,8 @@ class SliceLaw:
         self.thetas, self.theta_r, self.alpha, self.n, self.ks = c(thetas), c(theta_r), c(alpha), c(n), c(ks)
         self.m = 1.0 - 1.0 / self.n
         self.storage = float(specific_storage_per_m)
+        # A la saturation exacte, la succion (continue) prend la pente du cote sous pression plutot que celle de la courbe de retention.
+        self.pressured_at_saturation = bool(pressured_at_saturation)
         if kind == "van_genuchten_ippisch":
             self.psi_e = torch.full_like(self.alpha, float(air_entry_m))
             self.s_c = (1.0 + (self.alpha * self.psi_e) ** self.n) ** (-self.m)
@@ -96,6 +100,8 @@ class SliceLaw:
             x = (se * self.s_c) ** (-1.0 / self.m) - 1.0
             unsat = torch.clamp(x, min=1e-12) ** (1.0 / self.n) / self.alpha
         pressured = self.psi_e - (theta - self.thetas) / self.storage
+        if self.pressured_at_saturation:
+            return torch.where(theta >= self.thetas, pressured, unsat)
         return torch.where(theta > self.thetas, pressured, unsat)
 
     def k(self, theta: Tensor) -> Tensor:
@@ -215,19 +221,8 @@ class DeepSliceSoil(nn.Module):
         idx = torch.arange(n, device=theta1.device)
         eye = torch.eye(n + 1, dtype=theta1.dtype, device=theta1.device)
 
-        t1, s = theta1, slices
-        lruis = torch.zeros_like(t1)
-        lhyp = torch.zeros_like(t1)
-        omega_tol = 1e-4  # meme tolerance que la porte de saturation de la couche 1 du clone
-        for _ in range(self.n_substep):
-            omega1_sat = t1 >= (ths1 - omega_tol)
-            if self.frozen_gate_continuous:
-                infil_cap = torch.minimum(prec, ks1 * (1.0 - gate_amp * froz_frac * frozen.to(froz_frac.dtype)))
-                pinf = torch.where(omega1_sat, torch.zeros_like(prec), infil_cap)
-            else:
-                pinf = torch.where(frozen | omega1_sat, torch.zeros_like(prec), torch.minimum(prec, ks1))
-            ruis_rate = torch.clamp(prec - pinf, min=0.0)
-
+        def linearize(t1, s, law):
+            """Taux F de chaque compartiment (1/h), matrice M = I - dt A (A jacobienne détachée), sorties latérales et leur dérivée, au point (t1, s)."""
             k1, dk1 = _value_and_slope(k1f, t1)
             ps1, dp1 = _value_and_slope(p1f, t1)
             k1 = k1f(t1)
@@ -250,7 +245,7 @@ class DeepSliceSoil(nn.Module):
             cl = factor * dz / length
             lat = cl[:, None] * ks_ * G[:, None] * throttle
 
-            q_top = torch.cat([q01[:, None], qin], 1)                    # flux entrant par le haut de chaque tranche
+            q_top = torch.cat([q01[:, None], qin], 1)  # flux entrant par le haut de chaque tranche
             q_bot = torch.cat([qin, torch.zeros_like(q01)[:, None]], 1)  # flux sortant par le bas (base fermee)
             f1 = (pinf - q01 - e1) / z1
             fs = (q_top - q_bot - lat - es) / dz[:, None]
@@ -266,8 +261,8 @@ class DeepSliceSoil(nn.Module):
                 A[:, 1, 0] += d01_1 / dz
                 A[:, 1, 1] += d01_s / dz
                 th = throttle[:, :-1]
-                dq_a = th * (wa * dks[:, :-1] * gin - kin * dps[:, :-1] / dz[:, None])   # d qin / d theta_i (tranche du dessus)
-                dq_b = th * (wb * dks[:, 1:] * gin + kin * dps[:, 1:] / dz[:, None])     # d qin / d theta_i+1
+                dq_a = th * (wa * dks[:, :-1] * gin - kin * dps[:, :-1] / dz[:, None])  # d qin / d theta_i (tranche du dessus)
+                dq_b = th * (wb * dks[:, 1:] * gin + kin * dps[:, 1:] / dz[:, None])  # d qin / d theta_i+1
                 r = idx[:-1] + 1
                 A[:, r, r] -= dq_a / dz[:, None]
                 A[:, r, r + 1] -= dq_b / dz[:, None]
@@ -280,9 +275,52 @@ class DeepSliceSoil(nn.Module):
                 A = torch.nan_to_num(A, nan=0.0, posinf=0.0, neginf=0.0)
                 M = eye.expand_as(A) - dt * A
             F = torch.cat([f1[:, None], fs], 1)
-            d = torch.linalg.solve(M, (F * dt)[:, :, None])[:, :, 0]
-            t1 = t1 + d[:, 0]
-            s = s + d[:, 1:]
+            return F, M, lat, dlat
+
+        scheme = settings.get("column.slices_saturation_scheme")
+        if scheme not in ("linear", "newton"):
+            raise ValueError(f"column.slices_saturation_scheme inconnu : {scheme!r} (attendu linear ou newton)")
+        n_newton = int(settings.get("column.slices_newton_iterations")) if scheme == "newton" else 0
+        if scheme == "newton" and n_newton < 1:
+            raise ValueError("column.slices_newton_iterations doit valoir au moins 1 sous column.slices_saturation_scheme = 'newton'")
+        law_sat = SliceLaw(law.kind, p["thetas3"], p["theta_r3"], p["vg_alpha3"], p["vg_n3"], p["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"), pressured_at_saturation=True) if n_newton else law
+        ths_all = torch.cat([ths1[:, None], law.thetas.expand(-1, n)], 1)
+
+        t1, s = theta1, slices
+        lruis = torch.zeros_like(t1)
+        lhyp = torch.zeros_like(t1)
+        omega_tol = 1e-4  # meme tolerance que la porte de saturation de la couche 1 du clone
+        for _ in range(self.n_substep):
+            omega1_sat = t1 >= (ths1 - omega_tol)
+            if self.frozen_gate_continuous:
+                infil_cap = torch.minimum(prec, ks1 * (1.0 - gate_amp * froz_frac * frozen.to(froz_frac.dtype)))
+                pinf = torch.where(omega1_sat, torch.zeros_like(prec), infil_cap)
+            else:
+                pinf = torch.where(frozen | omega1_sat, torch.zeros_like(prec), torch.minimum(prec, ks1))
+            ruis_rate = torch.clamp(prec - pinf, min=0.0)
+
+            if n_newton:
+                # Euler implicite resolu par Newton, residu x - x_n - dt F(x) ecrit sur la teneur en eau elle-meme (forme mixte de Celia,
+                # Bouloutas et Zarba 1990), donc conservatif a chaque itere. Iterations sans gradient, jacobienne recalculee a chaque
+                # itere ; un itere qui franchit la saturation par le bas s'y arrete, et la jacobienne y est prise du cote sous pression
+                # (changement de variable primaire, Forsyth, Wu et Pruess 1995). Puis un dernier pas differentiable depuis l'itere
+                # detache : sa derivee par rapport a l'etat de depart vaut (I - dt A)^-1, celle du theoreme des fonctions implicites.
+                with torch.no_grad():
+                    x0 = torch.cat([t1[:, None], s], 1)
+                    x = x0
+                    for _it in range(n_newton):
+                        F_, M_, _, _ = linearize(x[:, 0], x[:, 1:], law_sat)
+                        x_new = x + torch.linalg.solve(M_, (F_ * dt - (x - x0))[:, :, None])[:, :, 0]
+                        x = torch.where((x < ths_all) & (x_new > ths_all), ths_all, x_new)
+                F, M, lat, dlat = linearize(x[:, 0], x[:, 1:], law_sat)
+                d = torch.linalg.solve(M, (F * dt - (x - torch.cat([t1[:, None], s], 1)))[:, :, None])[:, :, 0]
+                t1 = x[:, 0] + d[:, 0]
+                s = x[:, 1:] + d[:, 1:]
+            else:
+                F, M, lat, dlat = linearize(t1, s, law)
+                d = torch.linalg.solve(M, (F * dt)[:, :, None])[:, :, 0]
+                t1 = t1 + d[:, 0]
+                s = s + d[:, 1:]
             # Sorties laterales au point linearise : exactement l'eau que le pas a retiree. La conductivite ne depasse pas K_s : la part de
             # l'increment qui porterait une tranche au-dela de la saturation (eau qui debordera) n'augmente pas l'ecoulement lateral ; cette
             # part de sortie est rendue a la tranche, que la cascade fait ensuite deborder, et le bilan reste ferme.

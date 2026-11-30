@@ -1,0 +1,226 @@
+# Saturation des tranches, 30 novembre : recette recipe-profil-tranches-vg-1130.toml ou le pas implicite du sol a tranches est resolu par Newton (column.slices_saturation_scheme = newton) et ou les sous-pas reviennent de 128 a 64. Motif : a 64 sous-pas, le pas lineairement implicite faisait osciller les tranches des sables et des loams sableux autour de la saturation (theta jusqu'a 1,73, 1380 mm d'eau creee en un jour sur le sable).
+# Van Genuchten direct, 30 novembre (decision d'Essi) : recette du sol a six tranches (recipe-profil-tranches-1129.toml) ou alpha et n de la courbe de Mualem-van Genuchten sont appris par troncon, pour la couche 1 (vg_alpha_1, vg_n_1) et pour le sol profond (vg_alpha_deep, vg_n_deep), sans capacite au champ ni point de fletrissement ; theta_r de la classe de texture USDA du troncon (Carsel et Parrish 1988), non appris ; alpha et n partent de la table et y sont rappeles en logarithme (priors par troncon, mode niveau). Seconde difference : 128 sous-pas du sol par jour au lieu de 64, parce qu'a 64 les tranches des loams sableux et des sables (alpha 7,5 et 14,5 1/m), la moitie du Saint-Laurent sud-ouest, oscillent autour de la saturation (banc tests/test_vg_direct.py).
+# Sol a six tranches (trois le 29 novembre, six le 30) : recette du profil jusqu'au roc a base fermee avec depart a l'equilibre (recipe-profil-roc-equilibre-1128.toml) ou les couches 2 et 3 deviennent un seul sol decoupe en trois tranches egales (column.deep_slices = 3, loi de Gardner-Kirchhoff par defaut). Motif : registre R690, le gradient de la table hydrostatique pres de la saturation triplait le facteur de versant en une epoque au Saint-Laurent sud-ouest.
+# Profil jusqu'au roc avec depart a l'equilibre, 28 novembre : recette du 27 (recipe-profil-roc-1127.toml) ou le depart a froid rejoue l'annee 2000 jusqu'a ce que l'eau du sol ne change plus d'un cycle au suivant, et ou la mise en regime de chaque epoque garde ses teneurs en eau au lieu de les remettre a 0,9 de la porosite. Motif : sans lui, l'entrainement du 27 voyait a chaque epoque la vidange d'une couche 3 de 9 m partie a 0,9 de la porosite, et le facteur de profondeur du roc s'est colle a sa borne basse des la premiere epoque.
+# Profil jusqu'au roc, 27 novembre : recette provinciale avec equilibre hydrostatique (recipe-province-1127-hydrostatic.toml), sans reservoir de nappe. La couche 3 descend jusqu'au roc (carte de Shangguan et al. 2017) ; la nappe est la surface de pression nulle de son equilibre hydrostatique, son ecoulement lateral de Dupuit le debit de base ; base fermee ; prelevements souterrains pris dans la couche 3.
+# Roc fracture comme couche stockante : version suivante.
+# Profil unifie du sous-sol : copie de .runs/quebec/recipe.toml ou seuls [column] retention, [groundwater] rock_table et water_table_coupling, et les processus du sol different.
+# Point de reprise de reference : best-quebec-etl-cultures-vent-s7.pt (graine 7, entraine sur Narval de zero sur le Quebec entier, 27 834 troncons, 2001-2018, arret anticipe a l'epoque 28).
+# Evaluation 2022-2024, 144 stations : perte 0,860, KGE median par station 0,736. Trois graines, perte 2019-2024 de 0,836 a 0,842 ; reponse de l'etiage a +2 degres concordante a 0,6 point pres entre graines (registre R547).
+# Le modele gele d'octobre se rejoue avec experiments/archive/config/modele-provincial-2026-10.toml.
+#
+# Ce fichier definit le modele : forcage, periodes, physique, perte. Restent au lancement : le territoire (quebec, ou une liste), les epoques, l'etiquette, le point de depart et la graine.
+#
+#   python -m meandre run .runs/quebec/recipe.toml --region quebec --epochs 0 --tag=-essai --warm-from <point de reprise>
+#
+# Chaque cle de ce fichier est lue par le pilote. Les sections autres que [period], [model], [training], [loss], [soil], [phenology], [literature_prior] et [field.texture_bounds], lues par le pilote, sont declarees dans meandre/utils/settings.py ; une variable d'environnement de l'ancien nom, posee au lancement, prime sur le fichier.
+
+[period]
+# Entrainement 2001-2018 (l'annee 2000 sert de mise en regime), validation 2019-2021, evaluation 2022-2024, jamais utilisee pour l'entrainement.
+train_end = "2018-12-31"
+val_start = "2019-01-01"
+val_end = "2021-12-31"
+eval_start = "2022-01-01"
+eval_end = "2024-12-31"
+
+[model]
+routing_mode = "operator-lagged"
+use_frost_rankinen = true # gel RANKINEN (isolation neige + profil)
+column_theta_init_frac = 0.9 # theta init = 0.9·thetas (init Hydrotel validé, bat 0.3 du cache)
+compile_soil = true # ~1.5x plus rapide qu'en mode eager
+field_hidden = 256 # neurones par couche du champ spatial ; meme taille pour un territoire et pour le Quebec entier
+spatial_melt = true
+
+[column]
+bedrock_depth_table = "{DERIVES}/auxiliaires/profondeur-roc-troncons.parquet" # profil jusqu'au roc (Shangguan et al. 2017) : la couche 3 descend jusqu'au roc, base fermee
+equilibrium_start_days = 366 # depart a l'equilibre : l'annee 2000 (366 jours, mise en regime de l'entrainement) rejouee, etat conserve
+equilibrium_start_tolerance_mm = 1.0 # arret quand l'eau du sol varie de moins de 1 mm par cycle en moyenne sur les troncons
+equilibrium_start_max_cycles = 50
+frost_scheme = "relaxed" # gel du modele du 21 novembre
+open_water_demand = "reference"
+wetland_evaporation_capped_by_demand = true
+interlayer_conductivity = "harmonic"
+canopy_interception = true
+kc_bounds_by_cover = true
+implicit_outflows = true # sorties du sol implicites : gradient assaini (R665)
+deep_slices = 6 # six tranches : epaisseur au plus la moitie de la longueur capillaire 1/alpha (environ 1,6 m au Saint-Laurent sud-ouest) sur tous les troncons ; tranche de 0,26 a 0,63 m du 10e au 90e centile (2026-11-30, choix d'Essi). sol a trois tranches : couches 2 et 3 fondues sur Z2 + Z3, Darcy entre tranches et Dupuit-Forchheimer par tranche, forme mixte de Richards (2026-11-29, meandre/vertical/deep_slices.py)
+water_stress = "matric" # stress hydrique par la succion de van Genuchten de chaque couche, sans capacite au champ ni point de fletrissement (gain 0,036 en Monteregie, R680)
+water_stress_psi50_m = 150.0 # succion de demi-prelevement, 1,5 MPa, fletrissement conventionnel ; 75 a 300 m changent la perte de 0,0008 et l ETR/ETP d ete de 0,001 au Saint-Laurent sud-ouest (2026-11-27) : sans effet, valeur de la litterature gardee
+water_stress_shape = 3.0 # exposant de la loi en S, van Genuchten (1987), repris par HYDRUS
+water_stress_compensation = 0.5 # indice critique de la compensation de Jarvis (1989)
+lateral_transmissivity = "hydrostatic" # ecoulement lateral de Dupuit sous equilibre hydrostatique (R674) ; le facteur de versant se reapprend depuis zero
+retention = "van_genuchten" # Mualem-van Genuchten
+vg_direct = true # alpha et n appris par troncon (couche 1, sol profond), theta_r de la classe de texture ; ni capacite au champ ni point de fletrissement
+vg_texture_table = "experiments/unified-profile/carsel-parrish-1988.csv" # Carsel et Parrish (1988), douze classes USDA
+# Reglages de la colonne verticale, declares dans meandre/utils/settings.py.
+n_substeps = 64 # sous-pas du sol par jour ; 64 suffisent sous le schema de Newton (le pas lineaire en demandait 128 sur les sols a alpha eleve)
+slices_saturation_scheme = "newton" # pas implicite du sol a tranches resolu par Newton, residu sur la teneur en eau (forme mixte de Celia et al. 1990), itere arrete a la saturation et jacobienne prise du cote sous pression (Forsyth et al. 1995) ; une iteration (column.slices_newton_iterations, defaut) ; stable a 32 et 64 sous-pas sur sable, loam sableux, loam et argile (banc tests/test_slices_saturation.py du 2026-11-30)
+semi_implicit_soil = true # schema lineairement implicite du sol : gradient borne, graines reproductibles
+penman_snow = true # couvert nival dans Penman (R265)
+transpiration_soil_temp_ref = 1.0 # transpiration freinee par le sol froid, echelle 1 degre (R264)
+viscosity_tref = 5.0 # conductivite corrigee par la viscosite de l'eau (Vogel), reference 5 degres
+saturated_area_exponent = 8.0 # ruissellement sur les aires saturees, part (theta1/thetas1)^8
+
+[routing]
+scheme = "travel_time"
+celerity_m_per_s = 0.7
+muskingum_k_hours = [4.0, 48.0, 24.0] # temps de transfert, en heures : borne basse, borne haute, valeur initiale
+
+[compute]
+operator_block = 4096 # routage : etage de plus de 4096 rivieres decoupe en bassins independants, resultat identique ; sans lui la matrice du Quebec entier ne tient pas dans 8 Go
+gradient_segments = 10 # gradient recalcule par segments de 10 jours : la province tient dans 8 Go
+
+[quantile]
+# Phase probabiliste (ETL_QUANTILE=1), sans effet sur le modele deterministe.
+log_step = 0.05 # largeur de chaque niveau de quantile, dans le logarithme du debit
+log_bound = 4.0 # un quantile extreme reste entre e^-4 et e^4 fois la mediane
+
+[trainer]
+# Reglages de l'entraineur, declares dans meandre/utils/settings.py.
+step_per_block = true # un pas d'optimisation par bloc ; sans lui une epoque = un pas (R78, R288)
+lr_mult_heads = 1.0 # tetes du champ au taux commun : la volatilite venait d'elles (R195, R276)
+
+[soil]
+layers = 3
+frozen_gate_continuous = true # porte de gel continue : la regle tout ou rien est fausse en amplitude partout (R224)
+# Epaisseurs des couches (m), non des profondeurs : Z2 et Z3 apprises par troncon entre leurs bornes.
+z2_min = 0.30
+z2_max = 1.50
+z3_min = 0.50
+z3_max = 4.00
+
+[training]
+warm_spinup_steps = 0 # depart a l equilibre recalcule a chaque epoque (R690, 29 novembre au soir)
+lr = 2e-4 # taux de depart : trajectoires convergees, ecart entre graines divise par trois (R283)
+grad_clip = 1.0
+tbptt_steps = 365
+chunk_steps = 90 # blocs de 90 jours : a 30 jours le gradient ne voyait pas l'effet differe de la recharge sur l'etiage (R365)
+warmup_epochs = 0 # pas de montee du taux
+tws_shape_only = true # GRACE en forme, s'il est active
+patience = 8 # arret anticipe : au-dela de 6 epoques sans progres, le gain observe tombe sous le bruit (2026-08-21)
+autopilot = true
+autopilot_grace_epochs = 8
+autopilot_beta_threshold = 0.10
+autopilot_lr_patience = 6
+autopilot_lr_factor = 0.5
+autopilot_lr_min = 1e-5
+autopilot_restart_regression = 0.05
+autopilot_restart_max = 3
+# Rappel doux des parametres vers les valeurs de la litterature, en ecart de logarithme.
+w_prior = 0.005
+w_deviation_prior = 0.02 # rappel des porosites et de alpha, n de van Genuchten vers la texture, en ecart de logarithme (mode niveau)
+
+[loss]
+# Section lue d'un bloc par le pilote ; une variable ETL_W... posee au lancement remplace le poids.
+w_nse = 0.0
+w_kge = 1.0
+w_pbias = 0.5
+w_et = 0.0 # MOD16 retire de la perte (R534)
+et_mode = "anomaly" # MOD16 compare centre : la saison, jamais le niveau (R24, 2026-08-21)
+w_tws = 0.0 # GRACE retire : calcule par bloc, il etait eteint a 30 jours et explosait a 90 ; corrige dans le code, non eprouve
+w_tws_clim = 0.0
+w_swe_mass = 0.0
+w_mse = 0.1
+w_log_nse = 0.0
+w_log_mse = 0.3
+w_peak = 0.0
+w_etiage = 1.0 # etiage
+w_fdc_bas = 1.0 # soutien d'etiage
+w_dq = 0.5 # variations journalieres du debit
+w_snow = 0.0 # pas de supervision de la fonte par la couverture MODIS
+w_nrmse = 0.0
+w_physics = 0.01
+
+[literature_prior]
+K_c = 1.0 # coefficient cultural initial, autour de la demande apprise
+
+[field.texture_bounds]
+enabled = true
+factor = 3.0 # conductivite bornee par la texture du sol, facteur 3 de part et d'autre
+
+[snow]
+diurnal_melt = true # degre-jour integre sur le cycle diurne
+wet_bulb_threshold = -0.8
+seasonal_melt_amplitude = 0.5
+
+[groundwater]
+extraction_capped_by_demand = true
+dupuit_boussinesq = true
+hillslope_length_table = "{DERIVES}/auxiliaires/longueur-versant-grhq.parquet"
+# capillary_rise : sans objet, plus de reservoir de nappe # remontee capillaire de Darcy de la nappe vers la couche 3 a la place de l extraction directe (gain 0,049 en Monteregie, R680)
+rock_table = "{DERIVES}/auxiliaires/roc-sigeom-troncons.parquet" # roc tire de la lithologie du SIGEOM (docs/rock-properties.toml)
+water_table_coupling = 0.5 # la percolation vers le roc cesse quand sa nappe atteint la base du sol, sur une frange de 0,5 m
+aquifer = false
+free_recession = true
+water_table = false # plus de reservoir de nappe : la nappe est la zone saturee de la couche 3, jusqu'au roc
+exponent = 2.0
+specific_yield = 0.05
+conductance = 1.5e-3
+river_depth_m = 5
+reference_head_m = 2
+extinction_depth_m = 6
+extraction_fraction = 0.15
+# initial_depth_table = "{DERIVES}/auxiliaires/nappe-depart.parquet" # profondeur de depart de la nappe par troncon, extraite par python -m meandre.run.water_table_start ; absente, depart a froid (stock nul)
+
+[spatial]
+imposed_fields = "{DERIVES}/auxiliaires/carte-fonte-diurne-mi.parquet" # carte de fonte a mi-chemin, cycle diurne (R646, R650)
+no_latent_codes = true
+priors = true # porosites par troncon tirees de la texture
+global_normalization = true
+
+[evaporation]
+open_water = true
+# mod16_snow_scale_mm = (absent) # sans objet sans MOD16 (R534)
+
+[forcing]
+suffix = "-casr-brut-vent" # vent de CaSR converti de noeuds en m/s (2026-11-11)
+
+[phenology]
+enabled = true
+params = [56.81, 11.82, 21.1, 0.9] # emergence (degres-jours), seuil (h), largeurs ; jeu forestier de l'Outaouais
+classes = ["feuillus", "agri"] # les coniferes gardent leur demande
+crop_params = [500.0, 11.82, 100.0, 0.9] # forme propre aux grandes cultures, levee a 500 degres-jours (R535)
+
+# -- Profil unifie du sous-sol (2026-11-20) --------------------------------------------------
+# Une meme physique pour les couches 2 et 3 : Darcy vertical entre couches (gradient de pression, donc remontee
+# capillaire), ecoulement lateral de Dupuit sur la partie saturee, q = f K_sat h (sin(pente) + 2 h / L) / L, L la
+# longueur de versant du GRHQ. Sous la couche 3, le roc : percolation de Darcy a la conductivite d'interface,
+# conductivite et porosite de drainage du roc tirees de la lithologie du SIGEOM. Aucune constante de temps.
+[[soil.process]]
+layer = 2
+kind = "lateral"
+form = "BASE_DUPUIT"
+factor = "hillslope_factor"
+
+[[soil.process]]
+layer = 3
+kind = "lateral"
+form = "BASE_DUPUIT"
+factor = "hillslope_factor"
+
+
+
+[stations]
+area_ratio = true # observe rapporte a l'aire du troncon qui porte la station (R429) ; 062002 est en amont de SAGU01101 et se corrige ainsi
+attachment_table = "{DERIVES}/auxiliaires/station-attachment.csv" # audit_stations.py : 3 troncons voisins meilleurs, 02E901 hors territoire (R430) ; fichier renomme le 2026-10-28, ex-name rattachement-stations.csv
+
+[land_cover]
+impervious_table = "{DERIVES}/auxiliaires/impermeable-worldcover-troncons.parquet"
+
+[priors]
+keys = "porosity_1,porosity_2,porosity_3,vg_alpha_1,vg_n_1,vg_alpha_deep,vg_n_deep"
+level_keys = "porosity_1,porosity_2,porosity_3,vg_alpha_1,vg_n_1,vg_alpha_deep,vg_n_deep"
+start_at_center = "vg_alpha_1,vg_n_1,vg_alpha_deep,vg_n_deep" # alpha et n partent exactement de la table de leur troncon
+# sigma_vg_alpha = 0.5 et sigma_vg_n = 0.08 (defauts) : ecarts-types en logarithme du rappel, ordre des coefficients de variation a l'interieur d'une classe chez Carsel et Parrish (1988)
+
+[lakes]
+share_table = "{DERIVES}/auxiliaires/lacs-hors-reseau-part-drainee.parquet" # part des lacs hors reseau mesuree sur la topographie (gain 0,014 sur la province, R680)
+enabled = true
+share_coefficient = 6.7 # fixe a la valeur apprise en affinage (R507) ; appris de zero, il derive et le gain disparait (R510, R514)
+residence_from_volume = true # sejour deduit du volume des lacs par troncon
+mobilizable_depth_mm = 171.0 # fixe a la valeur apprise en affinage (R507)
+outflow_exponent = 1.0
+reference_height_m = 0.5
+share_bounds = [0.5, 50.0]
+mobilizable_depth_bounds_mm = [20.0, 2000.0]
+learn = []
