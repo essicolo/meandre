@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 632 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 633 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -634,3 +634,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R689 | 2026-11-28 | OUVERT | nappe | Roc fracturé sous le profil (`groundwater.fractured_rock`, commit 67bb2c5, choix d'Essi du 28 novembre)
 - R690 | 2026-11-29 | ÉTABLI | évaporation | Le saut de la perte de sélection du profil jusqu'au roc au Saint-Laurent sud-ouest (1,2325 à 1,6187 à l'époque 2) vient d'un triplement du facteur de versant...
 - R691 |  | OUVERT | sol | Sol à N tranches (`column.deep_slices`, branche essai/sol-tranches, tête 61ecbf2, 2026-11-29)
+- R692 | 2026-11-30 | MESURÉ | neige-gel | Le facteur de fonte appris par le modèle provincial du 20 novembre croît avec l'aire drainée du tronçon (médiane 1,4 mm par degré-jour à 4 km², 6,0 à 2 700 k...
