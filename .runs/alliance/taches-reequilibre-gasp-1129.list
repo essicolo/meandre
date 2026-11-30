@@ -1,0 +1,3 @@
+# Depart a l'equilibre recalcule a chaque epoque (R690), Gaspesie, profil a base fermee : verifier que le reglage ne degrade pas le territoire ou le profil gagne deja (arrete sur Ubuntu a 22 h 53 par d'autres calculs).
+#   MEANDRE_RACINE=$HOME/scratch/meandre-wt/2d92e73 MEANDRE_VENV=$HOME/scratch/venv-meandre sbatch --account=def-atlas01 --time=16:00:00 --array=0 .runs/alliance/territoire_court.sbatch .runs/alliance/taches-reequilibre-gasp-1129.list
+experiments/unified-profile/recipe-profil-roc-reequilibre-1129.toml zero gasp -profil-reequilibre-gasp-1129 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
