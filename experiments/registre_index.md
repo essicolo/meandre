@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 635 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 636 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -637,3 +637,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R694 |  | ÉTABLI | sol | Sensibilité de l'état du sol propagée d'un bloc au suivant (`trainer.propagated_state_gradient`, branche essai/gradient-propage, 2026-12-01)
 - R695 |  | ÉTABLI | sol | Sensibilité propagée sous le sol à tranches (`column.deep_slices`, état « slices » de `trainer.propagated_state_gradient_states`, branche essai/tranches-prop...
 - R696 |  | OUVERT | sol | Lit de la rivière dans l'écoulement latéral de Dupuit (`column.river_bed_depth = "hydraulic_geometry"`, 2026-12-01)
+- R700 | 2026-12-01 | ÉTABLI | neige-gel | Gel du sol de l'audit du 1er décembre (défaut n° 5)
