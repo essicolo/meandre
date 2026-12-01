@@ -654,7 +654,7 @@ class HydroModel(nn.Module):
                              "s_gw", "canopy", "wetland",
                              "prod_surf", "prod_hypo", "prod_base",
                              "etr1", "etr2", "etr3",
-                             "etr_mh_mm", "wet_vol_mm", "subl_mm",
+                             "etr_mh_mm", "wet_vol_mm", "subl_mm", "etp_reach",
                              # PROFONDEUR DE GEL : calculee par Rankinen sur tout le
                              # profil (~3.2 m) mais jamais exposee, donc invisible aux
                              # diagnostics. Or son effet hydrologique est tronque a
@@ -940,7 +940,7 @@ class HydroModel(nn.Module):
                 step["etp"] = vc_out.diag["etp"]
                 step["etr"] = vc_out.diag["etr"]
                 step["snowmelt"] = vc_out.diag["snowmelt"]
-                for _k in ("etr_mh_mm", "wet_vol_mm", "subl_mm", "prof_gel_cm", "temps_non_traite",
+                for _k in ("etr_mh_mm", "wet_vol_mm", "subl_mm", "etp_reach", "prof_gel_cm", "temps_non_traite",
                            "profondeur_nappe_m", "etr_nappe", "capillary_rise_mm", "gw_withdrawal_mm", "layer3_lateral"):
                     # La colonne nomme `untreated_time` ce que le fichier de sortie nomme `temps_non_traite` : depuis le
                     # renommage du 2026-10-28 ce diagnostic n'etait plus collecte (corrige le 2026-11-18).
@@ -1067,6 +1067,7 @@ class HydroModel(nn.Module):
             etr_mh=stack_diagnostic("etr_mh_mm"),
             wet_vol=stack_diagnostic("wet_vol_mm"),
             sublimation=stack_diagnostic("subl_mm"),
+            etp_reach=stack_diagnostic("etp_reach"),
             frost_depth_cm=stack_diagnostic("prof_gel_cm"),
             prod_surf=stack_diagnostic("prod_surf"),
             prod_hypo=stack_diagnostic("prod_hypo"),

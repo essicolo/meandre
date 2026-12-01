@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 637 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 638 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -639,3 +639,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R696 |  | OUVERT | sol | Lit de la rivière dans l'écoulement latéral de Dupuit (`column.river_bed_depth = "hydraulic_geometry"`, 2026-12-01)
 - R697 |  | OUVERT | neige-gel | Sol à tranches, correctifs de l'audit physique du 1er décembre (branche essai/audit-a)
 - R698 |  | OUVERT | sol | Repère vertical du lit (`column.river_bed_depth = "hand_plus_channel"`) et tables par tronçon reconstruites à leur source (audit physique du 2026-12-01, défa...
+- R699 |  | ÉTABLI | neige-gel | Audit physique du 2026-12-01, évaporation, prélèvements et neige

@@ -71,6 +71,7 @@ class SimDiagnostics:
 
     # State snapshots (per timestep, captured after the vertical update).
     # Used by multi-objective NLL against remote-sensed observations.
+    etp_reach: Tensor | None = None  # (T, N) mm/j : demande du troncon entier, somme des demandes de classe (deja ponderees par leur part) et de la demande de l'eau libre sur fse ; meme perimetre que etr hors milieux humides
     swe: Tensor | None = None      # (T, N) mm — snow water equivalent
     theta1: Tensor | None = None   # (T, N) m³/m³ — soil moisture L1 (0-30 cm)
     theta2: Tensor | None = None   # (T, N) m³/m³ — soil moisture L2 (30-100 cm)
