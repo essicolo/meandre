@@ -124,6 +124,14 @@ def layers_to_bedrock(z1, z2, z3, depth):
     return (torch.where(deep, z1, z1 * scale), torch.where(deep, z2, z2 * scale), torch.where(deep, depth - z1 - z2, z3 * scale))
 
 
+def bedrock_depth_with_floor(depth, minimum):
+    """Profondeur du profil au-dessus du roc bornée par column.bedrock_depth_min_m (2026-12-01) : la carte moyennée sur un tronçon
+    descend à 1 cm sur le roc affleurant, où les tranches deviennent des lamelles et le pas implicite singulier. None : inchangée."""
+    if minimum is None:
+        return depth
+    return torch.clamp(depth, min=float(minimum))
+
+
 
 
 def rock_properties_at(node_coords):
@@ -525,6 +533,7 @@ class HydrotelColumn(nn.Module):
             if getattr(sp, "bedrock_depth_factor", None) is not None:
                 # Profondeur de la carte corrigee par le facteur appris par troncon, borne de 0,25 a 4 et rappele vers 1 en moyenne.
                 _depth = _depth * sp.bedrock_depth_factor
+            _depth = bedrock_depth_with_floor(_depth, settings.get("column.bedrock_depth_min_m"))
             _z1, _z2, _z3 = layers_to_bedrock(_z1, sp.Z2, sp.Z3, _depth)
             sp = _copy.copy(sp)
             sp.Z1, sp.Z2, sp.Z3 = _z1, _z2, _z3

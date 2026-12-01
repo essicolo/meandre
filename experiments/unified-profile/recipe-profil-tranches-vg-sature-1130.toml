@@ -33,6 +33,7 @@ spatial_melt = true
 
 [column]
 bedrock_depth_table = "{DERIVES}/auxiliaires/profondeur-roc-troncons.parquet" # profil jusqu'au roc (Shangguan et al. 2017) : la couche 3 descend jusqu'au roc, base fermee
+bedrock_depth_min_m = 0.5 # profil d'au moins 0,5 m au-dessus du roc : la carte moyennee sur un troncon descend a 1 cm sur le roc affleurant (48 troncons sous 0,5 m), ou les six tranches deviennent singulieres (passe provinciale du 1er decembre, Cote-Nord E, troncon 50) ; un troncon garde du till dans ses fonds de vallee
 equilibrium_start_days = 366 # depart a l'equilibre : l'annee 2000 (366 jours, mise en regime de l'entrainement) rejouee, etat conserve
 equilibrium_start_tolerance_mm = 1.0 # arret quand l'eau du sol varie de moins de 1 mm par cycle en moyenne sur les troncons
 equilibrium_start_max_cycles = 50
