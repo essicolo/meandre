@@ -1,4 +1,4 @@
-# Modele de l'audit du 1er decembre : recipe-profil-tranches-complet-1201.toml avec les correctifs des agents A (loi et ecoulement des tranches, R697), B (repere du lit et tables, R698), C (prelevement racinaire, ETR, prelevements, R699) et D (gel, R700) ; E (milieux humides, routage) a fusionner.
+# Modele de l'audit du 1er decembre : recipe-profil-tranches-complet-1201.toml avec les correctifs des agents A (loi et ecoulement des tranches, R697), B (repere du lit et tables, R698), C (prelevement racinaire, ETR, prelevements, R699) et D (gel, R700) ; E (milieux humides, routage, equilibre, reglages inertes, R701).
 # Modele complet du 1er decembre, candidat au lancement provincial : recipe-profil-tranches-vg-propage-1201.toml (six tranches, van Genuchten appris, Newton, gradient propage, profil d'au moins 0,5 m) avec le lit de la riviere dans l'ecoulement lateral (column.river_bed_depth, R696).
 # Gradient propage, 1er decembre : recette recipe-profil-tranches-vg-sature-1130.toml ou la sensibilite de l'etat du sol est portee d'un bloc au suivant (trainer.propagated_state_gradient, registres R694 et R695), tranches comprises (etat slices), et ou les blocs passent a un an. Motif : registre R690, la coupure de l'etat entre blocs inversait le gradient du stock profond.
 # Saturation des tranches, 30 novembre : recette recipe-profil-tranches-vg-1130.toml ou le pas implicite du sol a tranches est resolu par Newton (column.slices_saturation_scheme = newton) et ou les sous-pas reviennent de 128 a 64. Motif : a 64 sous-pas, le pas lineairement implicite faisait osciller les tranches des sables et des loams sableux autour de la saturation (theta jusqu'a 1,73, 1380 mm d'eau creee en un jour sur le sable).
@@ -41,6 +41,7 @@ river_bed_depth = "hand_plus_channel" # seule l'eau saturee au-dessus du lit s'e
 equilibrium_start_days = 366 # depart a l'equilibre : l'annee 2000 (366 jours, mise en regime de l'entrainement) rejouee, etat conserve
 equilibrium_start_tolerance_mm = 1.0 # arret quand l'eau du sol varie de moins de 1 mm par cycle en moyenne sur les troncons
 equilibrium_start_max_cycles = 50
+equilibrium_start_statistic = "max" # arret quand le troncon le plus lent varie de moins de 1 mm par cycle : sur la moyenne, les passes du sol a tranches s'arretaient en 5 a 14 cycles avec des troncons variant encore de 64 a 281 mm par cycle (R701)
 frost_scheme = "conduction" # equation de la chaleur sur le profil, neige en resistance de surface, sol profond a 4 degres (R654, R700)
 open_water_demand = "reference"
 wetland_evaporation_capped_by_demand = true
@@ -53,7 +54,6 @@ water_stress = "matric" # stress hydrique par la succion de van Genuchten de cha
 water_stress_psi50_m = 150.0 # succion de demi-prelevement, 1,5 MPa, fletrissement conventionnel ; 75 a 300 m changent la perte de 0,0008 et l ETR/ETP d ete de 0,001 au Saint-Laurent sud-ouest (2026-11-27) : sans effet, valeur de la litterature gardee
 water_stress_shape = 3.0 # exposant de la loi en S, van Genuchten (1987), repris par HYDRUS
 water_stress_compensation = 0.5 # indice critique de la compensation de Jarvis (1989)
-lateral_transmissivity = "hydrostatic" # ecoulement lateral de Dupuit sous equilibre hydrostatique (R674) ; le facteur de versant se reapprend depuis zero
 retention = "van_genuchten" # Mualem-van Genuchten
 vg_direct = true # alpha et n appris par troncon (couche 1, sol profond), theta_r de la classe de texture ; ni capacite au champ ni point de fletrissement
 vg_texture_table = "experiments/unified-profile/carsel-parrish-1988.csv" # Carsel et Parrish (1988), douze classes USDA
@@ -65,6 +65,8 @@ penman_snow = true # couvert nival dans Penman (R265)
 transpiration_soil_temp_ref = 1.0 # transpiration freinee par le sol froid, echelle 1 degre (R264)
 viscosity_tref = 5.0 # conductivite corrigee par la viscosite de l'eau (Vogel), reference 5 degres
 saturated_area_exponent = 8.0 # ruissellement sur les aires saturees, part (theta1/thetas1)^8
+open_water_fraction = "land_cover" # eau libre du troncon tiree de f_water_raw seule : lake_fraction_raw doublait celle de l'Outaouais moyen simule seul (audit du 2026-12-01, R701)
+slices_single_porosity = true # la couche 2 fictive des tranches prend leur porosite (porosity_3) dans le stress hydrique et la teneur de depart (R701)
 
 slice_retention = "van_genuchten_ippisch" # le stress tranche par tranche lit la succion de la loi des tranches : sous Gardner elle ne depasse pas une dizaine de metres et l ETR tient a 0,78 de la demande apres 120 jours sans pluie (banc tests/test_root_zone_uptake.py, R699) ; a remplacer par la loi retenue pour le defaut n 1 de l audit
 slice_lateral_flow = "saturated_thickness" # seule la zone saturee au-dessus du lit s'ecoule lateralement, transmissivite K_s fois l'epaisseur saturee ; l'eau sous tension et l'eau sous le lit restent dans le profil (audit, defaut 2)
@@ -84,6 +86,7 @@ frozen_infiltration = "impermeable_fraction" # part impermeable du sol gele, Niu
 scheme = "travel_time"
 celerity_m_per_s = 0.7
 muskingum_k_hours = [4.0, 48.0, 24.0] # temps de transfert, en heures : borne basse, borne haute, valeur initiale
+hillslope_kernel_scope = "surface" # le noyau de versant d'Hydrotel n'etale que le ruissellement de surface ; l'ecoulement des tranches porte deja son transit de versant (R701)
 
 [compute]
 operator_block = 4096 # routage : etage de plus de 4096 rivieres decoupe en bassins independants, resultat identique ; sans lui la matrice du Quebec entier ne tient pas dans 8 Go
@@ -168,23 +171,10 @@ seasonal_melt_amplitude = 0.5
 
 ground_melt_mm_per_day = 0.5 # fonte par la chaleur du sol, valeur du calage d Hydrotel jusqu ici en dur ; SNOW-17 retient 0 a 0,3 mm/j, a eprouver
 [groundwater]
-extraction_capped_by_demand = true
-dupuit_boussinesq = true
+# Sous le sol a tranches a base fermee et sans nappe libre, seuls ces reglages sont lus ; la colonne signale au demarrage tout reglage de la nappe libre, du roc ou de krec pose sans effet (meandre/vertical/inert_settings.py, R701).
 hillslope_length_table = "{DERIVES}/auxiliaires/longueur-versant-grhq-20261201.parquet" # table du 1er decembre : longueur du GRHQ bornee par celle de PHYSITEL (aire locale / 2 longueur du troncon), lacs et troncons sans mesure par la mediane de leurs cinq voisins ; aucune valeur au-dela de 10 km (experiments/topographic-index/build_hillslope_length_table.py)
-# capillary_rise : sans objet, plus de reservoir de nappe # remontee capillaire de Darcy de la nappe vers la couche 3 a la place de l extraction directe (gain 0,049 en Monteregie, R680)
-rock_table = "{DERIVES}/auxiliaires/roc-sigeom-troncons.parquet" # roc tire de la lithologie du SIGEOM (docs/rock-properties.toml)
-water_table_coupling = 0.5 # la percolation vers le roc cesse quand sa nappe atteint la base du sol, sur une frange de 0,5 m
 aquifer = false
-free_recession = true
-water_table = false # plus de reservoir de nappe : la nappe est la zone saturee de la couche 3, jusqu'au roc
-exponent = 2.0
-specific_yield = 0.05
-conductance = 1.5e-3
-river_depth_m = 5
-reference_head_m = 2
-extinction_depth_m = 6
-extraction_fraction = 0.15
-# initial_depth_table = "{DERIVES}/auxiliaires/nappe-depart.parquet" # profondeur de depart de la nappe par troncon, extraite par python -m meandre.run.water_table_start ; absente, depart a froid (stock nul)
+water_table = false # plus de reservoir de nappe : la nappe est la zone saturee des tranches, jusqu'au roc
 
 [spatial]
 imposed_fields = "{DERIVES}/auxiliaires/carte-fonte-diurne-mi.parquet" # carte de fonte a mi-chemin, cycle diurne (R646, R650)
@@ -206,16 +196,10 @@ classes = ["feuillus", "agri"] # les coniferes gardent leur demande
 crop_params = [500.0, 11.82, 100.0, 0.9] # forme propre aux grandes cultures, levee a 500 degres-jours (R535)
 
 # -- Profil unifie du sous-sol (2026-11-20) --------------------------------------------------
-# Une meme physique pour les couches 2 et 3 : Darcy vertical entre couches (gradient de pression, donc remontee
+# Sous column.deep_slices, seul l'ecoulement lateral de la couche 3 est lu : il donne le facteur de versant de chaque tranche (R701). Une meme physique pour les couches 2 et 3 : Darcy vertical entre couches (gradient de pression, donc remontee
 # capillaire), ecoulement lateral de Dupuit sur la partie saturee, q = f K_sat h (sin(pente) + 2 h / L) / L, L la
 # longueur de versant du GRHQ. Sous la couche 3, le roc : percolation de Darcy a la conductivite d'interface,
 # conductivite et porosite de drainage du roc tirees de la lithologie du SIGEOM. Aucune constante de temps.
-[[soil.process]]
-layer = 2
-kind = "lateral"
-form = "BASE_DUPUIT"
-factor = "hillslope_factor"
-
 [[soil.process]]
 layer = 3
 kind = "lateral"
@@ -223,6 +207,10 @@ form = "BASE_DUPUIT"
 factor = "hillslope_factor"
 
 
+
+[wetland]
+outflow_law = "continuous" # surverse au-dessus du volume maximal puis drainage du reste sur c_prod : sortie continue et croissante en volume, la loi d'Hydrotel chutant au passage du maximum (R701)
+seepage_destination = "soil" # l'infiltration par le fond rejoint la premiere tranche sous le milieu humide, dans la limite de son espace poreux libre, au lieu du troncon le jour meme (R701)
 
 [stations]
 area_ratio = true # observe rapporte a l'aire du troncon qui porte la station (R429) ; 062002 est en amont de SAGU01101 et se corrige ainsi
@@ -232,8 +220,8 @@ attachment_table = "{DERIVES}/auxiliaires/station-attachment.csv" # audit_statio
 impervious_table = "{DERIVES}/auxiliaires/impermeable-worldcover-troncons.parquet"
 
 [priors]
-keys = "porosity_1,porosity_2,porosity_3,vg_alpha_1,vg_n_1,vg_alpha_deep,vg_n_deep"
-level_keys = "porosity_1,porosity_2,porosity_3,vg_alpha_1,vg_n_1,vg_alpha_deep,vg_n_deep"
+keys = "porosity_1,porosity_3,vg_alpha_1,vg_n_1,vg_alpha_deep,vg_n_deep" # porosity_2 retiree : sous slices_single_porosity, rien ne la lit (R701)
+level_keys = "porosity_1,porosity_3,vg_alpha_1,vg_n_1,vg_alpha_deep,vg_n_deep"
 start_at_center = "vg_alpha_1,vg_n_1,vg_alpha_deep,vg_n_deep" # alpha et n partent exactement de la table de leur troncon
 # sigma_vg_alpha = 0.5 et sigma_vg_n = 0.08 (defauts) : ecarts-types en logarithme du rappel, ordre des coefficients de variation a l'interieur d'une classe chez Carsel et Parrish (1988)
 
