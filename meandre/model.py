@@ -796,8 +796,21 @@ class HydroModel(nn.Module):
                     hgm_queue = torch.zeros(self.n_nodes, _hgm_k.shape[1],
                                             device=lateral_inflow.device,
                                             dtype=lateral_inflow.dtype)
-                hgm_queue = hgm_queue + _hgm_k.to(lateral_inflow.device) * lateral_inflow.unsqueeze(1)
-                lateral_inflow = hgm_queue[:, 0]
+                # PORTEE DU NOYAU (routing.hillslope_kernel_scope, audit du 2026-12-01) : sous « surface », seul le ruissellement de surface
+                # est etale ; l'ecoulement hypodermique et de base, dont le transit de versant est deja dans sa loi, rejoint le troncon le jour meme.
+                _scope = settings.get("routing.hillslope_kernel_scope")
+                if _scope == "all":
+                    _spread, _direct = lateral_inflow, None
+                elif _scope == "surface":
+                    _fast = (getattr(vc_out, "diag", None) or {}).get("prod_fast")
+                    if _fast is None:
+                        raise ValueError("routing.hillslope_kernel_scope = 'surface' demande la colonne d'Hydrotel, qui rend le ruissellement de surface (prod_fast)")
+                    _spread = torch.minimum(torch.clamp(_fast, min=0.0), torch.clamp(lateral_inflow, min=0.0))
+                    _direct = lateral_inflow - _spread
+                else:
+                    raise ValueError(f"routing.hillslope_kernel_scope inconnu : {_scope!r} (all ou surface)")
+                hgm_queue = hgm_queue + _hgm_k.to(lateral_inflow.device) * _spread.unsqueeze(1)
+                lateral_inflow = hgm_queue[:, 0] if _direct is None else hgm_queue[:, 0] + _direct
                 hgm_queue = torch.cat([hgm_queue[:, 1:],
                                        torch.zeros_like(hgm_queue[:, :1])], dim=1)
 

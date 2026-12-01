@@ -1212,7 +1212,7 @@ class HydrotelColumn(nn.Module):
             # du modele : evaporation des lacs routes, de l'eau libre, reservoir d'eau libre
             # (2026-10-04). Avant, ces termes s'eteignaient silencieusement dans toute
             # simulation sans diagnostics, dont l'evaluation du pilote regional.
-            diag=(diag if return_diagnostics else {k: diag[k] for k in ("etp", "etp_eau", "apport", "ruiss_eau_mm", "ruiss_declare_mm") if k in diag}))
+            diag=(diag if return_diagnostics else {k: diag[k] for k in ("etp", "etp_eau", "apport", "ruiss_eau_mm", "ruiss_declare_mm", "prod_fast") if k in diag}))
 
     def initial_water_table_storage(self, node_coords, storage):
         """Stock de nappe (mm) d'un départ à froid tiré de groundwater.initial_depth_table : S = (z_riv − z) × 1000 × Sy,
@@ -1669,6 +1669,7 @@ class HydrotelColumn(nn.Module):
         # au mauvais endroit (pansement, cf 2026-06-27). forward sans le flag =
         # inchangé (fidélité 370.9 préservée).
         uh1n = uh2n = uh3n = uh4n = None
+        prod_fast = ps_surf   # ruissellement de surface livre au troncon, seule part etalee par le noyau de versant sous routing.hillslope_kernel_scope = surface
         if self.use_hillslope_uh:
             def _nash(inflow, s1, s2, log_k):
                 if s1 is None: s1 = torch.zeros_like(inflow)
@@ -1681,6 +1682,7 @@ class HydrotelColumn(nn.Module):
             surf_out, uh1n, uh2n = _nash(ps_surf, state.uh_s1, state.uh_s2, self.log_uh_k_surf)
             inter_out, uh3n, uh4n = _nash(ph, state.uh_s3, state.uh_s4, self.log_uh_k_inter)
             prod = surf_out + inter_out + pb
+            prod_fast = surf_out
 
         # 6. milieu humide isolé (optionnel). production_surf/hypo/base.csv d'Hydrotel
         # est POST-MH (bv3c2.cpp l.838-895) : la prod totale passe dans le réservoir
@@ -1723,6 +1725,7 @@ class HydrotelColumn(nn.Module):
                 _seep_mm = torch.where(w["wmask"], wsep / torch.clamp(w["hru_ha"] * 10.0, min=1e-9), torch.zeros_like(prod))
             prod_w = prod * (1.0 - w["wet_dra_fr"]) + wprod
             prod = torch.where(w["wmask"], prod_w, prod)
+            prod_fast = torch.where(w["wmask"], prod_fast * (1.0 - w["wet_dra_fr"]), prod_fast)
             wet_vol = torch.where(w["wmask"], wet_vol_n, state.wet_vol)
             # DEUX TERMES qui manquaient au diagnostic (2026-08-20). L'evaporation du
             # milieu humide est une perte atmospherique reelle, jamais declaree ; et le
@@ -1741,7 +1744,7 @@ class HydrotelColumn(nn.Module):
         etr_tot = (e1 + e2 + e3) * 1000.0 + sdiag.get("evap_eau_mm", 0.0)
         diag = dict(apport=apport, etp=etp, **({} if etp_water is None else {"etp_eau": etp_water}), etr1=e1 * 1000.0, etr2=e2 * 1000.0, etr3=e3 * 1000.0,
                     frost_depth_cm=frost_depth_cm, couvert_nival_mm=cover_mm,
-                    prod_surf=ps_surf, prod_hypo=ph, prod_base=pb,
+                    prod_surf=ps_surf, prod_hypo=ph, prod_base=pb, prod_fast=prod_fast,
                     # clés attendues par model.py / SimDiagnostics
                     etr=etr_tot, snowmelt=apport, lateral_mm=prod,
                     untreated_time=sdiag["temps_non_traite"])
