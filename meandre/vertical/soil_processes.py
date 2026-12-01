@@ -195,30 +195,42 @@ def base_hillslope_saturated(ctx, prm):
             / torch.clamp(length, min=1.0))
 
 
-def river_bed_depth(area_km2):
+def river_bed_depth(area_km2, hand_m=None):
     """Profondeur du lit sous la surface du sol (m) par troncon, ou None sous column.river_bed_depth = none (2026-12-01).
 
     Geometrie hydraulique a pleins bords, d = a A^b, A l'aire drainee du troncon (km2), a et b de column.river_bed_coefficient et
-    column.river_bed_exponent (Bieger et al. 2015, JAWRA 51(3), tableau 3), A plafonnee par column.river_bed_area_max_km2 si pose."""
+    column.river_bed_exponent (Bieger et al. 2015, JAWRA 51(3), tableau 3), A plafonnee par column.river_bed_area_max_km2 si pose.
+    Sous « hand_plus_channel », la surface de la colonne est la surface moyenne du versant : le lit est sous elle de la hauteur moyenne
+    au-dessus du drainage du troncon, `hand_m` (m, column.river_bed_hand_table), plus d (audit physique du 2026-12-01, defaut 3)."""
     from meandre.utils import settings
     mode = settings.get("column.river_bed_depth")
     if mode == "none":
         return None
-    if mode != "hydraulic_geometry":
-        raise ValueError(f"column.river_bed_depth inconnu : {mode!r} (attendu none ou hydraulic_geometry)")
+    if mode not in ("hydraulic_geometry", "hand_plus_channel"):
+        raise ValueError(f"column.river_bed_depth inconnu : {mode!r} (attendu none, hydraulic_geometry ou hand_plus_channel)")
     if area_km2 is None:
-        raise ValueError("column.river_bed_depth = hydraulic_geometry demande l'aire drainee du troncon (area_km2_physical)")
+        raise ValueError(f"column.river_bed_depth = {mode} demande l'aire drainee du troncon (area_km2_physical)")
+    hand = None
+    if mode == "hand_plus_channel":
+        if hand_m is None:
+            raise ValueError("column.river_bed_depth = hand_plus_channel demande la hauteur au-dessus du drainage par troncon (column.river_bed_hand_table)")
+        hand = torch.as_tensor(hand_m)
+        if not torch.all(torch.isfinite(hand) & (hand >= 0)):
+            raise ValueError("column.river_bed_depth : hauteur au-dessus du drainage non finie ou negative sur certains troncons")
     a = settings.get("column.river_bed_coefficient")
     b = settings.get("column.river_bed_exponent")
     if a is None or b is None:
-        raise ValueError("column.river_bed_depth = hydraulic_geometry demande column.river_bed_coefficient et column.river_bed_exponent")
+        raise ValueError(f"column.river_bed_depth = {mode} demande column.river_bed_coefficient et column.river_bed_exponent")
     area = torch.as_tensor(area_km2)
     cap = settings.get("column.river_bed_area_max_km2")
     if cap is not None:
         area = torch.clamp(area, max=float(cap))
     if not torch.all(torch.isfinite(area) & (area > 0)):
         raise ValueError("column.river_bed_depth : aire drainee non finie ou nulle sur certains troncons")
-    return float(a) * area.pow(float(b))
+    channel = float(a) * area.pow(float(b))
+    if hand is None:
+        return channel
+    return hand.to(dtype=channel.dtype, device=channel.device) + channel
 
 
 def _above_bed(ctx, h):
