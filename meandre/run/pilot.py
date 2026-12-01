@@ -2016,7 +2016,11 @@ if os.environ.get("ETL_BILAN", "0") == "1":
         if _etp_d is not None and _ps is not None:
             _etp_d, _ps, _ph, _pb = (x.cpu().numpy() for x in (_etp_d, _ps, _ph, _pb))
             print("[etl] DEMANDE ET PRODUCTION PAR MOIS (mm/mois, moyenne du domaine) :")
-            print("        mois    ETP    ETR  ETR/ETP | surf  hypo  base")
+            # ETP : demande par unite de surface au K_c du jour (phenologie des feuillus). Dem. tr. : demande du troncon entier, classes sans
+            # phenologie au K_c de base et eau libre a la demande de reference comprises, meme perimetre que l'ETR (sol, interception, eau libre).
+            _dem = getattr(_DIAG, "etp_reach", None)
+            _dem = _dem.cpu().numpy() if _dem is not None else None
+            print("        mois    ETP    ETR  ETR/ETP  dem.tr ETR/dem | surf  hypo  base")
             for _m in range(1, 13):
                 _sel = _month_B == _m
                 _na = len(np.unique(_anB[_sel]))
@@ -2024,7 +2028,8 @@ if os.environ.get("ETL_BILAN", "0") == "1":
                     continue
                 _g = lambda a: float(np.nanmean(a[_sel].sum(axis=0))) / _na
                 _p, _e = _g(_etp_d), _g(_etr)
-                print(f"        {_m:4d} {_p:6.0f} {_e:6.0f} {_e / max(_p, 1e-6):8.2f} | {_g(_ps):4.0f} {_g(_ph):5.0f} {_g(_pb):5.0f}")
+                _dr = _g(_dem) if _dem is not None else float("nan")
+                print(f"        {_m:4d} {_p:6.0f} {_e:6.0f} {_e / max(_p, 1e-6):8.2f} {_dr:7.0f} {_e / max(_dr, 1e-6):7.2f} | {_g(_ps):4.0f} {_g(_ph):5.0f} {_g(_pb):5.0f}")
         _abs = abs(float(np.nanmean(_rel)))
         # LA FUITE SUIT-ELLE LES FRACTIONS D'OCCUPATION ? Prediction : prod_surf pondere
         # lruis par fsa, leau par fse (eau libre) et lprec par fsi (impermeable), avec
