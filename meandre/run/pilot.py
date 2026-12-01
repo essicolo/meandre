@@ -1272,6 +1272,13 @@ if os.environ.get("MEANDRE_CHAMP_IMPOSE"):
 
 tr = Trainer(model=model, loss_fn=r["loss_fn"], train_data=td, val_data=vd,
              config=tconf, run_name=f"{REG}-etl", checkpoint_path=CKPT)
+# SONDE DU GRADIENT PAR BLOCS CONTRE LA SERIE (probe.block_vs_series_gradient, 2026-11-30) : a poids figes, derivee de la perte par
+# rapport a chaque sortie du champ, somme des blocs comme l'entraineur la voit et serie entiere ; puis arret, sans entrainement.
+if _settings.get("probe.block_vs_series_gradient"):
+    from meandre.probes.block_vs_series import run_probe
+    run_probe(tr, _settings.get("probe.block_vs_series_gradient"))
+    sys.stdout.flush()
+    raise SystemExit(0)
 tr.fit()
 
 # ── held-out 2022-2024 (best checkpoint) ─────────────────────────────────────
