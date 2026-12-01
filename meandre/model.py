@@ -449,6 +449,10 @@ class HydroModel(nn.Module):
         days = min(int(days), forcing.shape[0])
         tolerance = float(settings.get("column.equilibrium_start_tolerance_mm"))
         max_cycles = int(settings.get("column.equilibrium_start_max_cycles"))
+        statistic = settings.get("column.equilibrium_start_statistic")
+        if statistic not in ("mean", "max"):
+            raise ValueError(f"column.equilibrium_start_statistic inconnu : {statistic!r} (mean ou max)")
+        measure = (lambda c: float(c.mean())) if statistic == "mean" else (lambda c: float(c.max()))
         cycle = dict(forcing=forcing[:days], graph=graph, node_coords=node_coords, territorial=territorial, withdrawals=withdrawals.slice(0, days), day_of_year=day_of_year[:days], dam_data=dam_data)
         self._equilibrium_running = True
         try:
@@ -468,11 +472,11 @@ class HydroModel(nn.Module):
                     current = soil_water_mm(state)
                     change = (current - previous).abs()
                     previous = current
-                    if float(change.mean()) < tolerance:
+                    if measure(change) < tolerance:
                         break
         finally:
             self._equilibrium_running = False
-        converged = change is not None and float(change.mean()) < tolerance
+        converged = change is not None and measure(change) < tolerance
         if getattr(self, "keep_equilibrium_point", False):
             # Gradient de l'equilibre (trainer.equilibrium_gradient) : etat, etat interne des modules et cycle, pour rejouer le cycle avec graphe.
             from meandre.training.selection_years import capture
@@ -571,7 +575,7 @@ class HydroModel(nn.Module):
                 state = dataclasses.replace(
                     state,
                     theta1=frac * spatial_params.porosity_1,
-                    theta2=frac * spatial_params.porosity_2,
+                    theta2=frac * (spatial_params.porosity_3 if (getattr(self.vertical_column, "deep_slices", 0) and settings.get("column.slices_single_porosity")) else spatial_params.porosity_2),
                     theta3=frac * spatial_params.porosity_3)
             self.vertical_column.setup_simulate(
                 spatial_params, territorial, node_coords, state,

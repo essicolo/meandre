@@ -100,3 +100,19 @@ def _end_theta(model, case):
     with torch.no_grad():
         _, final = model.simulate(**case)
     return torch.stack([final.theta1, final.theta2, final.theta3])
+
+
+def test_max_statistic_holds_every_reach(monkeypatch):
+    """Sous column.equilibrium_start_statistic = max (audit du 2026-12-01), chaque tronçon, et non la seule moyenne, revient à la tolérance près après un cycle ; sous la moyenne, les passes du sol à tranches s'arrêtaient avec des tronçons variant encore de 64 à 281 mm par cycle."""
+    from meandre.probes.field_outputs import synthetic_case
+
+    assert settings.get("column.equilibrium_start_statistic") == "mean"
+    _with(monkeypatch, **{"column.equilibrium_start_days": 150, "column.equilibrium_start_tolerance_mm": 0.5, "column.equilibrium_start_max_cycles": 200, "column.equilibrium_start_statistic": "max"})
+    case = synthetic_case()
+    model = _model()
+    seen, _ = _first_day_theta(model, case)
+    start = seen[-150]
+    warm = dict(case, initial_state=_state_from(start, case))
+    end_theta = _end_theta(model, warm)
+    change = (_soil_water_mm(model, end_theta) - _soil_water_mm(model, start)).abs()
+    assert float(change.max()) < 0.5

@@ -794,7 +794,11 @@ class HydrotelColumn(nn.Module):
             _wc = float(settings.get("column.water_stress_compensation"))
             if not 0.0 < _wc <= 1.0:
                 raise ValueError(f"column.water_stress_compensation doit etre dans ]0, 1] : {_wc}")
-            p_etr["matric"] = {"layers": tuple((_ths, p_soil[f"vg_n{_i}"], p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"]) for _i, _ths in ((1, sp.porosity_1), (2, sp.porosity_2), (3, sp.porosity_3))),
+            # Sous column.slices_single_porosity, la couche 2 fictive des tranches prend leur courbe, celle de la couche 3 : porosite,
+            # teneur residuelle, alpha et n (audit du 2026-12-01).
+            _l2 = 3 if (self.deep_slices and settings.get("column.slices_single_porosity")) else 2
+            _ths2 = sp.porosity_3 if _l2 == 3 else sp.porosity_2
+            p_etr["matric"] = {"layers": tuple((_ths, p_soil[f"vg_n{_j}"], p_soil[f"theta_r{_j}"], p_soil[f"vg_alpha{_j}"]) for _ths, _j in ((sp.porosity_1, 1), (_ths2, _l2), (sp.porosity_3, 3))),
                                "psi50": float(settings.get("column.water_stress_psi50_m")), "shape": float(settings.get("column.water_stress_shape")), "compensation": _wc}
         elif _water_stress != "available_water":
             raise ValueError(f"column.water_stress inconnu : {_water_stress}")
