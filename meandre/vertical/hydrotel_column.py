@@ -474,7 +474,16 @@ class HydrotelColumn(nn.Module):
         f_water = z("f_water_raw", 0.0); f_lake = z("lake_fraction_raw", 0.0)
         f_urban = z("f_urban_raw", 0.0); f_forest = z("f_forest_raw", 0.0)
         f_wet = z("f_wetland_raw", 0.0)
-        fse = torch.clamp(f_water + f_lake, 0.0, 1.0)
+        # FRACTION D'EAU LIBRE (column.open_water_fraction, audit du 2026-12-01) : lake_fraction_raw vaut la fraction d'eau de tout troncon
+        # qui n'est pas un lac et n'existe que dans la base de l'Outaouais moyen ; ajoutee a f_water_raw, elle double l'eau libre de ce
+        # territoire simule seul, et disparait du domaine provincial (intersection des attributs). « land_cover » ne lit que f_water_raw.
+        _owf = settings.get("column.open_water_fraction")
+        if _owf == "land_cover":
+            fse = torch.clamp(f_water, 0.0, 1.0)
+        elif _owf == "water_and_lake":
+            fse = torch.clamp(f_water + f_lake, 0.0, 1.0)
+        else:
+            raise ValueError(f"column.open_water_fraction inconnu : {_owf!r} (water_and_lake ou land_cover)")
         fsi = torch.clamp(f_urban, 0.0, 1.0)
         fsa = torch.clamp(1.0 - fse - fsi, 0.0, 1.0)
         # GARDE-FOU D'ENTRÉES (dette #3 du registre). `get_physical` renvoie None quand
@@ -871,7 +880,11 @@ class HydrotelColumn(nn.Module):
             _wc = float(settings.get("column.water_stress_compensation"))
             if not 0.0 < _wc <= 1.0:
                 raise ValueError(f"column.water_stress_compensation doit etre dans ]0, 1] : {_wc}")
-            p_etr["matric"] = {"layers": tuple((_ths, p_soil[f"vg_n{_i}"], p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"]) for _i, _ths in ((1, sp.porosity_1), (2, sp.porosity_2), (3, sp.porosity_3))),
+            # Sous column.slices_single_porosity, la couche 2 fictive des tranches prend leur courbe, celle de la couche 3 : porosite,
+            # teneur residuelle, alpha et n (audit du 2026-12-01).
+            _l2 = 3 if (self.deep_slices and settings.get("column.slices_single_porosity")) else 2
+            _ths2 = sp.porosity_3 if _l2 == 3 else sp.porosity_2
+            p_etr["matric"] = {"layers": tuple((_ths, p_soil[f"vg_n{_j}"], p_soil[f"theta_r{_j}"], p_soil[f"vg_alpha{_j}"]) for _ths, _j in ((sp.porosity_1, 1), (_ths2, _l2), (sp.porosity_3, 3))),
                                "psi50": float(settings.get("column.water_stress_psi50_m")), "shape": float(settings.get("column.water_stress_shape")), "compensation": _wc}
         elif _water_stress != "available_water":
             raise ValueError(f"column.water_stress inconnu : {_water_stress}")
@@ -1004,6 +1017,12 @@ class HydrotelColumn(nn.Module):
         elif settings.get("column.saturated_area_law") != "surface_layer":
             raise ValueError(f"column.saturated_area_law inconnu : {settings.get('column.saturated_area_law')}")
         self.params_from_nerf(spatial_params, territorial, node_coords)
+        # REGLAGES SANS EFFET (audit du 2026-12-01) : ce que la recette pose et qu'aucun module actif ne lit, imprime une fois.
+        if not getattr(self, "_inert_checked", False):
+            self._inert_checked = True
+            from meandre.vertical.inert_settings import inert_settings
+            for _message in inert_settings(getattr(self, "soil_profile", None)):
+                print(f"[colonne] AVERTISSEMENT reglage sans effet : {_message}", flush=True)
         # ROC FRACTURE SOUS LE PROFIL (groundwater.fractured_rock, 2026-11-28) : porosite de drainage et conductivite de la table du
         # roc, epaisseur sortie du champ, conductivite laterale du roc multipliee par le facteur de versant comme sous la nappe libre.
         self._fractured = None
@@ -1310,7 +1329,7 @@ class HydrotelColumn(nn.Module):
             # du modele : evaporation des lacs routes, de l'eau libre, reservoir d'eau libre
             # (2026-10-04). Avant, ces termes s'eteignaient silencieusement dans toute
             # simulation sans diagnostics, dont l'evaluation du pilote regional.
-            diag=(diag if return_diagnostics else {k: diag[k] for k in ("etp", "etp_eau", "apport", "ruiss_eau_mm", "ruiss_declare_mm") if k in diag}))
+            diag=(diag if return_diagnostics else {k: diag[k] for k in ("etp", "etp_eau", "apport", "ruiss_eau_mm", "ruiss_declare_mm", "prod_fast") if k in diag}))
 
     def initial_water_table_storage(self, node_coords, storage):
         """Stock de nappe (mm) d'un départ à froid tiré de groundwater.initial_depth_table : S = (z_riv − z) × 1000 × Sy,
@@ -1898,6 +1917,7 @@ class HydrotelColumn(nn.Module):
         # au mauvais endroit (pansement, cf 2026-06-27). forward sans le flag =
         # inchangé (fidélité 370.9 préservée).
         uh1n = uh2n = uh3n = uh4n = None
+        prod_fast = ps_surf   # ruissellement de surface livre au troncon, seule part etalee par le noyau de versant sous routing.hillslope_kernel_scope = surface
         if self.use_hillslope_uh:
             def _nash(inflow, s1, s2, log_k):
                 if s1 is None: s1 = torch.zeros_like(inflow)
@@ -1910,13 +1930,14 @@ class HydrotelColumn(nn.Module):
             surf_out, uh1n, uh2n = _nash(ps_surf, state.uh_s1, state.uh_s2, self.log_uh_k_surf)
             inter_out, uh3n, uh4n = _nash(ph, state.uh_s3, state.uh_s4, self.log_uh_k_inter)
             prod = surf_out + inter_out + pb
+            prod_fast = surf_out
 
         # 6. milieu humide isolé (optionnel). production_surf/hypo/base.csv d'Hydrotel
         # est POST-MH (bv3c2.cpp l.838-895) : la prod totale passe dans le réservoir
         # SWAT puis prod = prodOld·(1−wetdrafr) + wetprod. Vectorisé sur tous les nœuds,
         # masqué (wmask) pour que les nœuds sans MH soient un no-op EXACT.
         wet_vol = state.wet_vol
-        _etr_mh = _wvol_mm = None
+        _etr_mh = _wvol_mm = _seep_mm = None
         if self._static["wetland"] is not None:
             w = self._static["wetland"]
             apport_w = apport * w["wet_fr_area"]   # apport × fraction superficie wetland
@@ -1928,11 +1949,31 @@ class HydrotelColumn(nn.Module):
             _wet_demand = etp if etp_water is None else etp_water
             if settings.get("column.wetland_evaporation_capped_by_demand"):
                 _wet_demand = capped_wetland_demand(_wet_demand, (e1_soil + e2_soil + e3_soil) * 1000.0, w["c_ev"])
+            # INFILTRATION DU FOND VERS LE SOL (wetland.seepage_destination = soil, audit du 2026-12-01) : l'eau infiltree par le fond du
+            # milieu humide entre dans le compartiment sous lui, premiere tranche du sol profond ou couche 2, au lieu de rejoindre le
+            # troncon le jour meme ; elle est plafonnee par l'espace poreux libre de ce compartiment (m3 sur l'aire du troncon).
+            _seep_soil = settings.get("wetland.seepage_destination") == "soil"
+            _seep_cap = None
+            if _seep_soil:
+                _area_soil = w["hru_ha"] * 1.0e4 * torch.clamp(pso["fsa"], min=1e-3)
+                if slices_new is not None:
+                    _seep_cap = torch.clamp(pso["thetas3"] - slices_new[:, 0], min=0.0) * _dz * _area_soil
+                else:
+                    _seep_cap = torch.clamp(pso["thetas2"] - t2, min=0.0) * pso["z2"] * _area_soil
             wet_vol_n, wsep, wflwi, wflwo, wprod, wev = calcul_milieu_humide_isole(
                 vol_in, apport_w, _wet_demand, prod, w["hru_ha"], w["wet_dra_fr"],
-                w["A"], w["B"], w["wetnvol"], w["wetmxvol"], w["wet_k"], w["c_ev"], w["c_prod"])
+                w["A"], w["B"], w["wetnvol"], w["wetmxvol"], w["wet_k"], w["c_ev"], w["c_prod"], seepage_capacity_m3=_seep_cap)
+            if _seep_soil:
+                _seep_theta = torch.where(w["wmask"], wsep, torch.zeros_like(wsep)) / _area_soil
+                if slices_new is not None:
+                    slices_new = torch.cat([slices_new[:, :1] + (_seep_theta / _dz)[:, None], slices_new[:, 1:]], dim=1)
+                    t2, t3 = layers_from_slices(slices_new, _z2, _z3)
+                else:
+                    t2 = t2 + _seep_theta / pso["z2"]
+                _seep_mm = torch.where(w["wmask"], wsep / torch.clamp(w["hru_ha"] * 10.0, min=1e-9), torch.zeros_like(prod))
             prod_w = prod * (1.0 - w["wet_dra_fr"]) + wprod
             prod = torch.where(w["wmask"], prod_w, prod)
+            prod_fast = torch.where(w["wmask"], prod_fast * (1.0 - w["wet_dra_fr"]), prod_fast)
             wet_vol = torch.where(w["wmask"], wet_vol_n, state.wet_vol)
             # DEUX TERMES qui manquaient au diagnostic (2026-08-20). L'evaporation du
             # milieu humide est une perte atmospherique reelle, jamais declaree ; et le
@@ -1951,7 +1992,7 @@ class HydrotelColumn(nn.Module):
         etr_tot = (e1 + e2 + e3) * 1000.0 + sdiag.get("evap_eau_mm", 0.0)
         diag = dict(apport=apport, etp=etp, **({} if etp_water is None else {"etp_eau": etp_water}), etr1=e1 * 1000.0, etr2=e2 * 1000.0, etr3=e3 * 1000.0,
                     frost_depth_cm=frost_depth_cm, couvert_nival_mm=cover_mm,
-                    prod_surf=ps_surf, prod_hypo=ph, prod_base=pb,
+                    prod_surf=ps_surf, prod_hypo=ph, prod_base=pb, prod_fast=prod_fast,
                     # clés attendues par model.py / SimDiagnostics
                     etr=etr_tot, etp_reach=etp_reach, snowmelt=apport, lateral_mm=prod,
                     untreated_time=sdiag["temps_non_traite"])
@@ -1971,6 +2012,8 @@ class HydrotelColumn(nn.Module):
         if _etr_mh is not None:
             diag["etr_mh_mm"] = _etr_mh
             diag["wet_vol_mm"] = _wvol_mm
+        if _seep_mm is not None:
+            diag["wetland_seepage_to_soil_mm"] = _seep_mm
         if subl_mm is not None:
             # sortie atmospherique : indispensable a la fermeture du bilan (ETL_BILAN)
             diag["subl_mm"] = subl_mm

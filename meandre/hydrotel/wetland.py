@@ -55,7 +55,7 @@ def capped_wetland_demand(demand_mm, soil_etr_mm, c_ev):
 
 
 def calcul_milieu_humide_isole(wet_vol, apport_mm, evp_mm, prod_mm, hru_ha, wet_fr,
-                               A, B, wetnvol, wetmxvol, wet_k, c_ev, c_prod, pdt=24):
+                               A, B, wetnvol, wetmxvol, wet_k, c_ev, c_prod, pdt=24, seepage_capacity_m3=None):
     """Un pas de temps (bv3c2.cpp:1460). wet_vol [m3] = volume au DÉBUT du pas.
     apport_mm = apport (neige) DÉJÀ ×wetfr ; evp_mm = ETP totale ; prod_mm =
     production sol (surf+hypo+base) ; hru_ha = aire UHRH [ha] ; wet_fr = fraction
@@ -63,10 +63,19 @@ def calcul_milieu_humide_isole(wet_vol, apport_mm, evp_mm, prod_mm, hru_ha, wet_
     Retourne (wet_vol_new, wetsep, wetflwi, wetflwo, wetprod_mm, wetev).
     wetev [m3] est une perte ATMOSPHERIQUE reelle : elle n'etait pas retournee, donc
     jamais declaree au bilan, et un audit de fermeture la lisait comme une fuite
-    (2026-08-20). La physique est inchangee, seul le diagnostic l'ignorait."""
+    (2026-08-20). La physique est inchangee, seul le diagnostic l'ignorait.
+    Sous wetland.seepage_destination = soil, l'infiltration wetsep [m3] n'entre plus dans wetprod_mm : l'appelant la verse au sol,
+    et seepage_capacity_m3 (espace poreux libre sous le milieu humide) la plafonne ; le reste demeure dans le reservoir."""
+    from meandre.utils import settings as _settings
+    _destination = _settings.get("wetland.seepage_destination")
+    if _destination not in ("reach", "soil"):
+        raise ValueError(f"wetland.seepage_destination inconnu : {_destination!r} (reach ou soil)")
     wetsa = B * wet_vol.pow(A) / 10000.0                  # surface [ha]
     wetev = 10.0 * c_ev * evp_mm * wetsa
     wetsep = wet_k * wetsa * (pdt * 10.0)
+    if _destination == "soil" and seepage_capacity_m3 is not None:
+        wetsep = torch.minimum(wetsep, torch.clamp(seepage_capacity_m3, min=0.0))
+    _seep_share = 0.0 if _destination == "soil" else 1.0
     # COUPLAGE CONSERVATIF (decision d'Essi, 2026-08-20). Le reservoir recoit EXACTEMENT ce que
     # le troncon lui retire (prod x wet_fr), et la precipitation directe sur sa surface
     # disparait : le sol a deja traite cette eau sur tout le troncon, la recrediter la compte deux
@@ -89,14 +98,13 @@ def calcul_milieu_humide_isole(wet_vol, apport_mm, evp_mm, prod_mm, hru_ha, wet_
 
     # SORTIE CONTINUE (wetland.outflow_law = continuous, 2026-11-25) : surverse de ce qui depasse le volume maximal, puis drainage
     # du reste au-dessus du niveau normal sur c_prod ; continue et croissante en volume, la loi du C++ chutant au passage du maximum.
-    from meandre.utils import settings as _settings
     if _settings.get("wetland.outflow_law") == "continuous":
         overflow = torch.clamp(wet_vol - wetmxvol, min=0.0)
         kept = wet_vol - overflow
         drainage = torch.clamp(kept - wetnvol, min=0.0) / c_prod
         wetflwo = overflow + drainage
         wet_vol = kept - drainage
-        wetprod_mm = wetflwo / (hru_ha * 10.0) + wetsep / (hru_ha * 10.0)
+        wetprod_mm = wetflwo / (hru_ha * 10.0) + _seep_share * wetsep / (hru_ha * 10.0)
         return wet_vol, wetsep, wetflwi, wetflwo, wetprod_mm, wetev
     # débordement / relâche (l.1502-1514)
     above = wet_vol > wetnvol
@@ -110,5 +118,5 @@ def calcul_milieu_humide_isole(wet_vol, apport_mm, evp_mm, prod_mm, hru_ha, wet_
     # cas débordement : wet_vol = wetmxvol
     wet_vol = torch.where(above & ~under_max, torch.as_tensor(wetmxvol, dtype=wet_vol.dtype), wet_vol)
 
-    wetprod_mm = wetflwo / (hru_ha * 10.0) + wetsep / (hru_ha * 10.0)
+    wetprod_mm = wetflwo / (hru_ha * 10.0) + _seep_share * wetsep / (hru_ha * 10.0)
     return wet_vol, wetsep, wetflwi, wetflwo, wetprod_mm, wetev

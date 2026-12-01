@@ -449,6 +449,10 @@ class HydroModel(nn.Module):
         days = min(int(days), forcing.shape[0])
         tolerance = float(settings.get("column.equilibrium_start_tolerance_mm"))
         max_cycles = int(settings.get("column.equilibrium_start_max_cycles"))
+        statistic = settings.get("column.equilibrium_start_statistic")
+        if statistic not in ("mean", "max"):
+            raise ValueError(f"column.equilibrium_start_statistic inconnu : {statistic!r} (mean ou max)")
+        measure = (lambda c: float(c.mean())) if statistic == "mean" else (lambda c: float(c.max()))
         cycle = dict(forcing=forcing[:days], graph=graph, node_coords=node_coords, territorial=territorial, withdrawals=withdrawals.slice(0, days), day_of_year=day_of_year[:days], dam_data=dam_data)
         self._equilibrium_running = True
         try:
@@ -468,11 +472,11 @@ class HydroModel(nn.Module):
                     current = soil_water_mm(state)
                     change = (current - previous).abs()
                     previous = current
-                    if float(change.mean()) < tolerance:
+                    if measure(change) < tolerance:
                         break
         finally:
             self._equilibrium_running = False
-        converged = change is not None and float(change.mean()) < tolerance
+        converged = change is not None and measure(change) < tolerance
         if getattr(self, "keep_equilibrium_point", False):
             # Gradient de l'equilibre (trainer.equilibrium_gradient) : etat, etat interne des modules et cycle, pour rejouer le cycle avec graphe.
             from meandre.training.selection_years import capture
@@ -571,7 +575,7 @@ class HydroModel(nn.Module):
                 state = dataclasses.replace(
                     state,
                     theta1=frac * spatial_params.porosity_1,
-                    theta2=frac * spatial_params.porosity_2,
+                    theta2=frac * (spatial_params.porosity_3 if (getattr(self.vertical_column, "deep_slices", 0) and settings.get("column.slices_single_porosity")) else spatial_params.porosity_2),
                     theta3=frac * spatial_params.porosity_3)
             self.vertical_column.setup_simulate(
                 spatial_params, territorial, node_coords, state,
@@ -796,8 +800,21 @@ class HydroModel(nn.Module):
                     hgm_queue = torch.zeros(self.n_nodes, _hgm_k.shape[1],
                                             device=lateral_inflow.device,
                                             dtype=lateral_inflow.dtype)
-                hgm_queue = hgm_queue + _hgm_k.to(lateral_inflow.device) * lateral_inflow.unsqueeze(1)
-                lateral_inflow = hgm_queue[:, 0]
+                # PORTEE DU NOYAU (routing.hillslope_kernel_scope, audit du 2026-12-01) : sous « surface », seul le ruissellement de surface
+                # est etale ; l'ecoulement hypodermique et de base, dont le transit de versant est deja dans sa loi, rejoint le troncon le jour meme.
+                _scope = settings.get("routing.hillslope_kernel_scope")
+                if _scope == "all":
+                    _spread, _direct = lateral_inflow, None
+                elif _scope == "surface":
+                    _fast = (getattr(vc_out, "diag", None) or {}).get("prod_fast")
+                    if _fast is None:
+                        raise ValueError("routing.hillslope_kernel_scope = 'surface' demande la colonne d'Hydrotel, qui rend le ruissellement de surface (prod_fast)")
+                    _spread = torch.minimum(torch.clamp(_fast, min=0.0), torch.clamp(lateral_inflow, min=0.0))
+                    _direct = lateral_inflow - _spread
+                else:
+                    raise ValueError(f"routing.hillslope_kernel_scope inconnu : {_scope!r} (all ou surface)")
+                hgm_queue = hgm_queue + _hgm_k.to(lateral_inflow.device) * _spread.unsqueeze(1)
+                lateral_inflow = hgm_queue[:, 0] if _direct is None else hgm_queue[:, 0] + _direct
                 hgm_queue = torch.cat([hgm_queue[:, 1:],
                                        torch.zeros_like(hgm_queue[:, :1])], dim=1)
 
