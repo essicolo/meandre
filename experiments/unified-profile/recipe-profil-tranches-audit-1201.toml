@@ -112,6 +112,7 @@ z3_min = 0.50
 z3_max = 4.00
 
 [training]
+burn_in_days = 0 # aucun jour exclu de la perte au debut des blocs : le gradient propage suppose que chaque jour du bloc compte ; avec un rodage de 60 jours il empire le gradient (cosinus au gradient de la serie entiere 0,755 a 0,466), sans rodage il le redresse (0,445 a 0,868, aucun signe faux sur 39 sorties ; sondes du 1er decembre, R694)
 warm_spinup_steps = 0 # depart a l equilibre recalcule a chaque epoque (R690, 29 novembre au soir)
 lr = 2e-4 # taux de depart : trajectoires convergees, ecart entre graines divise par trois (R283)
 grad_clip = 1.0
