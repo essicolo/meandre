@@ -38,6 +38,9 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 
 - CORRIGÉ AU BANC, OUVERT AU TERRITOIRE : l'état d'entrée de chaque bloc est détaché et la mise à l'équilibre hors du graphe ; sous le profil jusqu'au roc le gradient vide le stock profond à chaque époque (R690). `trainer.equilibrium_gradient` donne au gradient la sensibilité de l'équilibre (R693). La correction par l'équilibre ralentit la vidange sans arrêter le saut ; `trainer.propagated_state_gradient` propage la sensibilité de l'état d'un bloc au suivant, exacte à poids figés au banc (R694).
 
+- CORRIGÉ PAR RÉGLAGE, jamais simulé (R697), sol à tranches : loi de Gardner (K = K_s Se) au lieu de Mualem-van Genuchten (`column.slice_retention = van_genuchten_ippisch`) ; écoulement latéral de l'eau non saturée et du stock sous le lit (`column.slice_lateral_flow = saturated_thickness`, 65 à 408 mm venus de sous le lit en deux ans avant, rien après) ; débit de base proportionnel à la pente du terrain (`column.slice_lateral_gradient = outlet_head`, exutoire au lit ou au contact sol-roc) ; S_s de 1e-3 /m (1e-4 dans la recette) ; gel de 20 cm qui coupe tout le profil (`column.frozen_throttle = per_layer`). Banc `tests/test_slices_audit.py`, recette `recipe-profil-tranches-audit-a-1201.toml`.
+- OUVERT (R697) : six tranches égales de 0,7 à 2,5 m ne tiennent pas Δz ≤ 1 / (2 α) (0,4 % des tronçons pour un loam) ; argile sous Mualem non convergée en sous-pas (12 mm d'écart entre 64 et 512 en huit jours) ; intensité de pluie journalière (`column.slice_rain_duration_hours` écrit, sans valeur mesurée) ; aire saturée lue sur la couche 1.
+
 ## Nappe
 
 - CORRIGÉ, sans réglage : une nappe qui atteint la surface détruisait son excédent ; il sort en débit de base. Banc dans `tests/test_water_table_feedback.py`.
