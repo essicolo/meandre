@@ -8,6 +8,8 @@ Flux, en m/h par unité de surface de sol, positifs vers le bas :
 - entre la couche 1 et la tranche 1, q = k (2 (ψ_s1 − ψ1) / (z1 + Δz) + 1) ; entre tranches voisines, q = k ((ψ_i+1 − ψ_i) / Δz + 1), ψ succion positive, k conductivité d'interface selon `column.interlayer_conductivity` (harmonique, géométrique ou maximum) ; base fermée ;
 - écoulement latéral de Dupuit-Forchheimer de chaque tranche, l_i = f K(θ_i) Δz (sin β + 2 h / L) / L, f le facteur de versant de la couche 3 déclarée, L la longueur de versant ; h = Σ Δz K(θ_j) / K_s, épaisseur saturée équivalente : elle vaut l'épaisseur du bloc saturé quand les autres tranches sont sèches et varie continûment avec la teneur en eau, sans table. Sur terrain plat et colonne saturée, la loi est celle de Boussinesq, 2 f K_s h² / L².
 
+Lit de la rivière (`column.river_bed_depth`, 2026-12-01). Sans lit, la face de sortie de Dupuit est toute l'épaisseur saturée depuis la base fermée, comme si le lit était incisé jusqu'au roc. Avec un lit à la profondeur d sous la surface (m, par tronçon), seule la part de chaque tranche au-dessus du lit s'écoule : a_i = clamp(d − z1 − (i − 1) Δz, 0, Δz) (m), et l_i = f K(θ_i) a_i (sin β + 2 h_b / L) / L (m/h par unité de surface), h_b = Σ a_j K(θ_j) / K_s la hauteur saturée équivalente au-dessus du lit (m), égale à max(z_nappe − z_lit, 0) pour un bloc saturé qui repose sur la base. Dimensions : K en m/h, a et h_b en m, L en m, donc f K a / L en m/h, multiplié par un gradient sans dimension ; divisé par Δz (m) dans le taux de la tranche, en 1/h. Une tranche entièrement sous le lit n'a aucune sortie latérale ; l'eau sous le lit ne quitte le profil que par l'ETR ou en remontant au-dessus du lit. Sans lit (« none »), a_i = Δz et le code est celui d'avant, au bit près.
+
 Pression dans la zone saturée. La rétention ne donne pas de pression positive. Au-delà de la saturation, la tranche stocke de l'eau par compressibilité, forme mixte de Richards : θ = θ_s + S_s p, p la pression en mètres d'eau, S_s l'emmagasinement spécifique (`column.slice_specific_storage_per_m`) ; la succion vaut ψ_sat − (θ − θ_s) / S_s, ψ_sat la succion de la courbe à saturation (l'entrée d'air). La succion est ainsi continue et strictement décroissante en teneur en eau sur tout le domaine, la charge hydrostatique de la zone saturée émerge des échanges de Darcy (une colonne au repos y reste au repos), et la jacobienne est exacte partout. Une première écriture, charge hydrostatique posée sur le bloc de tranches saturées reposant sur la base, avait une dérivée nulle dans le bloc et un saut à sa frontière : avec 24 tranches, le pas implicite figeait la colonne.
 
 Schéma. Pas égaux (`column.n_substeps` par jour), Euler linéairement implicite : (I − Δt A) d = Δt F, A la jacobienne EXACTE de F par rapport aux teneurs en eau, assemblée à partir des dérivées de K et ψ de chaque tranche, elles-mêmes prises par différentiation automatique sur la loi réellement employée, et détachée (méthode de Rosenbrock). La dérivée d'un pas par rapport à l'état vaut alors (I − Δt A)⁻¹, de module au plus un quand les flux drainent, quelle que soit leur raideur. Les sorties latérales sont comptées au point linéarisé, l + (∂l/∂θ) d, ce qui ferme le bilan exactement. Le débordement d'une tranche saturée remonte vers la tranche du dessus, puis vers la couche 1, et ruisselle quand le profil est plein ; une teneur négative est refoulée depuis la tranche du dessous.
@@ -175,6 +177,7 @@ class DeepSliceSoil(nn.Module):
             raise ValueError("column.deep_slices demande un ecoulement lateral BASE_DUPUIT declare sur la couche 3 : il donne le facteur de versant")
         factor = torch.as_tensor(factor, dtype=theta1.dtype, device=theta1.device)
         length = torch.clamp(torch.as_tensor(p["hillslope_length_m"], dtype=theta1.dtype, device=theta1.device), min=1.0)
+        bed = p.get("river_bed_depth_m")
 
         # Ruissellement avant le sol : aire contributive ou part saturee, comme le clone.
         apport_total_mm = apport_mm
@@ -209,6 +212,11 @@ class DeepSliceSoil(nn.Module):
             throttle = torch.where(frozen[:, None], torch.clamp(1.0 - gate_amp * share, 0.0, 1.0), torch.ones_like(share))
         else:
             throttle = throttle1[:, None].expand(-1, n)
+        if bed is not None:
+            # Epaisseur de chaque tranche au-dessus du lit (m), (M, N).
+            _i = torch.arange(n, device=theta1.device, dtype=theta1.dtype)
+            above = torch.minimum(torch.clamp(bed.to(theta1)[:, None] - z1[:, None] - _i[None, :] * dz[:, None], min=0.0), dz[:, None])
+            cl_bed = (factor / length)[:, None] * above
 
         law = SliceLaw(settings.get("column.slice_retention"), p["thetas3"], p["theta_r3"], p["vg_alpha3"], p["vg_n3"], p["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"))
         rule = settings.get("column.interlayer_conductivity")
@@ -240,10 +248,16 @@ class DeepSliceSoil(nn.Module):
             gin = (ps[:, 1:] - ps[:, :-1]) / dz[:, None] + 1.0
             qin = kin * gin * throttle[:, :-1]
             # Ecoulement lateral de Dupuit-Forchheimer par tranche.
-            h = (ks_ * dz[:, None]).sum(1) / torch.clamp(law.ks[:, 0], min=1e-30)
-            G = sin_slope + 2.0 * h / length
-            cl = factor * dz / length
-            lat = cl[:, None] * ks_ * G[:, None] * throttle
+            if bed is None:
+                h = (ks_ * dz[:, None]).sum(1) / torch.clamp(law.ks[:, 0], min=1e-30)
+                G = sin_slope + 2.0 * h / length
+                cl = factor * dz / length
+                lat = cl[:, None] * ks_ * G[:, None] * throttle
+            else:
+                # Lit de la riviere : seule la part de chaque tranche au-dessus du lit s'ecoule, sous la charge de la nappe au-dessus du lit.
+                h = (ks_ * above).sum(1) / torch.clamp(law.ks[:, 0], min=1e-30)
+                G = sin_slope + 2.0 * h / length
+                lat = cl_bed * ks_ * G[:, None] * throttle
 
             q_top = torch.cat([q01[:, None], qin], 1)  # flux entrant par le haut de chaque tranche
             q_bot = torch.cat([qin, torch.zeros_like(q01)[:, None]], 1)  # flux sortant par le bas (base fermee)
@@ -269,8 +283,12 @@ class DeepSliceSoil(nn.Module):
                 A[:, r + 1, r] += dq_a / dz[:, None]
                 A[:, r + 1, r + 1] += dq_b / dz[:, None]
                 # Lateral : d lat_i / d theta_j = cl tau_i [delta_ij K_i' G + K_i (2 / L) dz K_j' / K_s].
-                dh = dz[:, None] * dks / torch.clamp(law.ks, min=1e-30)
-                dlat = (cl[:, None, None] * throttle[:, :, None]) * (torch.diag_embed(dks * G[:, None]) + ks_.detach()[:, :, None] * (2.0 / length)[:, None, None] * dh[:, None, :])
+                if bed is None:
+                    dh = dz[:, None] * dks / torch.clamp(law.ks, min=1e-30)
+                    dlat = (cl[:, None, None] * throttle[:, :, None]) * (torch.diag_embed(dks * G[:, None]) + ks_.detach()[:, :, None] * (2.0 / length)[:, None, None] * dh[:, None, :])
+                else:
+                    dh = above * dks / torch.clamp(law.ks, min=1e-30)
+                    dlat = (cl_bed[:, :, None] * throttle[:, :, None]) * (torch.diag_embed(dks * G[:, None]) + ks_.detach()[:, :, None] * (2.0 / length)[:, None, None] * dh[:, None, :])
                 A[:, 1:, 1:] -= dlat / dz[:, None, None]
                 A = torch.nan_to_num(A, nan=0.0, posinf=0.0, neginf=0.0)
                 M = eye.expand_as(A) - dt * A

@@ -55,6 +55,7 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 ## Décrues d'été
 
 - OUVERT : le modèle figé se vide en 25 jours contre 12,6 observés (143 stations, R592 à R595). Ni la forme de la couche 2, ni son intensité, ni la nappe, ni les constantes des lacs hors réseau, ni le routage n'en sont la cause unique ; sans lacs hors réseau, 18 jours. L'observé dépend de la part de lacs du bassin (pente 0,91), le simulé très peu (0,28).
+- CORRIGÉ PAR RÉGLAGE, NON JUGÉ (R695), `column.river_bed_depth = "hydraulic_geometry"` : l'écoulement latéral de Dupuit des couches, de l'équilibre hydrostatique et des tranches prenait toute l'épaisseur saturée depuis la base pour face de sortie, la rivière à la base du profil, jusqu'au roc. Le lit est à d = 0,26 A^0,287 m sous la surface (Bieger et al. 2015, Appalaches) ; seule la part saturée au-dessus du lit s'écoule. Banc `tests/test_river_bed.py`.
 - OUVERT : lacs hors réseau à deux constantes calées (coefficient de part 6,7, hauteur mobilisable 171 mm), à tirer des lacs et du réseau du GRHQ.
 
 ## Champ spatial

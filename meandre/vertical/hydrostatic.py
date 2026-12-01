@@ -44,13 +44,15 @@ def _vg_k(s, ks, alpha, n):
     return ks * se.sqrt() * (1.0 - _safe_pow((1.0 - se.pow(1.0 / m)).clamp(min=0.0), m)).pow(2.0)
 
 
-def table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, decay_length: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
+def table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, decay_length: Tensor | None = None, bed_height: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
     """θ̄, T (m²/h si ks en m/h) et h sur la grille des hauteurs de nappe, (N, G), θ̄ croissant le long de G. Tous les arguments sont par tronçon, (N,).
 
     `decay_length` (m, par tronçon, column.conductivity_decay, 2026-11-28) : la conductivité à saturation décroît en exp(−d / e) avec la profondeur d sous le sommet de la couche, forme de Fan et al. (2013, Science 339, éq. S5, K = K0 exp(−z'/f) sous le sol) ; la partie saturée de hauteur h donne K e [exp(−(z − h) / e) − exp(−z / e)] et la transmissivité reste bornée par K e quelle que soit l'épaisseur. Absent, conductivité uniforme.
 
+    `bed_height` (m, par tronçon, column.river_bed_depth, 2026-12-01) : hauteur du lit de la rivière au-dessus de la base de la couche, b = z_base − d, bornée à [0, z]. L'eau sous le lit ne s'écoule pas vers le tronçon : la transmissivité n'intègre K que de y = b au sommet, T_b(w) = max(w − b, 0) K_sat + ∫ K_vG(s) ds, s de max(b − w, 0) à z − w, et l'épaisseur rendue est celle de la nappe au-dessus du lit, max(w − b, 0), qui donne la charge motrice 2 h / L. θ̄ reste l'intégrale sur toute la couche. Absent, b = 0 : la rivière à la base de la couche.
+
     Sous gradient, la quadrature est recalculée à la rétropropagation au lieu d'être gardée : ses intermédiaires (N, G, Q) pèsent 2,2 Go par couche à la taille de la province (27 834 tronçons, float32) et restaient en mémoire pendant tout le bloc. Valeurs et gradients identiques."""
-    args = (z, thetas, theta_r, alpha, n, ks, decay_length)
+    args = (z, thetas, theta_r, alpha, n, ks, decay_length, bed_height)
     if torch.is_grad_enabled() and any(a is not None and a.requires_grad for a in args):
         from torch.utils.checkpoint import checkpoint
         return checkpoint(_table, *args, use_reentrant=False)
@@ -76,7 +78,7 @@ def top_suction(theta: Tensor, theta_bar: Tensor, z: Tensor) -> Tensor:
     return z - w_theta
 
 
-def _table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, decay_length: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
+def _table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, decay_length: Tensor | None = None, bed_height: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor]:
     w = _water_table_grid(z)
     pairs = gauss_legendre(QUADRATURE_POINTS)
     xq = torch.tensor([x for x, _ in pairs], dtype=z.dtype, device=z.device)
@@ -99,6 +101,21 @@ def _table(z: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor,
         saturated = ks[:, None] * e * torch.exp(-z[:, None] / e) * torch.expm1(h / e)
     k_int = half * (k_point * wq).sum(-1)
     theta_bar = (h * thetas[:, None] + theta_int) / z[:, None]
+    if bed_height is not None:
+        # Lit de la rivière à la hauteur b au-dessus de la base : K intégrée de b au sommet seulement.
+        b = torch.minimum(torch.clamp(bed_height, min=0.0), z)[:, None]
+        sb0 = torch.clamp(b - w, min=0.0)
+        half_b = 0.5 * (s1 - sb0)
+        sb = sb0[..., None] + half_b[..., None] * (xq + 1.0)
+        kb_point = _vg_k(sb, exp(ks), exp(alpha), exp(n))
+        hb = torch.clamp(w - b, min=0.0)
+        if decay_length is None:
+            saturated = hb * ks[:, None]
+        else:
+            kb_point = kb_point * torch.exp(-(z[:, None, None] - w[..., None] - sb) / e[..., None])
+            saturated = ks[:, None] * e * torch.exp(-z[:, None] / e) * (torch.expm1(torch.maximum(h, b) / e) - torch.expm1(b / e))
+        k_int = half_b * (kb_point * wq).sum(-1)
+        h = hb
     transmissivity = saturated + k_int
     return theta_bar, transmissivity, h
 

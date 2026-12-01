@@ -545,6 +545,17 @@ class HydrotelColumn(nn.Module):
                       canopy_agriculture_fraction=torch.clamp(z("f_agriculture_raw", 0.0), 0.0, 1.0),
                       cin=torch.full_like(like, float(settings.get("column.courant_variation"))),
                       fsa=fsa, fse=fse, fsi=fsi, coef_recharge=torch.zeros_like(like))
+        # LIT DE LA RIVIERE (column.river_bed_depth, 2026-12-01) : profondeur du lit sous la surface par troncon, geometrie hydraulique a
+        # pleins bords sur l'aire drainee ; lue par l'ecoulement lateral de Dupuit des couches et des tranches. Absente sous « none ».
+        from meandre.vertical.soil_processes import river_bed_depth as _river_bed_depth
+        _bed = _river_bed_depth(gp("area_km2_physical") if settings.get("column.river_bed_depth") != "none" else None)
+        if _bed is not None:
+            _bed = _bed.to(device=like.device, dtype=like.dtype)
+            p_soil["river_bed_depth_m"] = _bed
+            if not getattr(self, "_river_bed_reported", False):
+                _q = torch.quantile(_bed.detach().double().cpu(), torch.tensor([0.1, 0.5, 0.9], dtype=torch.float64))
+                print(f"[lit] profondeur du lit sous la surface, {_bed.numel()} troncons : 10e centile {_q[0]:.2f} m, mediane {_q[1]:.2f} m, 90e centile {_q[2]:.2f} m")
+                self._river_bed_reported = True
         # Exposant de l'aire contributive par troncon (column.saturated_area_exponent_from_field, R672) ; lu par bv3c2 seulement si le reglage est pose.
         if getattr(sp, "vsa_exponent", None) is not None:
             p_soil["vsa_exponent"] = sp.vsa_exponent
@@ -594,7 +605,10 @@ class HydrotelColumn(nn.Module):
             # CONDUCTIVITE DECROISSANTE AVEC LA PROFONDEUR (column.conductivity_decay, 2026-11-28) : couche 3 seulement, longueur apprise par troncon.
             _decay3 = sp.conductivity_decay_length if settings.get("column.conductivity_decay") else None
             for _i, (_z, _ths, _ks, _decay) in ((2, (sp.Z2, sp.porosity_2, sp.K_sat_2 / 24.0, None)), (3, (sp.Z3, sp.porosity_3, sp.K_sat_3 / 24.0, _decay3))):
-                p_soil[f"hydrostatic{_i}"] = _hydrostatic_table(_z, _ths, p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"], p_soil[f"vg_n{_i}"], _ks, decay_length=_decay) + (_ks,)
+                # Hauteur du lit au-dessus de la base de la couche, z_base - d (column.river_bed_depth) ; None sans lit.
+                _base = p_soil["z1"] + sp.Z2 + (sp.Z3 if _i == 3 else 0.0)
+                _bed_h = None if _bed is None else _base - _bed
+                p_soil[f"hydrostatic{_i}"] = _hydrostatic_table(_z, _ths, p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"], p_soil[f"vg_n{_i}"], _ks, decay_length=_decay, bed_height=_bed_h) + (_ks,)
         elif settings.get("column.conductivity_decay"):
             raise ValueError("column.conductivity_decay demande column.lateral_transmissivity = 'hydrostatic'")
         elif settings.get("column.lateral_transmissivity") != "field_capacity":
