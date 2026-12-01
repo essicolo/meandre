@@ -394,7 +394,16 @@ class HydrotelColumn(nn.Module):
         f_water = z("f_water_raw", 0.0); f_lake = z("lake_fraction_raw", 0.0)
         f_urban = z("f_urban_raw", 0.0); f_forest = z("f_forest_raw", 0.0)
         f_wet = z("f_wetland_raw", 0.0)
-        fse = torch.clamp(f_water + f_lake, 0.0, 1.0)
+        # FRACTION D'EAU LIBRE (column.open_water_fraction, audit du 2026-12-01) : lake_fraction_raw vaut la fraction d'eau de tout troncon
+        # qui n'est pas un lac et n'existe que dans la base de l'Outaouais moyen ; ajoutee a f_water_raw, elle double l'eau libre de ce
+        # territoire simule seul, et disparait du domaine provincial (intersection des attributs). « land_cover » ne lit que f_water_raw.
+        _owf = settings.get("column.open_water_fraction")
+        if _owf == "land_cover":
+            fse = torch.clamp(f_water, 0.0, 1.0)
+        elif _owf == "water_and_lake":
+            fse = torch.clamp(f_water + f_lake, 0.0, 1.0)
+        else:
+            raise ValueError(f"column.open_water_fraction inconnu : {_owf!r} (water_and_lake ou land_cover)")
         fsi = torch.clamp(f_urban, 0.0, 1.0)
         fsa = torch.clamp(1.0 - fse - fsi, 0.0, 1.0)
         # GARDE-FOU D'ENTRÉES (dette #3 du registre). `get_physical` renvoie None quand
