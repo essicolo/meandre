@@ -195,6 +195,41 @@ def base_hillslope_saturated(ctx, prm):
             / torch.clamp(length, min=1.0))
 
 
+def river_bed_depth(area_km2):
+    """Profondeur du lit sous la surface du sol (m) par troncon, ou None sous column.river_bed_depth = none (2026-12-01).
+
+    Geometrie hydraulique a pleins bords, d = a A^b, A l'aire drainee du troncon (km2), a et b de column.river_bed_coefficient et
+    column.river_bed_exponent (Bieger et al. 2015, JAWRA 51(3), tableau 3), A plafonnee par column.river_bed_area_max_km2 si pose."""
+    from meandre.utils import settings
+    mode = settings.get("column.river_bed_depth")
+    if mode == "none":
+        return None
+    if mode != "hydraulic_geometry":
+        raise ValueError(f"column.river_bed_depth inconnu : {mode!r} (attendu none ou hydraulic_geometry)")
+    if area_km2 is None:
+        raise ValueError("column.river_bed_depth = hydraulic_geometry demande l'aire drainee du troncon (area_km2_physical)")
+    a = settings.get("column.river_bed_coefficient")
+    b = settings.get("column.river_bed_exponent")
+    if a is None or b is None:
+        raise ValueError("column.river_bed_depth = hydraulic_geometry demande column.river_bed_coefficient et column.river_bed_exponent")
+    area = torch.as_tensor(area_km2)
+    cap = settings.get("column.river_bed_area_max_km2")
+    if cap is not None:
+        area = torch.clamp(area, max=float(cap))
+    if not torch.all(torch.isfinite(area) & (area > 0)):
+        raise ValueError("column.river_bed_depth : aire drainee non finie ou nulle sur certains troncons")
+    return float(a) * area.pow(float(b))
+
+
+def _above_bed(ctx, h):
+    """Epaisseur saturee au-dessus du lit, max(h − (z_base − d), 0), h l'epaisseur saturee depuis la base de la couche, z_base la
+    profondeur de la base sous la surface, d celle du lit ; h elle-meme sans lit."""
+    bed = ctx.get("river_bed_depth_m")
+    if bed is None:
+        return h
+    return torch.clamp(h - torch.clamp(ctx["base_depth_m"] - bed, min=0.0), min=0.0)
+
+
 def base_dupuit(ctx, prm):
     """Ecoulement lateral de Dupuit sur la partie saturee de la couche (2026-11-20, profil unifie).
 
@@ -220,6 +255,8 @@ def base_dupuit(ctx, prm):
         t = t * ctx["k_sat"] / torch.clamp(ks_table, min=1e-30)
         return prm["factor"] * t * (ctx["sin_slope"] + 2.0 * h / length) / length
     h = _storage_above(ctx, prm) / torch.clamp(ctx["porosity"] - ctx["theta_fc"], min=1e-6)
+    # Lit de la riviere (column.river_bed_depth) : seule la partie saturee au-dessus du lit s'ecoule, sous la charge de la nappe au-dessus du lit.
+    h = _above_bed(ctx, h)
     return prm["factor"] * ctx["k_sat"] * h * (ctx["sin_slope"] + 2.0 * h / length) / length
 
 

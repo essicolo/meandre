@@ -477,12 +477,12 @@ class BV3C2Clone(torch.nn.Module):
                          "conductivity": k2_, "k_sat": _ks2_flow, "sin_slope": sin_slope, "porosity": ths2,
                          "theta_wp": p.get("thetapf2"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc2"),
                          "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False),
-                         "hydrostatic": p.get("hydrostatic2")}
+                         "hydrostatic": p.get("hydrostatic2"), "river_bed_depth_m": p.get("river_bed_depth_m"), "base_depth_m": z1 + z2}
                 _ctx3 = {"theta": t3_, "theta_fc": p.get("thetacc3"), "thickness": z3,
                          "conductivity": k3_, "k_sat": _ks3_flow, "sin_slope": sin_slope, "porosity": ths3,
                          "theta_wp": p.get("thetapf3"), "agri_frac": p.get("agri_frac"), "visc": p.get("visc3"),
                          "hillslope_length_m": p.get("hillslope_length_m"), "hillslope_length_checked": p.get("hillslope_length_checked", False),
-                         "hydrostatic": p.get("hydrostatic3"), "percolation_ceiling_off": _ceiling_off}
+                         "hydrostatic": p.get("hydrostatic3"), "percolation_ceiling_off": _ceiling_off, "river_bed_depth_m": p.get("river_bed_depth_m"), "base_depth_m": z1 + z2 + z3}
                 _zero = torch.zeros_like(q2_)
                 _q2 = _profile.total(2, "lateral", _ctx2)
                 q2_ = _zero if _q2 is None else _q2
