@@ -53,3 +53,9 @@ def test_ground_melt_is_the_declared_setting(monkeypatch, value):
         monkeypatch.setenv("MEANDRE_FONTE_SOL", value)
     p_snow = build_static_params(2, 47.0, 0.05, 0.0, "loam", (0.15, 0.7, 1.2), {"feuillus": 0.6, "conifers": 0.4})[0]
     assert torch.allclose(p_snow["taux_fonte_geo"], torch.full((2,), float(value or 0.5), dtype=D))
+
+
+def test_snow_interception_constants_are_declared():
+    """Capacité de Hedstrom et Pomeroy (1998) et taux de décharge déclarés, lus par la colonne."""
+    assert settings.get("column.canopy_snow_capacity_mm") == 15.0
+    assert settings.get("column.canopy_snow_unloading_per_day") == 0.1
