@@ -1140,6 +1140,9 @@ class Trainer:
         _eq_grad = bool(settings.get("trainer.equilibrium_gradient"))
         if _eq_grad:
             self.model.keep_equilibrium_point = True
+            # Les jacobiennes du cycle demandent plusieurs rétropropagations à travers le même graphe (retain_graph) ; une passe arrière compilée qui donne ses tampons l'interdit (erreur sur carte, 2026-11-30). Sans effet sur processeur, où rien n'est compilé.
+            import torch._functorch.config as _functorch_config
+            _functorch_config.donated_buffer = False
         initial_state = self._run_spinup(data)
         _spinup_has_run = min(self.config.spinup_steps, data.train_slice.start) > 0
         if (getattr(self.loss_fn, "et_mode", "level") in ("anomaly", "bassin", "forme")
