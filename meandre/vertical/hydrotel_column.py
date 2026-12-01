@@ -927,6 +927,12 @@ class HydrotelColumn(nn.Module):
         elif settings.get("column.saturated_area_law") != "surface_layer":
             raise ValueError(f"column.saturated_area_law inconnu : {settings.get('column.saturated_area_law')}")
         self.params_from_nerf(spatial_params, territorial, node_coords)
+        # REGLAGES SANS EFFET (audit du 2026-12-01) : ce que la recette pose et qu'aucun module actif ne lit, imprime une fois.
+        if not getattr(self, "_inert_checked", False):
+            self._inert_checked = True
+            from meandre.vertical.inert_settings import inert_settings
+            for _message in inert_settings(getattr(self, "soil_profile", None)):
+                print(f"[colonne] AVERTISSEMENT reglage sans effet : {_message}", flush=True)
         # ROC FRACTURE SOUS LE PROFIL (groundwater.fractured_rock, 2026-11-28) : porosite de drainage et conductivite de la table du
         # roc, epaisseur sortie du champ, conductivite laterale du roc multipliee par le facteur de versant comme sous la nappe libre.
         self._fractured = None

@@ -369,6 +369,8 @@ PILOT_SECTIONS = frozenset({"phenology"})
 PACKAGE_KEYS_IN_PILOT_SECTIONS = frozenset({"phenology.crop_params", "phenology.crop_classes"})
 
 _configured: dict[str, object] = {}
+# Clés prises dans le fichier par le dernier `configure` : un réglage écrit dans la recette à sa valeur par défaut y est quand même posé.
+_file_keys: set[str] = set()
 
 
 def _parse(key: str, raw: str):
@@ -435,7 +437,14 @@ def configure(sections: dict | None) -> list[str]:
             from_file.append(key)
         else:
             _configured[key] = s.default
+    _file_keys.clear()
+    _file_keys.update(from_file)
     return from_file
+
+
+def is_posed(key: str) -> bool:
+    """Vrai si le réglage est écrit dans le fichier chargé, posé par son alias d'environnement ou fixé hors de son défaut."""
+    return key in _file_keys or os.environ.get(SCHEMA[key].env) is not None or get(key) != SCHEMA[key].default
 
 
 def get(key: str):
