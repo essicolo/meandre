@@ -23,6 +23,7 @@ DÉCISIONS Phase A (paramètres du constructeur) :
     → alimente la porte gel du sol (remplace le frost.py problématique).
 """
 from __future__ import annotations
+import math
 import os
 
 from dataclasses import dataclass
@@ -1396,6 +1397,100 @@ class HydrotelColumn(nn.Module):
             self._pheno_cache_key = key
         return self._pheno_cache
 
+    def _profile_water_content(self, state: "HydrotelColumnState", pso: dict) -> Tensor:
+        """Teneur en eau volumique du sol à chaque profondeur du profil de gel, (n_nodes, n_depth), lue sur l'état de la veille.
+
+        Couche 1 sur [0, z1], puis les tranches du sol profond (column.deep_slices) ou les couches 2 et 3 ; sous le sol, la dernière
+        couche. Sert à la chaleur latente du gel (column.frost_latent_heat, R700)."""
+        prof = state.frost_profile
+        n_depth = prof.shape[1]
+        depth = torch.arange(n_depth, dtype=prof.dtype, device=prof.device)[None, :] * float(self.frost.dz)
+        z1 = torch.as_tensor(pso["z1"], dtype=prof.dtype, device=prof.device).reshape(-1, 1).expand(prof.shape[0], 1)
+        z2 = torch.as_tensor(pso["z2"], dtype=prof.dtype, device=prof.device).reshape(-1, 1).expand(prof.shape[0], 1)
+        z3 = torch.as_tensor(pso["z3"], dtype=prof.dtype, device=prof.device).reshape(-1, 1).expand(prof.shape[0], 1)
+        theta1 = state.theta1.to(prof.dtype)[:, None]
+        if self.deep_soil is not None and state.slices is not None and state.slices.shape[1] == self.deep_slices:
+            dzs = (z2 + z3) / self.deep_slices
+            k = torch.clamp(torch.floor((depth - z1) / dzs), 0, self.deep_slices - 1).long()
+            deep = torch.gather(state.slices.to(prof.dtype), 1, k)
+        else:
+            deep = torch.where(depth < z1 + z2, state.theta2.to(prof.dtype)[:, None], state.theta3.to(prof.dtype)[:, None])
+        return torch.where(depth < z1, theta1.expand_as(deep), deep)
+
+    def _frozen_shares(self, frost_profile: Tensor, frost_depth_cm: Tensor, pso: dict) -> dict:
+        """Part gelée de la couche 1 et de chaque tranche du sol profond, posée dans les paramètres du sol (R700, 2026-12-01).
+
+        INTERFACE POUR LE FREIN DE GEL DES TRANCHES (meandre/vertical/deep_slices.py). Clés ajoutées à une copie de pso :
+        - « frozen_share_layer1 » (n_nodes,) : part gelée de l'eau de la couche 1, entre 0 et 1 ;
+        - « frozen_share_slices » (n_nodes, N) : part gelée de l'eau de chaque tranche, de la plus haute à la plus basse ;
+        - « frost_depth_m » (n_nodes,) : profondeur du nœud gelé le plus profond, en mètres (la profondeur de gel du module).
+        La part est l'intégrale sur la couche de la part gelée de chaque profondeur, 1 − part liquide de sa température, la part
+        liquide passant linéairement de 1 à 0 °C à 0 à −column.frost_latent_range_c (meandre.hydrotel.frost.frozen_share). Elle se
+        lit sur la température de chaque profondeur : une tranche non gelée a une part nulle même sous une couche gelée, et une
+        couche dégelée par le haut a une part nulle même si un nœud plus bas reste gelé. Elle ne dépend pas du manteau : l'isolation
+        de la neige est déjà dans la température du sol."""
+        from meandre.hydrotel.frost import frozen_share
+        dz = float(self.frost.dz)
+        dtype = frost_profile.dtype
+        z1 = torch.as_tensor(pso["z1"], dtype=dtype, device=frost_profile.device).expand(frost_profile.shape[0])
+        out = dict(pso)
+        out["frost_depth_m"] = frost_depth_cm / 100.0
+        out["frozen_share_layer1"] = frozen_share(frost_profile, dz, torch.zeros_like(z1), z1)
+        if self.deep_soil is not None:
+            z2 = torch.as_tensor(pso["z2"], dtype=dtype, device=frost_profile.device).expand_as(z1)
+            z3 = torch.as_tensor(pso["z3"], dtype=dtype, device=frost_profile.device).expand_as(z1)
+            dzs = (z2 + z3) / self.deep_slices
+            i = torch.arange(self.deep_slices, dtype=dtype, device=frost_profile.device)[None, :]
+            top = z1[:, None] + i * dzs[:, None]
+            out["frozen_share_slices"] = frozen_share(frost_profile, dz, top, top + dzs[:, None])
+        return out
+
+    def _frozen_infiltration_gate(self, frost_depth_cm: Tensor, cover_mm: Tensor, theta1: Tensor, pso: dict) -> tuple[Tensor, Tensor, dict]:
+        """Profondeur de gel et manteau passés à la porte de gel du sol à tranches, et paramètres du sol (column.frozen_infiltration, R700, 2026-12-01).
+
+        F = part gelée de la couche 1 × θ1/θs1 est la part des pores de la couche 1 occupée par la glace ; la part gelée se lit sur la
+        température de chaque profondeur (frozen_share), si bien que F s'annule dès que la couche 1 a dégelé par le haut.
+        - « gate » : la profondeur du module et le manteau, inchangés (le clone).
+        - « ice_impedance » : capacité d'infiltration et drainage de la couche 1 multipliés par 10^(−Ω F), Ω = column.ice_impedance_omega
+          (Hansson et al. 2004 ; Swenson et al. 2012).
+        - « impermeable_fraction » : une part f = (exp(−a (1 − F)) − exp(−a)) / (1 − exp(−a)) de la surface est imperméable, a =
+          column.frozen_impermeable_shape (Niu et Yang 2006, repris par Noah-MP et CLM 4) ; l'apport qui y tombe ruisselle, et la capacité
+          d'infiltration et le drainage de la couche 1 du reste valent (1 − f) fois ceux du sol dégelé. La part ruisselée s'ajoute à celle
+          des aires saturées comme une union d'événements indépendants, 1 − (1 − part saturée) (1 − f), posée dans pso["saturated_fraction"].
+        Le sol à tranches applique sa porte continue, ks1 (1 − profondeur / z1), et son seuil de neige ; la colonne lui passe donc la
+        profondeur équivalente z1 × (1 − facteur) et un manteau nul, pour que la porte rende exactement le facteur, sans seuil de neige
+        (l'isolation du manteau est dans la température du sol). La vraie profondeur et les parts gelées restent dans pso (frost_depth_m,
+        frozen_share_layer1, frozen_share_slices)."""
+        mode = settings.get("column.frozen_infiltration")
+        if mode == "gate":
+            return frost_depth_cm, cover_mm, pso
+        if mode not in ("ice_impedance", "impermeable_fraction"):
+            raise ValueError(f"column.frozen_infiltration inconnu : {mode!r} (attendu gate, ice_impedance ou impermeable_fraction)")
+        if not getattr(self.deep_soil, "frozen_gate_continuous", False) or float(settings.get("column.frozen_gate_amplitude")) != 1.0:
+            raise ValueError(f"column.frozen_infiltration = {mode!r} demande frozen_gate_continuous et column.frozen_gate_amplitude = 1")
+        ths1 = torch.clamp(torch.as_tensor(pso["thetas1"], dtype=theta1.dtype, device=theta1.device), min=1e-6)
+        se1 = torch.clamp(theta1 / ths1, 0.0, 1.0)
+        ice = pso["frozen_share_layer1"] * se1
+        z1 = torch.as_tensor(pso["z1"], dtype=theta1.dtype, device=theta1.device)
+        if mode == "ice_impedance":
+            factor = torch.pow(10.0, -float(settings.get("column.ice_impedance_omega")) * ice)
+            return 100.0 * z1 * (1.0 - factor), torch.zeros_like(cover_mm), pso
+        shape = float(settings.get("column.frozen_impermeable_shape"))
+        impermeable = (torch.exp(-shape * (1.0 - ice)) - math.exp(-shape)) / (1.0 - math.exp(-shape))
+        # Part saturée telle que le sol à tranches la calculerait (deep_slices.py, aire saturée), puis union avec la part gelée.
+        out = dict(pso)
+        if pso.get("saturated_fraction") is not None:
+            saturated = torch.clamp(pso["saturated_fraction"], 0.0, 1.0)
+        elif settings.get("column.saturated_area_exponent") is not None:
+            if settings.get("column.saturated_area_exponent_from_field") and pso.get("vsa_exponent") is not None:
+                saturated = torch.clamp(se1, min=1e-6) ** pso["vsa_exponent"]
+            else:
+                saturated = se1 ** float(settings.get("column.saturated_area_exponent"))
+        else:
+            saturated = torch.zeros_like(se1)
+        out["saturated_fraction"] = 1.0 - (1.0 - saturated) * (1.0 - impermeable)
+        return 100.0 * z1 * impermeable, torch.zeros_like(cover_mm), out
+
     def forward(self, P, tmin, tmax, Rn, u2, ea, doy, state: HydrotelColumnState,
                 tmin_j=None, tmax_j=None, sw_in=None, rain=None, snow_part=None, canopy_available=None) -> tuple[Tensor, HydrotelColumnState, dict]:
         """Un pas de temps. P/tmin/tmax/Rn/u2/ea : forçage (n_nodes,). doy : jour
@@ -1456,10 +1551,11 @@ class HydrotelColumn(nn.Module):
             # PROPRIETES THERMIQUES DU CHAMP (2026-08-27). Elles n'existent pas sur un
             # ancien point de reprise : on retombe alors sur les scalaires du C++, ce
             # qui preserve la fidelite du clone.
+            _wc = self._profile_water_content(state, pso) if settings.get("column.frost_latent_heat") else None
             frost_profile, frost_depth_cm = self.frost(
                 tmin, tmax, high, state.frost_profile,
                 pe["z11"], pe["z22"], pe["z33"],
-                alpha=_pg.get("diff_gel"), fs=_pg.get("fs_neige"))
+                alpha=_pg.get("diff_gel"), fs=_pg.get("fs_neige"), water_content=_wc)
         else:
             frost_profile = state.frost_profile
             frost_depth_cm = torch.zeros_like(P)
@@ -1643,8 +1739,12 @@ class HydrotelColumn(nn.Module):
                 _sl = _sl + ((state.theta2 - _m2)[:, None] * _w2 + (state.theta3 - _m3)[:, None] * _w3) / _dz[:, None]
             # ETR des anciennes couches 2 et 3, repartie sur les tranches au prorata de l'epaisseur recouverte.
             _etr_sl = (e2_soil * 1000.0)[:, None] * _w2 / _z2[:, None] + (e3_soil * 1000.0)[:, None] * _w3 / _z3[:, None]
+            _gate_depth_cm, _gate_cover_mm = frost_depth_cm, cover_mm
+            if self.use_frost and frost_profile is not None and frost_profile.dim() == 2:
+                pso = self._frozen_shares(frost_profile, frost_depth_cm, pso)
+                _gate_depth_cm, _gate_cover_mm, pso = self._frozen_infiltration_gate(frost_depth_cm, cover_mm, state.theta1, pso)
             ps_surf, ph, pb, rech, t1, slices_new, sdiag = self.deep_soil(
-                state.theta1, _sl, apport, etp, frost_depth_cm, cover_mm, pso, etr1_mm=e1_soil * 1000.0, etr_slices_mm=_etr_sl, etp_water_mm=etp_water)
+                state.theta1, _sl, apport, etp, _gate_depth_cm, _gate_cover_mm, pso, etr1_mm=e1_soil * 1000.0, etr_slices_mm=_etr_sl, etp_water_mm=etp_water)
             t2, t3 = layers_from_slices(slices_new, _z2, _z3)
         else:
             ps_surf, ph, pb, rech, (t1, t2, t3), sdiag = self.soil(
