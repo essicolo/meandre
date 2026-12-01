@@ -1678,7 +1678,7 @@ class HydrotelColumn(nn.Module):
         # SWAT puis prod = prodOld·(1−wetdrafr) + wetprod. Vectorisé sur tous les nœuds,
         # masqué (wmask) pour que les nœuds sans MH soient un no-op EXACT.
         wet_vol = state.wet_vol
-        _etr_mh = _wvol_mm = None
+        _etr_mh = _wvol_mm = _seep_mm = None
         if self._static["wetland"] is not None:
             w = self._static["wetland"]
             apport_w = apport * w["wet_fr_area"]   # apport × fraction superficie wetland
@@ -1690,9 +1690,28 @@ class HydrotelColumn(nn.Module):
             _wet_demand = etp if etp_water is None else etp_water
             if settings.get("column.wetland_evaporation_capped_by_demand"):
                 _wet_demand = capped_wetland_demand(_wet_demand, (e1_soil + e2_soil + e3_soil) * 1000.0, w["c_ev"])
+            # INFILTRATION DU FOND VERS LE SOL (wetland.seepage_destination = soil, audit du 2026-12-01) : l'eau infiltree par le fond du
+            # milieu humide entre dans le compartiment sous lui, premiere tranche du sol profond ou couche 2, au lieu de rejoindre le
+            # troncon le jour meme ; elle est plafonnee par l'espace poreux libre de ce compartiment (m3 sur l'aire du troncon).
+            _seep_soil = settings.get("wetland.seepage_destination") == "soil"
+            _seep_cap = None
+            if _seep_soil:
+                _area_soil = w["hru_ha"] * 1.0e4 * torch.clamp(pso["fsa"], min=1e-3)
+                if slices_new is not None:
+                    _seep_cap = torch.clamp(pso["thetas3"] - slices_new[:, 0], min=0.0) * _dz * _area_soil
+                else:
+                    _seep_cap = torch.clamp(pso["thetas2"] - t2, min=0.0) * pso["z2"] * _area_soil
             wet_vol_n, wsep, wflwi, wflwo, wprod, wev = calcul_milieu_humide_isole(
                 vol_in, apport_w, _wet_demand, prod, w["hru_ha"], w["wet_dra_fr"],
-                w["A"], w["B"], w["wetnvol"], w["wetmxvol"], w["wet_k"], w["c_ev"], w["c_prod"])
+                w["A"], w["B"], w["wetnvol"], w["wetmxvol"], w["wet_k"], w["c_ev"], w["c_prod"], seepage_capacity_m3=_seep_cap)
+            if _seep_soil:
+                _seep_theta = torch.where(w["wmask"], wsep, torch.zeros_like(wsep)) / _area_soil
+                if slices_new is not None:
+                    slices_new = torch.cat([slices_new[:, :1] + (_seep_theta / _dz)[:, None], slices_new[:, 1:]], dim=1)
+                    t2, t3 = layers_from_slices(slices_new, _z2, _z3)
+                else:
+                    t2 = t2 + _seep_theta / pso["z2"]
+                _seep_mm = torch.where(w["wmask"], wsep / torch.clamp(w["hru_ha"] * 10.0, min=1e-9), torch.zeros_like(prod))
             prod_w = prod * (1.0 - w["wet_dra_fr"]) + wprod
             prod = torch.where(w["wmask"], prod_w, prod)
             wet_vol = torch.where(w["wmask"], wet_vol_n, state.wet_vol)
@@ -1733,6 +1752,8 @@ class HydrotelColumn(nn.Module):
         if _etr_mh is not None:
             diag["etr_mh_mm"] = _etr_mh
             diag["wet_vol_mm"] = _wvol_mm
+        if _seep_mm is not None:
+            diag["wetland_seepage_to_soil_mm"] = _seep_mm
         if subl_mm is not None:
             # sortie atmospherique : indispensable a la fermeture du bilan (ETL_BILAN)
             diag["subl_mm"] = subl_mm
