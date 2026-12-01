@@ -14,11 +14,12 @@ import torch
 from torch import Tensor
 
 
-def node_jacobians(ends: list[Tensor], starts: list[Tensor], params: Tensor) -> tuple[Tensor, Tensor, list[bool]]:
+def node_jacobians(ends: list[Tensor], starts: list[Tensor], params: Tensor, retain_graph: bool = False) -> tuple[Tensor, Tensor, list[bool]]:
     """Jacobiennes par tronçon de l'état de fin de cycle.
 
     `ends[j]` (n,) est l'état j en fin de cycle, calculé avec graphe depuis les feuilles `starts[i]` (n,) et `params` (n, P). Rend A (n, m, m) avec A[:, j, i] = ∂ends_j/∂starts_i, B (n, m, P) avec B[:, j] = ∂ends_j/∂params, et, par état, s'il ne fait que traverser le cycle (fin identique au départ : stock sans dynamique, dont l'équilibre n'est pas défini) ; un tel état reçoit A et B nuls.
     Hypothèse : aucun état d'un tronçon ne dépend d'un autre tronçon, d'où une seule rétropropagation par état.
+    `params` peut être un tenseur intermédiaire du graphe (sorties du champ encore reliées à ses poids). `retain_graph` garde le graphe après la dernière rétropropagation, pour celle de la perte qui suit.
     """
     n, m = params.shape[0], len(starts)
     A = torch.zeros(n, m, m, dtype=params.dtype, device=params.device)
@@ -26,7 +27,7 @@ def node_jacobians(ends: list[Tensor], starts: list[Tensor], params: Tensor) -> 
     passing = [ends[j] is starts[j] or not ends[j].requires_grad for j in range(m)]
     active = [j for j in range(m) if not passing[j]]
     for count, j in enumerate(active):
-        grads = torch.autograd.grad(ends[j].sum(), list(starts) + [params], retain_graph=count < len(active) - 1, allow_unused=True)
+        grads = torch.autograd.grad(ends[j].sum(), list(starts) + [params], retain_graph=retain_graph or count < len(active) - 1, allow_unused=True)
         for i in range(m):
             if grads[i] is not None:
                 A[:, j, i] = grads[i].to(A.dtype)
@@ -46,6 +47,19 @@ def adjoint(A: Tensor, g: Tensor, iterations: int, tolerance: float) -> tuple[Te
         if bool(((term.abs().amax(dim=1) / torch.maximum(scale, lam.abs().amax(dim=1))) < tolerance).all()):
             return lam, k, True
     return lam, iterations, False
+
+
+def equilibrium_sensitivity(A: Tensor, B: Tensor, iterations: int, tolerance: float) -> tuple[Tensor, int, bool]:
+    """dS*/dp = (I − A)⁻¹ B = Σ_j A^j B par tronçon, A (n, m, m), B (n, m, P), série de Neumann arrêtée comme `adjoint` ; rend la sensibilité (n, m, P), le nombre de termes et la convergence."""
+    sens = B.clone()
+    term = B.clone()
+    scale = B.abs().amax(dim=(1, 2)).clamp(min=torch.finfo(B.dtype).tiny)
+    for k in range(1, iterations + 1):
+        term = torch.einsum("nji,nip->njp", A, term)
+        sens = sens + term
+        if bool(((term.abs().amax(dim=(1, 2)) / torch.maximum(scale, sens.abs().amax(dim=(1, 2)))) < tolerance).all()):
+            return sens, k, True
+    return sens, iterations, False
 
 
 def field_gradient(B: Tensor, lam: Tensor) -> Tensor:

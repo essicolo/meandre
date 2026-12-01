@@ -1142,6 +1142,18 @@ class Trainer:
         # Memory ∝ chunk_steps, no checkpointing overhead.
         # GRADIENT DE L'EQUILIBRE (trainer.equilibrium_gradient, 2026-11-30, R690) : la mise a l'equilibre garde son etat et son cycle.
         _eq_grad = bool(settings.get("trainer.equilibrium_gradient"))
+        # SENSIBILITE PROPAGEE (trainer.propagated_state_gradient, 2026-12-01, R694) : J_{k+1} = A_k J_k + B_k d'un bloc au suivant.
+        _prop_grad = bool(settings.get("trainer.propagated_state_gradient"))
+        _prop_start = settings.get("trainer.propagated_state_gradient_start")
+        if _prop_grad:
+            if _eq_grad:
+                raise ValueError("trainer.propagated_state_gradient et trainer.equilibrium_gradient s'excluent : la sensibilite propagee part deja de celle de l'equilibre")
+            if _prop_start not in ("equilibrium", "zero"):
+                raise ValueError(f"trainer.propagated_state_gradient_start vaut « {_prop_start} » ; valeurs admises : equilibrium, zero")
+            import torch._functorch.config as _functorch_config
+            _functorch_config.donated_buffer = False
+            if _prop_start == "equilibrium":
+                self.model.keep_equilibrium_point = True
         if _eq_grad:
             self.model.keep_equilibrium_point = True
             # Les jacobiennes du cycle demandent plusieurs rétropropagations à travers le même graphe (retain_graph) ; une passe arrière compilée qui donne ses tampons l'interdit (erreur sur carte, 2026-11-30). Sans effet sur processeur, où rien n'est compilé.
@@ -1160,6 +1172,7 @@ class Trainer:
         _eq_jac = None
         if _eq_grad:
             _eq_jac = self._equilibrium_jacobians()
+        _prop = self._propagated_sensitivity(data, _prop_start) if _prop_grad else None
         state = initial_state
         t_start = data.train_slice.start
         obs_offset = 0
@@ -1306,6 +1319,9 @@ class Trainer:
                 state = leaf_state(state, _eq_jac.fields)
             elif _eq_jac is not None:
                 self._eq_stats["off_phase"] += 1
+            if _prop is not None:
+                # Etat d'entree en feuille et sorties du champ capturees : A_k, B_k et g_k se lisent sur le graphe du bloc.
+                state = _prop.begin_block(self.model, state)
             with torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp):
                 _sim_out = self.model.simulate(
                     forcing=data.forcing[sl],
@@ -1315,7 +1331,8 @@ class Trainer:
                     territorial=data.territorial,
                     withdrawals=data.withdrawals.slice(sl.start, sl.stop),
                     day_of_year=data.day_of_year[sl],
-                    tbptt_steps=self.config.tbptt_steps,
+                    # Sous la sensibilite propagee, aucune coupure dans le bloc : elle couperait A_k.
+                    tbptt_steps=0 if _prop is not None else self.config.tbptt_steps,
                     return_diagnostics=_need_diag,
                     # Les blocs suivants POURSUIVENT la simulation : le manteau neigeux,
                     # le profil de gel, le milieu humide et le stockage des lacs vivent
@@ -1332,6 +1349,9 @@ class Trainer:
                     Q_chunk, state_out, _diag_chunk = _sim_out
                 else:
                     Q_chunk, state_out = _sim_out
+                if _prop is not None:
+                    # A_k et B_k : m retropropagations de l'etat de fin de bloc, graphe garde pour la perte.
+                    _prop.end_forward(self.model, state_out)
 
                 # Burn-in: first chunk after spinup needs longer burn-in to
                 # stabilize state; subsequent chunks only need a short warm-up
@@ -1863,7 +1883,7 @@ class Trainer:
                             _acc[k_] += torch.nan_to_num(g_.detach())
             if _block_hook is not None:
                 # Sonde du gradient par blocs : elle prend les gradients du bloc ; ni retropropagation sur les poids, ni pas.
-                _block_hook(loss_chunk=loss_chunk, weight=weight, comps=comps, extra=_extra_terms, no_data=_no_data, t_start=t_start, t_end=t_end, burnin=burnin)
+                _block_hook(loss_chunk=loss_chunk, weight=weight, comps=comps, extra=_extra_terms, no_data=_no_data, t_start=t_start, t_end=t_end, burnin=burnin, propagation=_prop)
             elif not torch.isnan(loss_chunk) and loss_chunk.requires_grad:
                 # FILET PAR BLOC (2026-09-04). Le pas d'optimisation est UNIQUE par
                 # epoque, sur les gradients accumules de tous les blocs. Un seul bloc
@@ -1899,6 +1919,8 @@ class Trainer:
                     (loss_chunk * weight).backward()
                 if _eq_block:
                     self._equilibrium_correction(_eq_jac, state, data)
+                if _prop is not None:
+                    self._propagated_correction(_prop, data)
                 # Sonde de l'energie de fonte : part du gradient apportee par ce bloc, avec son premier jour.
                 _melt_probe = getattr(getattr(self.model, "vertical_column", None), "snow_learn_probe", None)
                 if _melt_probe is not None:
@@ -2034,6 +2056,9 @@ class Trainer:
             n_chunks += 1
             _t_block = _time.perf_counter()
 
+            if _prop is not None:
+                # J_{k+1} = A_k J_k + B_k, que le bloc ait fait un pas ou non : l'etat poursuit.
+                _prop.advance()
             # Detach state for next chunk (TBPTT across chunks)
             state = state_out.detach()
             obs_offset += chunk_len
@@ -2047,6 +2072,10 @@ class Trainer:
         if _eq_jac is not None:
             _st = self._eq_stats
             print(f"[equilibre-gradient] {_st['blocks']} blocs corriges, {_st['off_phase']} hors de la date du cycle ; serie de Neumann {_st['max_terms']} termes au plus, non convergee {_st['not_converged']} fois ; norme de la correction rapportee a celle du gradient direct du bloc : mediane {sorted(_st['ratios'])[len(_st['ratios']) // 2] if _st['ratios'] else float('nan'):.3g}, maximum {max(_st['ratios']) if _st['ratios'] else float('nan'):.3g}", flush=True)
+        if _prop is not None:
+            _st = _prop.stats
+            _r = sorted(_st["ratios"])
+            print(f"[gradient-propage] {_st['blocks']} blocs ; jacobiennes de fin de bloc {_st['seconds_jacobians']:.0f} s en tout ; troncons a sensibilite non finie remis a zero {_st['non_finite_nodes']} ; norme de la correction rapportee a celle du gradient direct du bloc : mediane {_r[len(_r) // 2] if _r else float('nan'):.3g}, maximum {_r[-1] if _r else float('nan'):.3g}", flush=True)
         if self._block_norms:
             # Normes du gradient avant la coupure : mediane et les trois blocs les plus forts, par leur premier jour (indice du forcage).
             _nv = sorted(n_ for _, n_ in self._block_norms)
@@ -2103,7 +2132,35 @@ class Trainer:
         comp_tensors = {k: torch.tensor(v) for k, v in all_components.items()}
         return total_loss, comp_tensors
 
-    def _equilibrium_jacobians(self):
+    def _propagated_sensitivity(self, data, start: str):
+        """Sensibilite propagee (trainer.propagated_state_gradient) : J_0 nulle, ou celle de l'equilibre du depart, (I - A)^-1 B sur le cycle."""
+        from meandre.training.propagated_gradient import PropagatedSensitivity
+        fields = [f.strip() for f in settings.get("trainer.propagated_state_gradient_states").split(",") if f.strip()]
+        J0 = None
+        if start == "equilibrium":
+            from meandre.training.equilibrium_gradient import equilibrium_sensitivity
+            jac = self._equilibrium_jacobians(fields)
+            J0, terms, converged = equilibrium_sensitivity(jac.A, jac.B, int(settings.get("trainer.equilibrium_gradient_iterations")), float(settings.get("trainer.equilibrium_gradient_tolerance")))
+            _doy = int(data.day_of_year[data.train_slice.start])
+            print(f"[gradient-propage] sensibilite de depart : equilibre du cycle, serie de Neumann {terms} termes, {'convergee' if converged else 'NON CONVERGEE'} ; premier jour de l'entrainement {_doy}, premier jour du cycle {jac.first_day_of_year}{'' if _doy == jac.first_day_of_year else ' : la mise en regime entre l equilibre et le premier bloc n est pas propagee'}", flush=True)
+            del jac
+        return PropagatedSensitivity(fields, J0)
+
+    def _propagated_correction(self, prop, data) -> None:
+        """Ajoute au gradient du bloc J_k^T g_k, retropropage a travers le seul champ spatial."""
+        from meandre.training.equilibrium_gradient import push_field_gradient
+        g = prop.state_gradient()
+        d = prop.correction(g)
+        direct = [p_.grad.detach().clone() for p_ in self.model.parameters() if p_.grad is not None]
+        with torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp):
+            push_field_gradient(self.model, data.node_coords, data.territorial, d)
+        after = [p_.grad for p_ in self.model.parameters() if p_.grad is not None]
+        if len(direct) == len(after):
+            n_direct = sum(float(x.double().pow(2).sum()) for x in direct) ** 0.5
+            n_corr = sum(float((y - x).double().pow(2).sum()) for x, y in zip(direct, after)) ** 0.5
+            prop.stats["ratios"].append(n_corr / max(n_direct, 1e-30))
+
+    def _equilibrium_jacobians(self, fields: list[str] | None = None):
         """Jacobiennes du cycle de mise a l'equilibre aux poids courants (trainer.equilibrium_gradient) : une passe avec graphe a travers le cycle et une retropropagation par etat."""
         import time as _time
         from meandre.training.equilibrium_gradient import EquilibriumJacobians
@@ -2113,8 +2170,9 @@ class Trainer:
             self._eq_point = point
         point = getattr(self, "_eq_point", None)
         if point is None:
-            raise ValueError("trainer.equilibrium_gradient demande un depart a l'equilibre (column.equilibrium_start_days > 0, colonne d'Hydrotel, mise en regime depuis un depart a froid)")
-        fields = [f.strip() for f in settings.get("trainer.equilibrium_gradient_states").split(",") if f.strip()]
+            raise ValueError("trainer.equilibrium_gradient et trainer.propagated_state_gradient_start = equilibrium demandent un depart a l'equilibre (column.equilibrium_start_days > 0, colonne d'Hydrotel, mise en regime depuis un depart a froid)")
+        if fields is None:
+            fields = [f.strip() for f in settings.get("trainer.equilibrium_gradient_states").split(",") if f.strip()]
         t0 = _time.perf_counter()
         jac = EquilibriumJacobians(self.model, point, fields, torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp))
         rho = jac.spectral_radius()

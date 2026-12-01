@@ -6,6 +6,8 @@
 
 (B) La vraie : la même fonction, un seul bloc couvrant toute la période d'entraînement, sans troncature du gradient (`tbptt_steps` mis à zéro pour la passe) ; c'est la perte de la série entière, mêmes termes et mêmes poids, rodage du premier bloc seulement.
 
+(A') et (B'), sous `trainer.propagated_state_gradient` (2026-12-01, R694) : (A) plus, à chaque bloc gardé, la part qui passe par son état d'entrée, J_kᵀ g_k, J_k sensibilité de l'état du sol propagée d'un bloc au suivant ; (B) plus J_0ᵀ g_0 de son bloc unique, J_0 sensibilité de l'état de départ (celle de l'équilibre, ou zéro selon `trainer.propagated_state_gradient_start`). La comparaison juste est (A') contre (B') : même départ. À poids figés la récurrence est exacte ; l'écart restant vient des états non propagés (neige, gel, lacs, routage) et de l'historique détaché des statistiques de la perte.
+
 Chaque dérivée est décomposée par terme pondéré de la perte (une rétropropagation par terme, `torch.autograd.grad` avec conservation du graphe jusqu'au dernier terme). La somme des termes est contrôlée contre la perte du bloc.
 
 Pourquoi l'ancienne sonde par terme (`probe.terms`) échouait avec « backward through the graph a second time » : elle posait comme multiplicateur le produit `facteur fixe × feuille`, calculé UNE fois par époque. Ce produit est un nœud du graphe partagé par tous les blocs ; la rétropropagation du premier bloc, sans conservation, libère ses tenseurs sauvegardés, et le gradient par terme du deuxième bloc le retraverse. Ici les multiplicateurs sont des feuilles (valeur initiale = facteur fixe éventuel), sans nœud partagé entre blocs, et la dérivée logarithmique se lit `m · ∂L/∂m`.
@@ -67,9 +69,10 @@ class _Collector:
         self.loss = 0.0
         self.max_residual = 0.0
         self.skip_ratio = float(settings.get("trainer.block_norm_skip_ratio") or 0.0)
+        self.correction = None  # somme des J_k^T g_k des blocs gardes, (sorties, troncons), sous trainer.propagated_state_gradient
         self._norm_history: list[float] = []
 
-    def __call__(self, *, loss_chunk, weight, comps, extra, no_data, t_start, t_end, burnin):
+    def __call__(self, *, loss_chunk, weight, comps, extra, no_data, t_start, t_end, burnin, propagation=None):
         import time
         t0 = time.perf_counter()
         record = dict(t_start=int(t_start), t_end=int(t_end), burnin=int(burnin), weight=float(weight), loss=float(loss_chunk.detach()), no_data=bool(no_data), kept=False, finite=True, norm=float("nan"), clip=float("nan"), skipped=False, terms={})
@@ -86,8 +89,15 @@ class _Collector:
         names = list(terms)
         block_node = {}
         param_grad = [None] * len(self.params)
+        # Sensibilite propagee (trainer.propagated_state_gradient) : gradient de la perte par rapport a l'etat d'entree du bloc, somme des termes.
+        state_leaves = list(propagation.starts) if propagation is not None else []
+        g_state = None
         for i, name in enumerate(names):
-            grads = torch.autograd.grad(terms[name] * weight, self.leaves + self.params, retain_graph=i < len(names) - 1, allow_unused=True)
+            grads = torch.autograd.grad(terms[name] * weight, self.leaves + self.params + state_leaves, retain_graph=i < len(names) - 1, allow_unused=True)
+            if state_leaves:
+                g_s = torch.stack([g.detach() if g is not None else torch.zeros_like(s) for g, s in zip(grads[len(self.leaves) + len(self.params):], state_leaves)], dim=1)
+                g_state = g_s if g_state is None else g_state + g_s
+                grads = grads[:len(self.leaves) + len(self.params)]
             g_leaf = torch.stack([(g.detach().double() * leaf.detach().double()) if g is not None else torch.zeros(leaf.shape, dtype=torch.float64, device=leaf.device) for g, leaf in zip(grads[:len(self.leaves)], self.leaves)])
             block_node[name] = g_leaf
             for j, g in enumerate(grads[len(self.leaves):]):
@@ -109,6 +119,12 @@ class _Collector:
             if not record["skipped"]:
                 self._norm_history.append(norm)
         record["terms"] = {k: v.sum(dim=1).cpu().numpy() for k, v in block_node.items()}
+        if propagation is not None and g_state is not None:
+            # Part de la perte qui passe par l'etat d'entree : J_k^T g_k sur les sorties du champ, puis derivee logarithmique p * dL/dp, (sorties, troncons).
+            corr = (propagation.correction(g_state).double() * propagation.detached_params().double()).T.contiguous()
+            record["correction"] = corr.sum(dim=1).cpu().numpy()
+            if kept and bool(torch.isfinite(corr).all()):
+                self.correction = corr if self.correction is None else self.correction + corr
         if kept:
             for name, g in block_node.items():
                 self.node[name] = g if name not in self.node else self.node[name] + g
@@ -203,6 +219,13 @@ def _write(collected: dict, names: list[str], output: str, by_term: bool, b_fail
         block_terms=np.stack([np.stack([r["terms"].get(t, np.zeros(len(names))) for t in terms]) if terms else np.zeros((0, len(names))) for r in blocks]) if blocks else np.zeros((0, len(terms), len(names))),
         by_term=np.array(by_term), B_failed=np.array(b_failed), step_per_block=np.array(bool(settings.get("trainer.step_per_block"))),
     )
+    # Sensibilite propagee (trainer.propagated_state_gradient) : (A') = (A) + somme des J_k^T g_k ; (B') = (B) + J_0^T g_0 du bloc unique.
+    propagated = bool(settings.get("trainer.propagated_state_gradient"))
+    out["propagated"] = np.array(propagated)
+    if propagated:
+        a_corr = a.correction.cpu().numpy() if a.correction is not None else zero
+        b_corr = b.correction.cpu().numpy() if getattr(b, "correction", None) is not None else zero
+        out.update(A_correction_node=a_corr.astype(np.float32), B_correction_node=b_corr.astype(np.float32), A_prime_total=a_total + a_corr.sum(axis=1), B_prime_total=b_total + b_corr.sum(axis=1), block_correction=np.stack([r.get("correction", np.zeros(len(names))) for r in blocks]) if blocks else np.zeros((0, len(names))))
     np.savez_compressed(output, **out)
     print_table(out)
     print(f"[sonde-bloc-serie] ecrit : {output}", flush=True)
@@ -218,9 +241,28 @@ def _disagreement(a: float, b: float) -> tuple[int, float]:
     return (2, -abs(math.log(abs(a) / abs(b))))
 
 
+def _cosine(u, v) -> float:
+    nu, nv = float(np.linalg.norm(u)), float(np.linalg.norm(v))
+    return float(u @ v) / (nu * nv) if nu > 0 and nv > 0 else float("nan")
+
+
 def print_table(out: dict) -> None:
     names, terms = list(out["fields"]), list(out["terms"])
     a_total, b_total = out["A_total"], out["B_total"]
+    if "A_prime_total" in out:
+        # Sensibilite propagee : (A') corrige contre (B') de reference, meme depart.
+        ap, bp = out["A_prime_total"], out["B_prime_total"]
+        print("[sonde-bloc-serie] sensibilite propagee : sortie | (A) blocs | (A') blocs corriges | (B') serie | A/B' | A'/B'", flush=True)
+        for i in sorted(range(len(names)), key=lambda i: _disagreement(float(ap[i]), float(bp[i]))):
+            if ap[i] == 0.0 and bp[i] == 0.0:
+                continue
+            flag = (" SIGNE(A)" if a_total[i] * bp[i] < 0 else "") + (" SIGNE(A')" if ap[i] * bp[i] < 0 else "")
+            ra = f"{a_total[i] / bp[i]:+.3g}" if bp[i] != 0 else "inf"
+            rp = f"{ap[i] / bp[i]:+.3g}" if bp[i] != 0 else "inf"
+            print(f"[sonde-bloc-serie] {names[i]} | {a_total[i]:+.3e} | {ap[i]:+.3e} | {bp[i]:+.3e} | {ra} | {rp}{flag}", flush=True)
+        n_sign_a = int((a_total * bp < 0).sum())
+        n_sign_p = int((ap * bp < 0).sum())
+        print(f"[sonde-bloc-serie] sensibilite propagee : cosinus (A)/(B') {_cosine(a_total, bp):+.3f}, (A')/(B') {_cosine(ap, bp):+.3f}, (A')/(B) {_cosine(ap, b_total):+.3f}, (B)/(B') {_cosine(b_total, bp):+.3f} ; signes opposes a (B') : (A) {n_sign_a}, (A') {n_sign_p} sur {len(names)} sorties", flush=True)
     print(f"[sonde-bloc-serie] perte : (A) somme des blocs ponderes {float(out['A_loss']):.5f} ; (B) serie entiere {float(out['B_loss']):.5f}", flush=True)
     print("[sonde-bloc-serie] derivee de la perte par rapport au logarithme d'un multiplicateur uniforme de chaque sortie du champ (negatif : augmenter la sortie fait baisser la perte) ; tri : signes opposes d'abord, puis rapport d'amplitude", flush=True)
     print("[sonde-bloc-serie] sortie | (A) blocs | (A) coupe | (B) serie | A/B | " + " | ".join(f"{t} A/B" for t in terms), flush=True)
