@@ -473,6 +473,10 @@ class HydroModel(nn.Module):
         finally:
             self._equilibrium_running = False
         converged = change is not None and float(change.mean()) < tolerance
+        if getattr(self, "keep_equilibrium_point", False):
+            # Gradient de l'equilibre (trainer.equilibrium_gradient) : etat, etat interne des modules et cycle, pour rejouer le cycle avec graphe.
+            from meandre.training.selection_years import capture
+            self.equilibrium_point = dict(capture(self, state, 0, continue_state=True), cycle=cycle)
         print(f"[equilibre] depart a l'equilibre : {n_cycles} cycles de {days} jours, {'atteint' if converged else 'NON ATTEINT'} ; variation de l'eau du sol au dernier cycle {float(change.mean()) if change is not None else float('nan'):.2f} mm en moyenne, {float(change.max()) if change is not None else float('nan'):.1f} mm au plus ; eau du sol moyenne {float(first.mean()):.0f} mm apres le premier cycle, {float(previous.mean()):.0f} mm au dernier", flush=True)
         return state.detach()
 
@@ -540,6 +544,10 @@ class HydroModel(nn.Module):
         spatial_params = self.spatial_encoder(
             node_coords, territorial.to_tensor(),
         )
+        # Gradient de l'equilibre : les sorties du champ deviennent une feuille dont on lit la jacobienne du cycle.
+        _leaf_hook = getattr(self, "spatial_leaf_hook", None)
+        if _leaf_hook is not None:
+            spatial_params = _leaf_hook(spatial_params)
         # Clone BV3C2 : charge une fois les fractions d'occupation brutes par nœud.
         if getattr(self.vertical_column, "soil_mode", "meandre") == "clone" \
                 and getattr(self.vertical_column, "_clone_static", "x") is None:

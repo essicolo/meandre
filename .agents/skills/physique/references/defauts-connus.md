@@ -36,6 +36,8 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 - OUVERT : une seule courbe de rétention de Campbell pour tous les tronçons, K_sat appris indépendamment.
 - MESURÉ, sans effet : les 64 sous-pas tronquent rarement la journée dans le modèle figé (aucun tronçon-jour au-dessus de 1 %).
 
+- CORRIGÉ AU BANC, OUVERT AU TERRITOIRE : l'état d'entrée de chaque bloc est détaché et la mise à l'équilibre hors du graphe ; sous le profil jusqu'au roc le gradient vide le stock profond à chaque époque (R690). `trainer.equilibrium_gradient` donne au gradient la sensibilité de l'équilibre (R693). La correction par l'équilibre ralentit la vidange sans arrêter le saut ; `trainer.propagated_state_gradient` propage la sensibilité de l'état d'un bloc au suivant, exacte à poids figés au banc (R694).
+
 ## Nappe
 
 - CORRIGÉ, sans réglage : une nappe qui atteint la surface détruisait son excédent ; il sort en débit de base. Banc dans `tests/test_water_table_feedback.py`.

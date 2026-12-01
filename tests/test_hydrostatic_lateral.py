@@ -115,3 +115,24 @@ def test_table_is_recomputed_in_backward_with_identical_values_and_gradients():
         hs.table(*[t.detach().clone().requires_grad_(True) for t in a])
     # Seuls les six arguments (n valeurs chacun) sont gardés, pas les (n, G, Q) de la quadrature.
     assert saved["b"] <= 6 * n * 8
+
+
+def test_saturated_top_does_not_depend_on_the_last_segment(monkeypatch):
+    """Couche saturee (R690, 2026-11-29) : la teneur en eau tombe sur le bord haut de la table, dont le dernier segment est tres etroit quand la frange capillaire occupe toute la zone non saturee. Sans le reglage, la derivee de T par rapport a la porosite passe par l'inverse de la largeur de ce segment ; avec, T et h sont ceux du sommet, K_s z et z, qui ne dependent pas de la porosite."""
+    lay = _layer()
+    ths = lay["thetas"].clone().requires_grad_(True)
+
+    def grad_t(flag):
+        monkeypatch.setenv("MEANDRE_HYDROSTATIQUE_HAUT_SATURE", "1" if flag else "0")
+        tb, tt, hh = table(lay["z"], ths, lay["theta_r"], lay["alpha"], lay["n"], lay["ks"])
+        t, h = interpolate(tb[:, -1].detach().clone(), tb, tt, hh)
+        if not (t + h).requires_grad:
+            return float(t), float(h), 0.0
+        g, = torch.autograd.grad((t + h).sum(), ths, allow_unused=True)
+        return float(t), float(h), 0.0 if g is None else float(g)
+
+    t0, h0, g0 = grad_t(False)
+    t1, h1, g1 = grad_t(True)
+    assert abs(t0 - t1) <= 1e-12 and abs(h0 - h1) <= 1e-12
+    assert abs(t1 - float(lay["ks"] * lay["z"])) <= 1e-9 and abs(h1 - float(lay["z"])) <= 1e-12
+    assert g1 == 0.0 and abs(g0) > 1.0
