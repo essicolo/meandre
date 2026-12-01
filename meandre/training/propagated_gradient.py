@@ -10,6 +10,8 @@ calculées sur le graphe du bloc k par m rétropropagations de l'état de fin de
 
 Le même graphe sert trois fois : les m produits vecteur-jacobienne de l'état de fin (graphe gardé), puis la rétropropagation de la perte, qui le libère et dépose g_k sur les feuilles de l'état. Le recalcul par segments (compute.gradient_segments) s'applique à chacune.
 
+État des tranches (2026-12-01, R695). Sous column.deep_slices, l'eau des couches 2 et 3 vit dans les teneurs des N tranches, (n, N), dans l'état interne de la colonne (`HydrotelColumn._aux.slices`) et non dans HydroState ; theta2 et theta3 n'en sont que les moyennes, et l'état d'entrée n'agit sur les tranches que par l'écart (theta2 − moyenne des tranches), réparti uniformément sur les tranches. Sans l'état « slices » dans `trainer.propagated_state_gradient_states`, la récurrence ne porte donc qu'une projection de rang deux de la sensibilité du sol profond. Avec lui, chaque tranche est un état de plus (m = états de HydroState + N), avec sa rétropropagation, et ses feuilles sont posées par le crochet `slices_start_hook` de la colonne (equilibrium_gradient.SliceLeaves).
+
 Approximations. (1) À l'entraînement, J est porté à travers des poids qui changent à chaque pas : A_k et B_k sont celles des poids du bloc k, J_k mêle les poids des blocs précédents (exact à poids figés, comme dans la sonde). (2) Les états hors HydroState (neige, gel, milieux humides, lacs, routage) et l'historique des débits de la perte restent détachés entre blocs. (3) Les paramètres hors du champ spatial ne reçoivent pas la correction. (4) Le bloc n'est pas tronqué à l'intérieur (tbptt_steps ignoré sous le réglage) : une coupure dans le bloc couperait A_k.
 """
 from __future__ import annotations
@@ -17,26 +19,41 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
-from meandre.training.equilibrium_gradient import leaf_state, node_jacobians
+from meandre.training.equilibrium_gradient import SliceLeaves, expanded_names, leaf_state, node_jacobians, split_fields
 
 
 class PropagatedSensitivity:
     """Sensibilité J (n, m, P) de l'état du sol aux sorties du champ, portée d'un bloc d'entraînement au suivant."""
 
-    def __init__(self, fields: list[str], J0: Tensor | None = None):
-        self.fields = list(fields)
+    def __init__(self, fields: list[str], J0: Tensor | None = None, n_slices: int = 0):
+        self.declared = list(fields)
+        self.hydro_fields, self.with_slices = split_fields(self.declared)
+        # Noms des m colonnes de J : etats de HydroState, puis une colonne par tranche.
+        self.fields = expanded_names(self.declared, n_slices)
         self.J = J0
         self.params: Tensor | None = None
-        self.starts: list[Tensor] | None = None
+        self._hydro_starts: list[Tensor] | None = None
+        self._slices: SliceLeaves | None = None
+        self._previous_end: list[Tensor] | None = None
         self.A: Tensor | None = None
         self.B: Tensor | None = None
         self.passing: list[bool] | None = None
-        self.stats = {"blocks": 0, "non_finite_nodes": 0, "ratios": [], "seconds_jacobians": 0.0}
+        # continuity : plus grand ecart entre l'etat de fin d'un bloc et l'etat d'entree du suivant, par colonne de J (0 attendu).
+        self.stats = {"blocks": 0, "non_finite_nodes": 0, "ratios": [], "seconds_jacobians": 0.0, "continuity": 0.0}
+
+    @property
+    def starts(self) -> list[Tensor] | None:
+        """Feuilles de l'état d'entrée du bloc, dans l'ordre des colonnes de J."""
+        if self._hydro_starts is None:
+            return None
+        return self._hydro_starts + (self._slices.starts() if self._slices is not None else [])
 
     def begin_block(self, model, state):
-        """État d'entrée en feuilles pour les champs déclarés, et capture des sorties du champ par le crochet du modèle."""
-        state = leaf_state(state, self.fields)
-        self.starts = [getattr(state, f) for f in self.fields]
+        """État d'entrée en feuilles pour les champs déclarés, et capture des sorties du champ par le crochet du modèle ; sous l'état « slices », crochet de la colonne qui pose les tranches en feuilles."""
+        state = leaf_state(state, self.hydro_fields)
+        self._hydro_starts = [getattr(state, f) for f in self.hydro_fields]
+        if self.with_slices:
+            self._slices = SliceLeaves(model.vertical_column)
         model.spatial_leaf_hook = self._hook
         return state
 
@@ -55,12 +72,26 @@ class PropagatedSensitivity:
         """A_k et B_k par m rétropropagations de l'état de fin de bloc, graphe gardé pour la perte."""
         import time
         model.spatial_leaf_hook = None
+        if self._slices is not None:
+            self._slices.release()
         if self.params is None:
             raise RuntimeError("gradient propage : les sorties du champ n'ont pas ete capturees pendant le bloc")
         t0 = time.perf_counter()
-        ends = [getattr(end_state, f) for f in self.fields]
+        starts = self.starts
+        ends = [getattr(end_state, f) for f in self.hydro_fields] + (self._slices.ends() if self._slices is not None else [])
+        if len(ends) != len(self.fields):
+            raise RuntimeError(f"gradient propage : {len(ends)} etats en fin de bloc pour {len(self.fields)} colonnes de la sensibilite")
+        # Continuite : l'etat d'entree de ce bloc doit etre l'etat de fin du precedent (tranches comprises).
+        if self._previous_end is not None:
+            current = [s.detach() for s in self._hydro_starts] + ([self._slices.start_values[:, k] for k in range(self._slices.n_slices)] if self._slices is not None and self._slices.start_values is not None else [])
+            if len(current) == len(self._previous_end):
+                gap = max(float((a - b).abs().max()) for a, b in zip(current, self._previous_end))
+                self.stats["continuity"] = max(self.stats["continuity"], gap)
+            else:
+                self.stats["continuity"] = float("inf")
+        self._previous_end = [e.detach().clone() for e in ends]
         if self.params.requires_grad:
-            self.A, self.B, self.passing = node_jacobians(ends, self.starts, self.params, retain_graph=True)
+            self.A, self.B, self.passing = node_jacobians(ends, starts, self.params, retain_graph=True)
         else:
             n, P = self.params.shape
             self.A = torch.zeros(n, len(self.fields), len(self.fields), dtype=self.params.dtype, device=self.params.device)
@@ -88,7 +119,8 @@ class PropagatedSensitivity:
         self.J = J.detach()
         self.stats["blocks"] += 1
         self.params = None
-        self.starts = None
+        self._hydro_starts = None
+        self._slices = None
         self.A = self.B = None
 
     def detached_params(self) -> Tensor:

@@ -267,6 +267,9 @@ class HydrotelColumn(nn.Module):
         # (meandre/vertical/deep_slices.py) ; 0 garde le clone, sans rien changer.
         self.deep_slices = int(settings.get("column.deep_slices") or 0)
         self.deep_soil = None
+        # Crochet du gradient propage (trainer.propagated_state_gradient, etat « slices ») : appele en fin de setup_simulate
+        # avec l'etat interne, il remplace les teneurs des tranches par des feuilles ; None hors de ce reglage.
+        self.slices_start_hook = None
         if self.deep_slices:
             from meandre.vertical.deep_slices import DeepSliceSoil
             self.deep_soil = DeepSliceSoil(self.deep_slices, soil_n_substep, frozen_gate_continuous=frozen_gate_continuous)
@@ -911,6 +914,8 @@ class HydrotelColumn(nn.Module):
             aux = previous.detach()
             aux.theta1, aux.theta2, aux.theta3 = (init_state.theta1, init_state.theta2,
                                                   init_state.theta3)
+            if self.slices_start_hook is not None:
+                self.slices_start_hook(aux)
             self._aux = aux
             return
         aux = self.init_state(n, theta_init=(0.0, 0.0, 0.0), device=dev, dtype=dt)
@@ -919,6 +924,8 @@ class HydrotelColumn(nn.Module):
         wv0 = territorial.get_physical("wet_vol_init_raw")
         if wv0 is not None:
             aux.wet_vol = wv0.to(dev).to(dt)
+        if self.slices_start_hook is not None:
+            self.slices_start_hook(aux)
         self._aux = aux
 
     def detach_aux(self):

@@ -2075,7 +2075,7 @@ class Trainer:
         if _prop is not None:
             _st = _prop.stats
             _r = sorted(_st["ratios"])
-            print(f"[gradient-propage] {_st['blocks']} blocs ; jacobiennes de fin de bloc {_st['seconds_jacobians']:.0f} s en tout ; troncons a sensibilite non finie remis a zero {_st['non_finite_nodes']} ; norme de la correction rapportee a celle du gradient direct du bloc : mediane {_r[len(_r) // 2] if _r else float('nan'):.3g}, maximum {_r[-1] if _r else float('nan'):.3g}", flush=True)
+            print(f"[gradient-propage] {_st['blocks']} blocs ; jacobiennes de fin de bloc {_st['seconds_jacobians']:.0f} s en tout ; troncons a sensibilite non finie remis a zero {_st['non_finite_nodes']} ; norme de la correction rapportee a celle du gradient direct du bloc : mediane {_r[len(_r) // 2] if _r else float('nan'):.3g}, maximum {_r[-1] if _r else float('nan'):.3g} ; plus grand ecart entre l'etat de fin d'un bloc et l'etat d'entree du suivant {_st['continuity']:.3g}", flush=True)
         if self._block_norms:
             # Normes du gradient avant la coupure : mediane et les trois blocs les plus forts, par leur premier jour (indice du forcage).
             _nv = sorted(n_ for _, n_ in self._block_norms)
@@ -2136,6 +2136,9 @@ class Trainer:
         """Sensibilite propagee (trainer.propagated_state_gradient) : J_0 nulle, ou celle de l'equilibre du depart, (I - A)^-1 B sur le cycle."""
         from meandre.training.propagated_gradient import PropagatedSensitivity
         fields = [f.strip() for f in settings.get("trainer.propagated_state_gradient_states").split(",") if f.strip()]
+        _n_slices = int(getattr(getattr(self.model, "vertical_column", None), "deep_slices", 0) or 0)
+        if _n_slices and "slices" not in fields:
+            print(f"[gradient-propage] ATTENTION : sol a {_n_slices} tranches sans l'etat « slices » dans trainer.propagated_state_gradient_states ; la sensibilite du sol profond n'est portee que par theta2 et theta3, projection de rang deux", flush=True)
         J0 = None
         if start == "equilibrium":
             from meandre.training.equilibrium_gradient import equilibrium_sensitivity
@@ -2144,7 +2147,9 @@ class Trainer:
             _doy = int(data.day_of_year[data.train_slice.start])
             print(f"[gradient-propage] sensibilite de depart : equilibre du cycle, serie de Neumann {terms} termes, {'convergee' if converged else 'NON CONVERGEE'} ; premier jour de l'entrainement {_doy}, premier jour du cycle {jac.first_day_of_year}{'' if _doy == jac.first_day_of_year else ' : la mise en regime entre l equilibre et le premier bloc n est pas propagee'}", flush=True)
             del jac
-        return PropagatedSensitivity(fields, J0)
+        prop = PropagatedSensitivity(fields, J0, n_slices=_n_slices if "slices" in fields else 0)
+        print(f"[gradient-propage] {len(prop.fields)} etats propages par troncon : {', '.join(prop.fields)}", flush=True)
+        return prop
 
     def _propagated_correction(self, prop, data) -> None:
         """Ajoute au gradient du bloc J_k^T g_k, retropropage a travers le seul champ spatial."""
@@ -2173,6 +2178,8 @@ class Trainer:
             raise ValueError("trainer.equilibrium_gradient et trainer.propagated_state_gradient_start = equilibrium demandent un depart a l'equilibre (column.equilibrium_start_days > 0, colonne d'Hydrotel, mise en regime depuis un depart a froid)")
         if fields is None:
             fields = [f.strip() for f in settings.get("trainer.equilibrium_gradient_states").split(",") if f.strip()]
+            if "slices" in fields:
+                raise ValueError("trainer.equilibrium_gradient_states : l'etat « slices » n'est pris en charge que par trainer.propagated_state_gradient")
         t0 = _time.perf_counter()
         jac = EquilibriumJacobians(self.model, point, fields, torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp))
         rho = jac.spectral_radius()
