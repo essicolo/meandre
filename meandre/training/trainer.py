@@ -1136,6 +1136,10 @@ class Trainer:
         # For chunk-safe losses (MSE, log-MSE, PBIAS): forward+backward per
         # chunk, accumulate gradients, single optimizer.step().
         # Memory ∝ chunk_steps, no checkpointing overhead.
+        # GRADIENT DE L'EQUILIBRE (trainer.equilibrium_gradient, 2026-11-30, R690) : la mise a l'equilibre garde son etat et son cycle.
+        _eq_grad = bool(settings.get("trainer.equilibrium_gradient"))
+        if _eq_grad:
+            self.model.keep_equilibrium_point = True
         initial_state = self._run_spinup(data)
         _spinup_has_run = min(self.config.spinup_steps, data.train_slice.start) > 0
         if (getattr(self.loss_fn, "et_mode", "level") in ("anomaly", "bassin", "forme")
@@ -1146,6 +1150,9 @@ class Trainer:
             # la mise en regime est rejouee pour que le premier bloc reparte de son etat.
             initial_state = self._run_spinup(data)
 
+        _eq_jac = None
+        if _eq_grad:
+            _eq_jac = self._equilibrium_jacobians()
         state = initial_state
         t_start = data.train_slice.start
         obs_offset = 0
@@ -1281,6 +1288,13 @@ class Trainer:
                     from meandre.training.selection_years import capture
                     self._selection_photos[_y] = capture(self.model, state, t_start, continue_state=(n_chunks > 0 or _spinup_has_run))
                     print(f"[selection] photo de {_y} au jour {t_start} : {self._selection_photos[_y]['device_bytes'] / 1e6:.0f} Mo gardés en mémoire vive au lieu de la carte", flush=True)
+            # Etat d'entree du bloc en feuille : son gradient porte la part de la perte qui passe par l'equilibre.
+            _eq_block = _eq_jac is not None and int(data.day_of_year[t_start]) == _eq_jac.first_day_of_year
+            if _eq_block:
+                from meandre.training.equilibrium_gradient import leaf_state
+                state = leaf_state(state, _eq_jac.fields)
+            elif _eq_jac is not None:
+                self._eq_stats["off_phase"] += 1
             with torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp):
                 _sim_out = self.model.simulate(
                     forcing=data.forcing[sl],
@@ -1859,6 +1873,8 @@ class Trainer:
                               flush=True)
                 else:
                     (loss_chunk * weight).backward()
+                if _eq_block:
+                    self._equilibrium_correction(_eq_jac, state, data)
                 # Sonde de l'energie de fonte : part du gradient apportee par ce bloc, avec son premier jour.
                 _melt_probe = getattr(getattr(self.model, "vertical_column", None), "snow_learn_probe", None)
                 if _melt_probe is not None:
@@ -2004,6 +2020,9 @@ class Trainer:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
+        if _eq_jac is not None:
+            _st = self._eq_stats
+            print(f"[equilibre-gradient] {_st['blocks']} blocs corriges, {_st['off_phase']} hors de la date du cycle ; serie de Neumann {_st['max_terms']} termes au plus, non convergee {_st['not_converged']} fois ; norme de la correction rapportee a celle du gradient direct du bloc : mediane {sorted(_st['ratios'])[len(_st['ratios']) // 2] if _st['ratios'] else float('nan'):.3g}, maximum {max(_st['ratios']) if _st['ratios'] else float('nan'):.3g}", flush=True)
         if self._block_norms:
             # Normes du gradient avant la coupure : mediane et les trois blocs les plus forts, par leur premier jour (indice du forcage).
             _nv = sorted(n_ for _, n_ in self._block_norms)
@@ -2059,6 +2078,44 @@ class Trainer:
             self._probe_mult = None
         comp_tensors = {k: torch.tensor(v) for k, v in all_components.items()}
         return total_loss, comp_tensors
+
+    def _equilibrium_jacobians(self):
+        """Jacobiennes du cycle de mise a l'equilibre aux poids courants (trainer.equilibrium_gradient) : une passe avec graphe a travers le cycle et une retropropagation par etat."""
+        import time as _time
+        from meandre.training.equilibrium_gradient import EquilibriumJacobians
+        point = self.model.__dict__.pop("equilibrium_point", None)
+        self.model.keep_equilibrium_point = False
+        if point is not None:
+            self._eq_point = point
+        point = getattr(self, "_eq_point", None)
+        if point is None:
+            raise ValueError("trainer.equilibrium_gradient demande un depart a l'equilibre (column.equilibrium_start_days > 0, colonne d'Hydrotel, mise en regime depuis un depart a froid)")
+        fields = [f.strip() for f in settings.get("trainer.equilibrium_gradient_states").split(",") if f.strip()]
+        t0 = _time.perf_counter()
+        jac = EquilibriumJacobians(self.model, point, fields, torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp))
+        rho = jac.spectral_radius()
+        kept = [f for f, p in zip(jac.fields, jac.passing) if not p]
+        print(f"[equilibre-gradient] jacobiennes du cycle ({len(point['cycle']['day_of_year'])} jours, etats {kept}) en {_time.perf_counter() - t0:.0f} s ; rayon spectral par troncon : mediane {float(rho.median()):.3f}, maximum {float(rho.max()):.3f}", flush=True)
+        self._eq_stats = {"blocks": 0, "off_phase": 0, "max_terms": 0, "not_converged": 0, "ratios": []}
+        return jac
+
+    def _equilibrium_correction(self, jac, state, data) -> None:
+        """Ajoute au gradient du bloc la part qui passe par son etat d'entree, approchee par la sensibilite de l'equilibre."""
+        from meandre.training.equilibrium_gradient import push_field_gradient, state_gradient
+        g = state_gradient(state, jac.fields)
+        direct = [p_.grad.detach().clone() for p_ in self.model.parameters() if p_.grad is not None]
+        d, terms, converged = jac.correction(g, int(settings.get("trainer.equilibrium_gradient_iterations")), float(settings.get("trainer.equilibrium_gradient_tolerance")))
+        with torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp):
+            push_field_gradient(self.model, data.node_coords, data.territorial, d)
+        after = [p_.grad for p_ in self.model.parameters() if p_.grad is not None]
+        st = self._eq_stats
+        st["blocks"] += 1
+        st["max_terms"] = max(st["max_terms"], terms)
+        st["not_converged"] += int(not converged)
+        if len(direct) == len(after):
+            n_direct = sum(float(x.double().pow(2).sum()) for x in direct) ** 0.5
+            n_corr = sum(float((y - x).double().pow(2).sum()) for x, y in zip(direct, after)) ** 0.5
+            st["ratios"].append(n_corr / max(n_direct, 1e-30))
 
     def _train_epoch_single(self, data: TrainingData) -> tuple[Tensor, dict[str, Tensor]]:
         """Original single-pass training (no chunking)."""

@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 631 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 632 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -633,3 +633,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R688 | 2026-11-28 | OUVERT | évaporation | Succion d'interface au sommet de la couche 3 (`column.interface_suction = "hydrostatic_top"`, commit 45e4973, choix d'Essi du 28 novembre entre ce correctif ...
 - R689 | 2026-11-28 | OUVERT | nappe | Roc fracturé sous le profil (`groundwater.fractured_rock`, commit 67bb2c5, choix d'Essi du 28 novembre)
 - R690 | 2026-11-29 | ÉTABLI | évaporation | Le saut de la perte de sélection du profil jusqu'au roc au Saint-Laurent sud-ouest (1,2325 à 1,6187 à l'époque 2) vient d'un triplement du facteur de versant...
+- R693 |  | ÉTABLI | autre | Gradient de l'état d'équilibre par le théorème des fonctions implicites (`trainer.equilibrium_gradient`, branche essai/gradient-equilibre, 2026-11-30)
