@@ -12,6 +12,9 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 - MESURÉ, mineur (R599) : lacs routés sur le stock de la veille, un jour de retard par lac ; 0,1 jour en médiane par station, plus d'un jour à 22 stations sur 178, toutes sur le Bouclier. Le mode « operator » le supprime mais, à poids figés, dégrade la perte de 0,045 et coûte 44 % de temps en plus (R604) : mode de la recette gardé.
 - OUVERT : stock des lacs détaché du gradient.
 - OUVERT : aucune dépendance de la célérité au débit.
+- MESURÉ, OUVERT (R701) : `travel_time` à un pas par jour étale chaque tronçon d'une variance τ(1 + τ) jours², dominée par le pas journalier ; sur six territoires, écart-type médian ajouté par tronçon 5,4 à 7,7 h contre 0,4 à 0,7 h pour la diffusion de Muskingum-Cunge au module et 1,1 à 2,3 h en crue ; sur le plus long chemin sans lac, 1,2 à 2,0 jours contre 0,13 à 0,35 (module) et 0,4 à 1,1 (crue). Diffusion numérique trois à dix fois trop forte ; aucun correctif simple dans le solveur à un pas (sous-pas à entrée constante ou Muskingum journalier sur des tronçons de quelques heures détruisent le retard). Script `experiments/audit-e/routing_diffusion.py`.
+- CORRIGÉ PAR RÉGLAGE, NON JUGÉ (R701), `routing.hillslope_kernel_scope = "surface"` : le noyau de versant d'Hydrotel, posé à chaque lancement, étalait aussi l'écoulement des tranches, dont le transit de versant est dans sa loi. Banc `tests/test_hillslope_kernel_scope.py`.
+- PAS UN DÉFAUT (R701) : un lac routé vide n'évapore rien de réel ; son stock est borné à zéro après évaporation, ce qui revient à plafonner l'évaporation par le stock, et aucun bilan ne compte l'évaporation des lacs.
 
 ## Évaporation
 
@@ -37,6 +40,11 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 - MESURÉ, sans effet : les 64 sous-pas tronquent rarement la journée dans le modèle figé (aucun tronçon-jour au-dessus de 1 %).
 
 - CORRIGÉ AU BANC, OUVERT AU TERRITOIRE : l'état d'entrée de chaque bloc est détaché et la mise à l'équilibre hors du graphe ; sous le profil jusqu'au roc le gradient vide le stock profond à chaque époque (R690). `trainer.equilibrium_gradient` donne au gradient la sensibilité de l'équilibre (R693). La correction par l'équilibre ralentit la vidange sans arrêter le saut ; `trainer.propagated_state_gradient` propage la sensibilité de l'état d'un bloc au suivant, exacte à poids figés au banc (R694).
+
+- CORRIGÉ PAR RÉGLAGE, NON JUGÉ (R701), `wetland.outflow_law = "continuous"` et `wetland.seepage_destination = "soil"` : la sortie du milieu humide isolé chutait au passage du volume maximal, et son infiltration par le fond (12 mm/j aux valeurs des projets) rejoignait le tronçon le jour même. Bancs `tests/test_wetland_continuous_outflow.py`, `tests/test_wetland_seepage.py`.
+- CORRIGÉ PAR RÉGLAGE, NON JUGÉ (R701), `column.open_water_fraction = "land_cover"` : l'eau libre de l'Outaouais moyen simulé seul était doublée par `lake_fraction_raw`, absente du domaine provincial. Banc `tests/test_open_water_fraction.py`.
+- CORRIGÉ PAR RÉGLAGE, NON JUGÉ (R701), `column.equilibrium_start_statistic = "max"` : le départ à l'équilibre s'arrêtait sur la variation moyenne, avec des tronçons variant encore de 64 à 281 mm par cycle dans les passes du sol à tranches. Au banc, sous un cycle avec évapotranspiration, le stock converge avec une constante de 0,6 à 2,1 cycles : pas de stock décennal, pas d'accélération nécessaire.
+- CORRIGÉ PAR RÉGLAGE (R701), `column.slices_single_porosity` : sous les tranches, `porosity_2` ne réglait que le stress hydrique ; `K_sat_2` n'est lu par rien (sortie morte, sans mécanisme pour la retirer du champ). Réglages posés sans effet signalés au démarrage (`meandre/vertical/inert_settings.py`).
 
 ## Nappe
 
