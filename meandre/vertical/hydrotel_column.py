@@ -53,6 +53,24 @@ def _interp1d(x, xp, fp):
 
 
 _HILLSLOPE_LENGTH_CACHE: dict = {}
+_MISSING_REPORTED: set = set()
+
+
+def _lookup(table, median, keys, setting_key, path):
+    """Valeurs d'une table par troncon pour les cles donnees. Un troncon absent prend la mediane de la table sous
+    column.auxiliary_table_missing = median (defaut, annonce une fois par table et par domaine) et arrete sous « error »."""
+    values = [table.get(k) for k in keys]
+    missing = sum(v is None for v in values)
+    if missing:
+        mode = settings.get("column.auxiliary_table_missing")
+        if mode == "error":
+            raise ValueError(f"{setting_key} : {missing} troncons sur {len(keys)} absents de {path}")
+        if mode != "median":
+            raise ValueError(f"column.auxiliary_table_missing inconnu : {mode!r} (attendu median ou error)")
+        if (path, len(keys)) not in _MISSING_REPORTED:
+            print(f"[tables] {setting_key} : {missing} troncons sur {len(keys)} absents de la table, mis a sa mediane {median:.3g}")
+            _MISSING_REPORTED.add((path, len(keys)))
+    return [median if v is None else v for v in values]
 
 
 def hillslope_length_at(node_coords):
@@ -72,7 +90,7 @@ def hillslope_length_at(node_coords):
     table, median = _HILLSLOPE_LENGTH_CACHE[path]
     c = node_coords.detach().cpu().double().numpy()
     keys = np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)
-    return torch.tensor([table.get(k, median) for k in keys.tolist()], dtype=torch.float32)
+    return torch.tensor(_lookup(table, median, keys.tolist(), "groundwater.hillslope_length_table", path), dtype=torch.float32)
 
 _INITIAL_DEPTH_CACHE: dict = {}
 
@@ -110,7 +128,30 @@ def bedrock_depth_at(node_coords):
         _BEDROCK_CACHE[path] = (dict(zip(keys, t["depth_to_bedrock_m"].tolist())), float(t["depth_to_bedrock_m"].median()))
     table, median = _BEDROCK_CACHE[path]
     c = node_coords.detach().cpu().double().numpy()
-    return torch.tensor([table.get(k, median) for k in (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist()], dtype=torch.float32)
+    return torch.tensor(_lookup(table, median, (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist(), "column.bedrock_depth_table", path), dtype=torch.float32)
+
+
+_RIVER_HAND_CACHE: dict = {}
+
+
+def river_bed_hand_at(node_coords):
+    """Hauteur moyenne au-dessus du drainage (m) de chaque troncon, lue dans column.river_bed_hand_table (colonnes lon, lat,
+    river_depth_m ; experiments/topographic-index/build_river_depth_table.py) et appariee aux coordonnees [lon, lat] arrondies a
+    1e-4 degre ; un troncon absent suit column.auxiliary_table_missing (2026-12-01)."""
+    import numpy as np
+    import pandas as pd
+    path = settings.get("column.river_bed_hand_table")
+    if not path:
+        raise ValueError("column.river_bed_depth = hand_plus_channel demande column.river_bed_hand_table")
+    path = os.path.expandvars(str(path).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
+    if path not in _RIVER_HAND_CACHE:
+        t = pd.read_parquet(path, columns=["lon", "lat", "river_depth_m"])
+        t = t[np.isfinite(t["river_depth_m"].to_numpy())]
+        keys = (np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)).tolist()
+        _RIVER_HAND_CACHE[path] = (dict(zip(keys, t["river_depth_m"].tolist())), float(t["river_depth_m"].median()))
+    table, median = _RIVER_HAND_CACHE[path]
+    c = node_coords.detach().cpu().double().numpy()
+    return torch.tensor(_lookup(table, median, (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist(), "column.river_bed_hand_table", path), dtype=torch.float32)
 
 
 def layers_to_bedrock(z1, z2, z3, depth):
@@ -560,13 +601,19 @@ class HydrotelColumn(nn.Module):
         # LIT DE LA RIVIERE (column.river_bed_depth, 2026-12-01) : profondeur du lit sous la surface par troncon, geometrie hydraulique a
         # pleins bords sur l'aire drainee ; lue par l'ecoulement lateral de Dupuit des couches et des tranches. Absente sous « none ».
         from meandre.vertical.soil_processes import river_bed_depth as _river_bed_depth
-        _bed = _river_bed_depth(gp("area_km2_physical") if settings.get("column.river_bed_depth") != "none" else None)
+        # Sous « hand_plus_channel » (audit du 2026-12-01, defaut 3) la profondeur est comptee depuis la surface MOYENNE du versant :
+        # hauteur moyenne au-dessus du drainage du troncon (column.river_bed_hand_table) plus la profondeur a pleins bords.
+        _bed_mode = settings.get("column.river_bed_depth")
+        _hand = river_bed_hand_at(node_coords) if _bed_mode == "hand_plus_channel" else None
+        _bed = _river_bed_depth(gp("area_km2_physical") if _bed_mode != "none" else None, hand_m=_hand)
         if _bed is not None:
             _bed = _bed.to(device=like.device, dtype=like.dtype)
             p_soil["river_bed_depth_m"] = _bed
             if not getattr(self, "_river_bed_reported", False):
                 _q = torch.quantile(_bed.detach().double().cpu(), torch.tensor([0.1, 0.5, 0.9], dtype=torch.float64))
-                print(f"[lit] profondeur du lit sous la surface, {_bed.numel()} troncons : 10e centile {_q[0]:.2f} m, mediane {_q[1]:.2f} m, 90e centile {_q[2]:.2f} m")
+                _base = (p_soil["z1"] + sp.Z2 + sp.Z3).detach().to(_bed)
+                _below = float((_bed >= _base).double().mean())
+                print(f"[lit] profondeur du lit sous la surface ({_bed_mode}), {_bed.numel()} troncons : 10e centile {_q[0]:.2f} m, mediane {_q[1]:.2f} m, 90e centile {_q[2]:.2f} m ; lit au niveau du roc ou dessous (base du profil) sur {100.0 * _below:.1f} % des troncons")
                 self._river_bed_reported = True
         # Exposant de l'aire contributive par troncon (column.saturated_area_exponent_from_field, R672) ; lu par bv3c2 seulement si le reglage est pose.
         if getattr(sp, "vsa_exponent", None) is not None:

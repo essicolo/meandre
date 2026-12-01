@@ -48,7 +48,8 @@ def test_gradient_reaches_the_learned_thicknesses():
 def test_table_is_matched_on_coordinates_and_missing_reaches_take_the_median(tmp_path, monkeypatch):
     path = tmp_path / "roc.parquet"
     pd.DataFrame({"lon": [-71.2662, -70.7951, -72.5], "lat": [46.7669, 47.1295, 45.1], "depth_to_bedrock_m": [12.0, 3.0, 8.0]}).to_parquet(path)
-    monkeypatch.setattr(settings, "get", lambda key, *a, **k: str(path) if key == "column.bedrock_depth_table" else None)
+    real_get = settings.get
+    monkeypatch.setattr(settings, "get", lambda key, *a, **k: str(path) if key == "column.bedrock_depth_table" else real_get(key))
     _BEDROCK_CACHE.clear()
     depth = bedrock_depth_at(torch.tensor([[-71.2662, 46.7669], [-60.0, 50.0], [-70.7951, 47.1295]], dtype=torch.float64))
     assert torch.allclose(depth, torch.tensor([12.0, 8.0, 3.0]))
