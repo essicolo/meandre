@@ -1925,34 +1925,17 @@ if os.environ.get("ETL_BILAN", "0") == "1":
         _P_tot = FORCING[:, :, 0].cpu().numpy()
         _etr = _DIAG.etr.cpu().numpy()
         _lat = _DIAG.lateral_mm.cpu().numpy()
-        # ATTENTION : _DIAG.wetland est un champ MORT en mode hydrotel (recopie tel quel
-        # d'un pas a l'autre). Le vrai stock du milieu humide est _DIAG.wet_vol, expose
-        # le 2026-08-20 ; son evaporation est _DIAG.etr_mh. Sans ces deux termes, le
-        # bilan lisait une fuite de 1.97 % correlee a 0.48 avec la fraction de MH.
-        _mh_st = (_DIAG.wet_vol.cpu().numpy() if _DIAG.wet_vol is not None else 0.0)
-        _mh_ev = (_DIAG.etr_mh.cpu().numpy() if _DIAG.etr_mh is not None else None)
-        _storage = (_DIAG.swe.cpu().numpy()
-                  + 1000.0 * (_DIAG.theta1.cpu().numpy() * _z1
-                              + _DIAG.theta2.cpu().numpy() * _z2
-                              + _DIAG.theta3.cpu().numpy() * _z3)
-                  + _DIAG.canopy.cpu().numpy() + _mh_st
-                  + _DIAG.s_gw.cpu().numpy())
-        _dS = _storage[-1] - _storage[0]
-        _ent = _P_tot.sum(axis=0)
-        _evmh = (_mh_ev.sum(axis=0) if _mh_ev is not None else np.zeros_like(_etr[0]))
-        # sublimation (opt-in) : sortie atmospherique au meme titre que l'ETR
-        _sub = (_DIAG.sublimation.cpu().numpy().sum(axis=0)
-                if getattr(_DIAG, "sublimation", None) is not None else 0.0)
-        # prelevement souterrain net : il quitte la nappe sans passer par la riviere (R527)
-        _gwp = (_DIAG.gw_withdrawal.cpu().numpy().sum(axis=0)
-                if getattr(_DIAG, "gw_withdrawal", None) is not None else 0.0)
-        _sor = _etr.sum(axis=0) + _lat.sum(axis=0) + _evmh + _sub + _gwp
-        _err = _ent - _sor - _dS
+        from meandre.vertical.hydrotel_column import SOIL_FRACTION_FLOOR
+        _fsa = np.clip(_mmv(_st["fsa"]), SOIL_FRACTION_FLOOR, None)
+        # Termes du bilan, en hauteur sur l'aire du troncon : l'eau du sol (teneurs par unite de surface de sol) est multipliee par la fraction de sol fsa, et les flux du premier jour, dont la variation de stock n'est pas enregistree, sont exclus (meandre/run/water_balance.py, 2026-12-01). Le milieu humide entre par wet_vol et etr_mh (2026-08-20), la sublimation et le prelevement souterrain net (R527) comme sorties.
+        from meandre.run.water_balance import column_water_balance
+        _terms = column_water_balance(_DIAG, _st, _P_tot)
+        _ent, _evmh, _gwp, _dS, _err = _terms["precipitation"], _terms["evap. milieu humide"], _terms["prelevement nappe"], _terms["variation de stock"], _terms["erreur"]
         _rel = _err / np.clip(_ent, 1e-9, None)
         print("[etl] BILAN D'EAU de la colonne, cumul sur toute la simulation (mm) :")
         print(f"        precipitation      {np.nanmean(_ent):10.0f}")
-        print(f"        ETR                {np.nanmean(_etr.sum(axis=0)):10.0f}")
-        print(f"        production         {np.nanmean(_lat.sum(axis=0)):10.0f}")
+        print(f"        ETR                {np.nanmean(_terms['ETR']):10.0f}")
+        print(f"        production         {np.nanmean(_terms['production']):10.0f}")
         print(f"        evap. milieu humide{np.nanmean(_evmh):10.0f}")
         print(f"        prelevement nappe  {np.nanmean(_gwp):10.0f}")
         print(f"        variation de stock {np.nanmean(_dS):10.0f}")
@@ -1967,7 +1950,7 @@ if os.environ.get("ETL_BILAN", "0") == "1":
         _month_B = _pdb2.DatetimeIndex(times).month.to_numpy()
         _anB = _pdb2.DatetimeIndex(times).year.to_numpy()
         _swe_b = _DIAG.swe.cpu().numpy()
-        _soil_b = 1000.0 * (_DIAG.theta1.cpu().numpy() * _z1 + _DIAG.theta2.cpu().numpy() * _z2 + _DIAG.theta3.cpu().numpy() * _z3)
+        _soil_b = 1000.0 * _fsa * (_DIAG.theta1.cpu().numpy() * _z1 + _DIAG.theta2.cpu().numpy() * _z2 + _DIAG.theta3.cpu().numpy() * _z3)
         _gw_b = _DIAG.s_gw.cpu().numpy()
         def _dmonth(x):
             d = np.diff(x, axis=0, prepend=x[0:1])

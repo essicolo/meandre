@@ -113,6 +113,8 @@ def initial_water_table_depth_at(node_coords):
 
 
 _ROCK_CACHE: dict = {}
+# Plancher de la fraction de sol fsa dans les divisions qui rapportent une hauteur du troncon a la surface de sol (ETR, prelevement souterrain, infiltration du milieu humide) ; le bilan du pilote (meandre/run/water_balance.py) rapporte l'eau du sol au troncon avec le meme plancher.
+SOIL_FRACTION_FLOOR = 1e-3
 _BEDROCK_CACHE: dict = {}
 
 
@@ -198,7 +200,7 @@ def withdraw_from_layer3(theta3, theta_r3, z3, fsa, withdrawal_mm, on_reach_area
     sous on_reach_area, de sol sinon)."""
     z3_mm = z3 * 1000.0
     if on_reach_area:
-        z3_mm = z3_mm * torch.clamp(fsa, min=1e-3)
+        z3_mm = z3_mm * torch.clamp(fsa, min=SOIL_FRACTION_FLOOR)
     available = torch.clamp(theta3 - theta_r3, min=0.0) * z3_mm
     taken = torch.maximum(withdrawal_mm, -available)
     return theta3 + taken / z3_mm, taken
@@ -1854,7 +1856,7 @@ class HydrotelColumn(nn.Module):
         # reste ressortait en debit (audit : -3,6 % de la precipitation en Outaouais sol libre,
         # croissant avec l'eau libre et l'impermeable). Masque sous le calage d'Hydrotel, qui
         # pose fsa = 1. On retire du sol e / fsa, pour que le tronçon perde exactement e.
-        _fsa = torch.clamp(pso["fsa"], min=1e-3)
+        _fsa = torch.clamp(pso["fsa"], min=SOIL_FRACTION_FLOOR)
         e1_soil, e2_soil, e3_soil = e1 / _fsa, e2 / _fsa, e3 / _fsa
         # VISCOSITE DE L'EAU (2026-10-16, R384, opt-in MEANDRE_VISCOSITE_TREF en degres). La
         # conductivite hydraulique varie comme l'inverse de la viscosite de l'eau, qui double
@@ -1977,7 +1979,7 @@ class HydrotelColumn(nn.Module):
             _seep_soil = settings.get("wetland.seepage_destination") == "soil"
             _seep_cap = None
             if _seep_soil:
-                _area_soil = w["hru_ha"] * 1.0e4 * torch.clamp(pso["fsa"], min=1e-3)
+                _area_soil = w["hru_ha"] * 1.0e4 * torch.clamp(pso["fsa"], min=SOIL_FRACTION_FLOOR)
                 if slices_new is not None:
                     _seep_cap = torch.clamp(pso["thetas3"] - slices_new[:, 0], min=0.0) * _dz * _area_soil
                 else:
