@@ -47,3 +47,9 @@ def test_forward_mode_slope_layer_one_laws():
         v1, g1 = _value_and_slope(fn, x)
         assert torch.equal(v0, v1)
         assert torch.allclose(g0, g1, rtol=1e-6, atol=0)
+
+
+def test_compile_slices_is_declared_and_off_by_default():
+    """column.compile_slices est déclaré et désactivé par défaut : sans lui, le sol à tranches s'exécute opération par opération."""
+    from meandre.utils import settings
+    assert settings.SCHEMA["column.compile_slices"].default is False

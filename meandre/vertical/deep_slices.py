@@ -37,7 +37,6 @@ from __future__ import annotations
 import math
 
 import torch
-import torch.autograd.forward_ad as fwAD
 from torch import Tensor
 from torch import nn
 
@@ -123,13 +122,10 @@ class SliceLaw:
 
 def _value_and_slope(fn, x: Tensor) -> tuple[Tensor, Tensor]:
     """Valeur et dérivée d'une fonction élément par élément, détachées : la dérivée est celle de la loi réellement employée."""
-    # Derivee en mode direct, sans graphe : la retropropagation locale parcourait a chaque appel le graphe des parametres du champ
-    # spatial et coutait 97 % du temps du sol a tranches (23 ms par appel sur 10 troncons, 2026-12-02).
-    with torch.no_grad(), fwAD.dual_level():
-        y = fn(fwAD.make_dual(x.detach(), torch.ones_like(x)))
-        value, slope = fwAD.unpack_dual(y)
-    if slope is None:
-        slope = torch.zeros_like(value)
+    # Derivee en mode direct (torch.func.jvp), sans graphe et compilable : la retropropagation locale parcourait a chaque appel le graphe
+    # des parametres du champ spatial et coutait 97 % du temps du sol a tranches (23 ms par appel sur 10 troncons, 2026-12-02, R705).
+    with torch.no_grad():
+        value, slope = torch.func.jvp(fn, (x.detach(),), (torch.ones_like(x),))
     # Une branche ecartee par torch.where garde sa derivee partielle : pente nulle fois derivee infinie (conductivite a la saturation) donne nan,
     # que la retropropagation masquait en zero. La derivee vraie y est nulle, la loi etant constante au-dela de la saturation.
     return value.detach(), torch.nan_to_num(slope.detach(), nan=0.0)
@@ -348,6 +344,8 @@ class DeepSliceSoil(nn.Module):
             F = torch.cat([f1[:, None], fs], 1)
             return F, M, lat, dlat
 
+        if settings.get("column.compile_slices"):
+            linearize = torch.compile(linearize, dynamic=False)
         scheme = settings.get("column.slices_saturation_scheme")
         if scheme not in ("linear", "newton"):
             raise ValueError(f"column.slices_saturation_scheme inconnu : {scheme!r} (attendu linear ou newton)")
