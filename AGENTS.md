@@ -17,6 +17,7 @@ Règle d'Essi, répétée des dizaines de fois et ignorée autant (2026-10-02). 
 - Un entraînement ne sert qu'à la DERNIÈRE question : l'optimiseur atteint-il ce que la perte préfère. Jamais à découvrir ce qu'une passe avant ou une sonde dit en minutes.
 - Avant de lancer quoi que ce soit de plus de dix minutes, écrire en une phrase ce qu'aucun test rapide ne peut dire et que celui-là dira. Si la phrase n'existe pas, ne pas lancer.
 - Préférer les longs calculs la nuit et les tests rapides le jour. Mais un calcul qui bloque la suite part tout de suite, même en journée : attendre 16 h 30 les bras croisés est stupide, et une carte libre ne reste jamais inactive (Essi, 2026-11-20).
+- Avant CHAQUE lancement, écrire trois lignes (Essi, 2026-12-02, après trois relances en une heure d'un même test) : (1) quelle ligne du journal répond à la question, et à quelle minute ; si la réponse n'arrive qu'à la fin d'une époque ou d'une passe, ajouter d'abord le moyen de la lire plus tôt ; (2) quelles étapes coûteuses la recette déclenche (mise à l'équilibre, sensibilité de départ, itérations de Newton, gradient propagé, diagnostics) et si chacune sert la question ; (3) la durée attendue, tirée d'une mesure et non d'une impression ; sans mesure, le premier test sert à l'obtenir. Un test de coût s'arrête de lui-même après quelques blocs (`trainer.max_blocks`, avec `trainer.block_timing` pour la durée, la mémoire et la perte de chaque bloc), sur Ubuntu ou le poste, jamais en file sur Narval.
 
 ## What is meandre?
 
