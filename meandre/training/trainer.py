@@ -2054,6 +2054,10 @@ class Trainer:
             for k, v in comps.items():
                 all_components[k] = all_components.get(k, 0.0) + float(v.detach()) * weight
             n_chunks += 1
+            if settings.get("trainer.block_timing"):
+                # Duree et pic de memoire de la carte de chaque bloc (trainer.block_timing) : mesure rapide du cout sans attendre la fin de l'epoque.
+                _peak = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
+                print(f"[bloc] {n_chunks} : {_time.perf_counter() - _t_block:.1f} s, pic de memoire {_peak:.2f} Go, perte {float(loss_chunk.detach()):.4f}", flush=True)
             _t_block = _time.perf_counter()
 
             if _prop is not None:
