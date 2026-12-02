@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 642 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 643 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -644,3 +644,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R701 |  | OUVERT | routage | Audit physique du 2026-12-01, partie E
 - R702 |  | MESURÉ | perte | Passe sans entraînement de la recette de l'audit réunie (A à E, Saint-Laurent sud-ouest, 1er décembre)
 - R703 |  | ÉTABLI | sol | Bilan d'eau de la colonne au pilote
+- R704 | 2026-12-02 | ÉTABLI | sol | Création d'eau des deux groupes de R702
