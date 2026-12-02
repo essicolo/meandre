@@ -17,6 +17,8 @@ Approximations. (1) À l'entraînement, J est porté à travers des poids qui ch
 from __future__ import annotations
 
 import torch
+
+from meandre.utils import settings
 from torch import Tensor
 
 from meandre.training.equilibrium_gradient import SliceLeaves, expanded_names, leaf_state, node_jacobians, split_fields
@@ -91,7 +93,7 @@ class PropagatedSensitivity:
                 self.stats["continuity"] = float("inf")
         self._previous_end = [e.detach().clone() for e in ends]
         if self.params.requires_grad:
-            self.A, self.B, self.passing = node_jacobians(ends, starts, self.params, retain_graph=True)
+            self.A, self.B, self.passing = node_jacobians(ends, starts, self.params, retain_graph=True, batched=bool(settings.get("trainer.propagated_state_gradient_batched")))
         else:
             n, P = self.params.shape
             self.A = torch.zeros(n, len(self.fields), len(self.fields), dtype=self.params.dtype, device=self.params.device)

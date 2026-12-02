@@ -14,7 +14,7 @@ import torch
 from torch import Tensor
 
 
-def node_jacobians(ends: list[Tensor], starts: list[Tensor], params: Tensor, retain_graph: bool = False) -> tuple[Tensor, Tensor, list[bool]]:
+def node_jacobians(ends: list[Tensor], starts: list[Tensor], params: Tensor, retain_graph: bool = False, batched: bool = False) -> tuple[Tensor, Tensor, list[bool]]:
     """Jacobiennes par tronçon de l'état de fin de cycle.
 
     `ends[j]` (n,) est l'état j en fin de cycle, calculé avec graphe depuis les feuilles `starts[i]` (n,) et `params` (n, P). Rend A (n, m, m) avec A[:, j, i] = ∂ends_j/∂starts_i, B (n, m, P) avec B[:, j] = ∂ends_j/∂params, et, par état, s'il ne fait que traverser le cycle (fin identique au départ : stock sans dynamique, dont l'équilibre n'est pas défini) ; un tel état reçoit A et B nuls.
@@ -26,6 +26,20 @@ def node_jacobians(ends: list[Tensor], starts: list[Tensor], params: Tensor, ret
     B = torch.zeros(n, m, params.shape[1], dtype=params.dtype, device=params.device)
     passing = [ends[j] is starts[j] or not ends[j].requires_grad for j in range(m)]
     active = [j for j in range(m) if not passing[j]]
+    if batched and len(active) > 1:
+        # Une seule retropropagation vectorisee sur les etats (is_grads_batched) : la carte graphique est limitee par le lancement des
+        # noyaux, non par le calcul, et m retropropagations successives coutaient 80 % du temps d'un bloc du sol a tranches (2026-12-02).
+        k = len(active)
+        outs = [ends[j] for j in active]
+        grad_outputs = [torch.zeros(k, *ends[j].shape, dtype=ends[j].dtype, device=ends[j].device).index_fill_(0, torch.tensor([c], device=ends[j].device), 1.0) for c, j in enumerate(active)]
+        grads = torch.autograd.grad(outs, list(starts) + [params], grad_outputs=grad_outputs, retain_graph=retain_graph, allow_unused=True, is_grads_batched=True)
+        for c, j in enumerate(active):
+            for i in range(m):
+                if grads[i] is not None:
+                    A[:, j, i] = grads[i][c].to(A.dtype)
+            if grads[m] is not None:
+                B[:, j] = grads[m][c].to(B.dtype)
+        return A, B, passing
     for count, j in enumerate(active):
         grads = torch.autograd.grad(ends[j].sum(), list(starts) + [params], retain_graph=retain_graph or count < len(active) - 1, allow_unused=True)
         for i in range(m):
