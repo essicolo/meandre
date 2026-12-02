@@ -204,6 +204,19 @@ def withdraw_from_layer3(theta3, theta_r3, z3, fsa, withdrawal_mm, on_reach_area
     return theta3 + taken / z3_mm, taken
 
 
+def saturated_below_bed(slices, z1, z2, z3, bed_depth, thetas):
+    """Teneurs de depart des tranches saturees sous le lit de la riviere (column.cold_start_saturated_below_bed, 2026-12-01).
+    Sous le lit, l'eau ne s'ecoule pas vers le troncon et la base est fermee : a l'equilibre, cette partie du profil est saturee. Partir
+    de 0,9 de la porosite obligeait la mise a l'equilibre a la remplir par la seule percolation, plus de 50 cycles annuels au Saint-Laurent
+    sud-ouest. La part de chaque tranche situee sous le lit (profondeur sous la surface) prend la teneur a saturation ; le reste garde la sienne."""
+    n = slices.shape[1]
+    dz = (z2 + z3) / n
+    i = torch.arange(n, device=slices.device, dtype=slices.dtype)
+    top = torch.as_tensor(z1, dtype=slices.dtype, device=slices.device).reshape(-1, 1) + i[None, :] * dz[:, None]
+    share = torch.clamp((top + dz[:, None] - bed_depth[:, None]) / torch.clamp(dz[:, None], min=1e-9), 0.0, 1.0)
+    return slices * (1.0 - share) + thetas[:, None] * share
+
+
 def bedrock_depth_with_floor(depth, minimum):
     """Profondeur du profil au-dessus du roc bornée par column.bedrock_depth_min_m (2026-12-01) : la carte moyennée sur un tronçon
     descend à 1 cm sur le roc affleurant, où les tranches deviennent des lamelles et le pas implicite singulier. None : inchangée."""
@@ -1068,7 +1081,14 @@ class HydrotelColumn(nn.Module):
         _z2, _z3 = pso["z2"], pso["z3"]
         _sl = state.slices
         if _sl is None or _sl.shape != (state.theta2.shape[0], self.deep_slices):
-            return slices_from_layers(state.theta2, state.theta3, _z2, _z3, self.deep_slices)
+            _sl = slices_from_layers(state.theta2, state.theta3, _z2, _z3, self.deep_slices)
+            if getattr(state, "cold", False) and settings.get("column.cold_start_saturated_below_bed") and pso.get("river_bed_depth_m") is not None:
+                _before = float(_sl.mean())
+                _sl = saturated_below_bed(_sl, pso["z1"], _z2, _z3, pso["river_bed_depth_m"], pso["thetas3"])
+                print(f"[depart] tranches saturees sous le lit : teneur moyenne des tranches {_before:.3f} -> {float(_sl.mean()):.3f}", flush=True)
+            elif settings.get("column.cold_start_saturated_below_bed"):
+                print(f"[depart] tranches construites sans saturation sous le lit (etat a froid : {getattr(state, 'cold', 'absent')}, lit : {pso.get('river_bed_depth_m') is not None})", flush=True)
+            return _sl
         _w2, _w3, _dz = overlap_weights(_z2, _z3, self.deep_slices)
         _m2, _m3 = layers_from_slices(_sl, _z2, _z3)
         return _sl + ((state.theta2 - _m2)[:, None] * _w2 + (state.theta3 - _m3)[:, None] * _w3) / _dz[:, None]
