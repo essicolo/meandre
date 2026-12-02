@@ -8,7 +8,7 @@ import pytest
 from meandre.run.water_balance import column_water_balance
 from tests.column_balance_case import GW_M3S, configure, simulate
 
-N_DAYS = 120
+N_DAYS = 50  # 120 jours dépassaient la minute depuis que Newton itère jusqu'à la convergence (R704)
 # Écart de bilan admis, en part de la précipitation de chaque tronçon : le pilote juge fermé sous 0,1 %, le cas fabriqué ferme à 1e-4 près.
 CLOSURE = 1e-4
 

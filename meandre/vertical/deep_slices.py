@@ -353,6 +353,10 @@ class DeepSliceSoil(nn.Module):
         n_newton = int(settings.get("column.slices_newton_iterations")) if scheme == "newton" else 0
         if scheme == "newton" and n_newton < 1:
             raise ValueError("column.slices_newton_iterations doit valoir au moins 1 sous column.slices_saturation_scheme = 'newton'")
+        # Arret sur la convergence (column.slices_newton_tolerance, R704) ; absent, nombre fixe d'iterations.
+        newton_tol = settings.get("column.slices_newton_tolerance") if n_newton else None
+        if newton_tol is not None and not float(newton_tol) > 0.0:
+            raise ValueError(f"column.slices_newton_tolerance doit etre positive : {newton_tol}")
         law_sat = SliceLaw(law.kind, p["thetas3"], p["theta_r3"], p["vg_alpha3"], p["vg_n3"], p["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"), pressured_at_saturation=True) if n_newton else law
         ths_all = torch.cat([ths1[:, None], law.thetas.expand(-1, n)], 1)
 
@@ -389,7 +393,10 @@ class DeepSliceSoil(nn.Module):
                     for _it in range(n_newton):
                         F_, M_, _, _ = linearize(x[:, 0], x[:, 1:], law_sat)
                         x_new = x + torch.linalg.solve(M_, (F_ * dt - (x - x0))[:, :, None])[:, :, 0]
+                        x_prev = x
                         x = torch.where((x < ths_all) & (x_new > ths_all), ths_all, x_new)
+                        if newton_tol is not None and float((x - x_prev).abs().max()) < float(newton_tol):
+                            break
                 F, M, lat, dlat = linearize(x[:, 0], x[:, 1:], law_sat)
                 d = torch.linalg.solve(M, (F * dt - (x - torch.cat([t1[:, None], s], 1)))[:, :, None])[:, :, 0]
                 t1 = x[:, 0] + d[:, 0]

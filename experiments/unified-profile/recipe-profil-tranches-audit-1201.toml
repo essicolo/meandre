@@ -61,6 +61,8 @@ vg_texture_table = "experiments/unified-profile/carsel-parrish-1988.csv" # Carse
 # Reglages de la colonne verticale, declares dans meandre/utils/settings.py.
 n_substeps = 64 # sous-pas du sol par jour ; 64 suffisent sous le schema de Newton (le pas lineaire en demandait 128 sur les sols a alpha eleve)
 slices_saturation_scheme = "newton" # pas implicite du sol a tranches resolu par Newton, residu sur la teneur en eau (forme mixte de Celia et al. 1990), itere arrete a la saturation et jacobienne prise du cote sous pression (Forsyth et al. 1995) ; une iteration (column.slices_newton_iterations, defaut) ; stable a 32 et 64 sous-pas sur sable, loam sableux, loam et argile (banc tests/test_slices_saturation.py du 2026-11-30)
+slices_newton_iterations = 10 # au plus dix iterations de Newton par sous-pas, arretees par column.slices_newton_tolerance (R704)
+slices_newton_tolerance = 1e-6 # Newton itere jusqu'a ce que la teneur en eau varie de moins de 1e-6 d'une iteration a l'autre : une seule iteration creait de l'eau sur les sables a forte conductivite (pente forte et lit sous le roc, ou plat a lit peu profond), 12 a 17 % de la pluie au Saint-Laurent sud-ouest (R702) ; bancs tests/test_slices_water_creation.py, cout du sol 1,3 fois celui d'une iteration
 semi_implicit_soil = true # schema lineairement implicite du sol : gradient borne, graines reproductibles
 penman_snow = true # couvert nival dans Penman (R265)
 transpiration_soil_temp_ref = 1.0 # transpiration freinee par le sol froid, echelle 1 degre (R264)
