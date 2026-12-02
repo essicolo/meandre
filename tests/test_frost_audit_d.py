@@ -222,3 +222,32 @@ def test_impermeable_shape_sets_the_frozen_runoff(frost_settings):
     finally:
         settings.override("column.frozen_impermeable_shape", saved, force=True)
     assert runoff_steep < runoff_default
+
+
+@pytest.mark.parametrize("air_c", [4.0, 4.0001, 6.0])
+def test_latent_conduction_gradient_survives_single_precision(frost_settings, air_c):
+    """En simple précision (celle de l'entraînement), la sensibilité du profil à la diffusivité, α ∂T/∂α en °C, égale celle de la double précision à 0,01 °C près.
+
+    La capacité de la méthode de la corde, (h(T) − h_veille) / (T − T_veille), divisait l'arrondi de l'enthalpie par un pas de quelques
+    1e-7 °C : la dérivée variait comme l'arrondi sur le carré du pas, et la diffusivité du gel recevait le plus grand gradient du champ
+    sur un sol qui ne gèle pas (2026-12-02). Le profil, lui, était juste. Pire cas : un sol en équilibre avec l'air, pas presque nuls.
+    """
+    settings.override("column.frost_scheme", "conduction", force=True)
+    settings.override("column.frost_latent_heat", True, force=True)
+    settings.override("column.frost_latent_range_c", 1.0, force=True)
+
+    def gradient(dtype):
+        alpha = torch.full((3,), 1.6e-7, dtype=dtype, requires_grad=True)
+        frost = Rankinen()
+        n_depth = n_intervalles(2.0, DZ)
+        profile = torch.full((3, n_depth), 4.0, dtype=dtype)
+        water = torch.full((3, n_depth), 0.3, dtype=dtype)
+        air = torch.full((3,), air_c, dtype=dtype)
+        snow = torch.tensor([0.0, 0.1, 0.3], dtype=dtype)
+        for _ in range(5):
+            profile, _ = frost(air, air, snow, profile, 0.15, 0.7, 1.15, alpha=alpha, fs=torch.full((3,), 2.35, dtype=dtype), water_content=water)
+        profile.sum().backward()
+        return (alpha * alpha.grad).detach().double()
+
+    g32, g64 = gradient(torch.float32), gradient(torch.float64)
+    assert float((g32 - g64).abs().max()) <= 1e-2

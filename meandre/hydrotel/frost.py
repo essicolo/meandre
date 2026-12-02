@@ -208,6 +208,10 @@ class Rankinen(torch.nn.Module):
             moved = step.abs() > 1e-9
             chord = (enthalpy(new) - h_old) / torch.where(moved, step, torch.ones_like(step))
             capacity = torch.where(moved, chord, capacity)
+        # Capacite detachee : c'est une linearisation, comme la jacobienne du Newton des tranches ; le pas final garde le gradient du
+        # schema implicite. Sa derivee divisait l'arrondi de l'enthalpie par le carre d'un pas de quelques 1e-7 degres en simple precision
+        # (sol en equilibre avec l'air) : gradient de la diffusivite du gel de -80 sur un debit qu'elle ne change pas (2026-12-02).
+        capacity = capacity.detach()
         new = self._thomas(tair, w, r, r_deep, t_deep, old, capacity)[:, 1:]
         # Enthalpie conservée par le pas, puis température tirée de h⁻¹, linéaire par morceaux.
         h_new = h_old + capacity * (new - old)
