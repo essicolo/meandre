@@ -37,6 +37,7 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.autograd.forward_ad as fwAD
 from torch import Tensor
 from torch import nn
 
@@ -122,16 +123,16 @@ class SliceLaw:
 
 def _value_and_slope(fn, x: Tensor) -> tuple[Tensor, Tensor]:
     """Valeur et dérivée d'une fonction élément par élément, détachées : la dérivée est celle de la loi réellement employée."""
-    # Crochets neutres : sous le recalcul par segments (compute.gradient_segments), les crochets du recalcul interceptent
-    # toutes les grandeurs gardees ; sans eux, ce petit gradient local declenche le recalcul de segments entiers et les garde
-    # en memoire (51 Go contre 2,1 Go pour le sol a trois couches au Saint-Laurent sud-ouest, 2026-11-30).
-    with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: t):
-        xd = x.detach().requires_grad_(True)
-        y = fn(xd)
-        g, = torch.autograd.grad(y.sum(), xd, allow_unused=True)
-    if g is None:
-        g = torch.zeros_like(xd)
-    return y.detach(), g.detach()
+    # Derivee en mode direct, sans graphe : la retropropagation locale parcourait a chaque appel le graphe des parametres du champ
+    # spatial et coutait 97 % du temps du sol a tranches (23 ms par appel sur 10 troncons, 2026-12-02).
+    with torch.no_grad(), fwAD.dual_level():
+        y = fn(fwAD.make_dual(x.detach(), torch.ones_like(x)))
+        value, slope = fwAD.unpack_dual(y)
+    if slope is None:
+        slope = torch.zeros_like(value)
+    # Une branche ecartee par torch.where garde sa derivee partielle : pente nulle fois derivee infinie (conductivite a la saturation) donne nan,
+    # que la retropropagation masquait en zero. La derivee vraie y est nulle, la loi etant constante au-dela de la saturation.
+    return value.detach(), torch.nan_to_num(slope.detach(), nan=0.0)
 
 
 def _interface(ka: Tensor, kb: Tensor, rule: str) -> tuple[Tensor, Tensor, Tensor]:
