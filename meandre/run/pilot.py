@@ -1943,6 +1943,9 @@ if os.environ.get("ETL_BILAN", "0") == "1":
               f"({100*np.nanmean(_rel):+.2f} % de la precipitation)")
         print(f"        par noeud : q10 {100*np.nanpercentile(_rel,10):+.2f} % | "
               f"med {100*np.nanmedian(_rel):+.2f} % | q90 {100*np.nanpercentile(_rel,90):+.2f} %")
+        # Troncons dont l'erreur est la plus forte en valeur absolue : indice local, erreur (mm et %), fraction de sol, termes principaux.
+        _worst = np.argsort(-np.abs(np.nan_to_num(_err)))[:10]
+        print("        troncons de plus forte erreur (indice : mm, % de la pluie, fsa, ETR, production, variation de stock) : " + " ; ".join(f"{int(i)} : {_err[i]:+.0f}, {100*_rel[i]:+.2f} %, {_fsa[i]:.2f}, {_terms['ETR'][i]:.0f}, {_terms['production'][i]:.0f}, {_dS[i]:+.0f}" for i in _worst))
         # BILAN MENSUEL (2026-10-08) : ou va la pluie de chaque mois, moyenne du domaine, en
         # mm par mois et par an. Pose pour la Monteregie : l'ete simule a moitie vide avec un
         # volume annuel juste, il faut savoir quel reservoir retient l'eau de juillet (R329).
