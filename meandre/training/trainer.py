@@ -2058,6 +2058,11 @@ class Trainer:
                 # Duree et pic de memoire de la carte de chaque bloc (trainer.block_timing) : mesure rapide du cout sans attendre la fin de l'epoque.
                 _peak = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
                 print(f"[bloc] {n_chunks} : {_time.perf_counter() - _t_block:.1f} s, pic de memoire {_peak:.2f} Go, perte {float(loss_chunk.detach()):.4f}", flush=True)
+            _max_blocks = int(settings.get("trainer.max_blocks") or 0)
+            if _max_blocks > 0 and n_chunks >= _max_blocks:
+                # Test de cout (trainer.max_blocks) : arret volontaire apres quelques blocs, sans evaluation ni point de reprise.
+                print(f"[bloc] arret apres {n_chunks} blocs (trainer.max_blocks)", flush=True)
+                raise SystemExit(0)
             _t_block = _time.perf_counter()
 
             if _prop is not None:
