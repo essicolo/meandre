@@ -1061,6 +1061,8 @@ class HydrotelColumn(nn.Module):
             return
         aux = self.init_state(n, theta_init=(0.0, 0.0, 0.0), device=dev, dtype=dt)
         aux.theta1, aux.theta2, aux.theta3 = init_state.theta1, init_state.theta2, init_state.theta3
+        # Depart a froid : lu par _reconciled_slices pour le depart sature sous le lit (column.cold_start_saturated_below_bed).
+        aux.cold = bool(getattr(init_state, "cold", False))
         # volume initial du milieu humide depuis le territorial si dispo (sinon 0)
         wv0 = territorial.get_physical("wet_vol_init_raw")
         if wv0 is not None:
