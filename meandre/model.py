@@ -481,6 +481,10 @@ class HydroModel(nn.Module):
             # Gradient de l'equilibre (trainer.equilibrium_gradient) : etat, etat interne des modules et cycle, pour rejouer le cycle avec graphe.
             from meandre.training.selection_years import capture
             self.equilibrium_point = dict(capture(self, state, 0, continue_state=True), cycle=cycle)
+        if change is not None and not converged:
+            # Troncons qui varient le plus au dernier cycle : indice dans le domaine et variation (mm), pour trouver ce qui ne converge pas.
+            _top = torch.topk(change.detach().flatten(), k=min(5, change.numel()))
+            print("[equilibre] troncons les plus lents (indice : mm au dernier cycle) : " + ", ".join(f"{int(i)} : {float(v):.1f}" for v, i in zip(_top.values, _top.indices)), flush=True)
         print(f"[equilibre] depart a l'equilibre : {n_cycles} cycles de {days} jours, {'atteint' if converged else 'NON ATTEINT'} ; variation de l'eau du sol au dernier cycle {float(change.mean()) if change is not None else float('nan'):.2f} mm en moyenne, {float(change.max()) if change is not None else float('nan'):.1f} mm au plus ; eau du sol moyenne {float(first.mean()):.0f} mm apres le premier cycle, {float(previous.mean()):.0f} mm au dernier", flush=True)
         return state.detach()
 
