@@ -1,0 +1,49 @@
+"""Gradient entre blocs par parcours à rebours (`trainer.reverse_adjoint`, 2026-12-03).
+
+Motif. L'état du sol passe d'un bloc au suivant, et le gradient d'un bloc doit savoir ce que son état final change aux blocs d'après. La sensibilité propagée (propagated_gradient.py) le calcule vers l'avant, au prix d'une rétropropagation par état du sol et par bloc : dix sous le sol à six tranches, 80 % du temps d'un bloc.
+
+Remède. Les blocs se parcourent du dernier au premier. Le bloc k part de l'état enregistré par une passe sans gradient ; sa perte reçoit en plus λ_{k+1} · S_fin, où λ_{k+1} est le gradient de la perte des blocs suivants par rapport à leur état d'entrée. Une seule rétropropagation donne le gradient des paramètres et λ_k, celui de l'état d'entrée du bloc k. À poids figés, la somme des blocs est le gradient exact de la série pour les états déclarés ; à l'entraînement, les états enregistrés ont au plus une époque de retard sur les poids.
+"""
+from __future__ import annotations
+
+import torch
+from torch import Tensor
+
+from meandre.training.equilibrium_gradient import SliceLeaves, leaf_state, split_fields
+
+
+class ReverseAdjoint:
+    """λ (n, m) du bloc traité au bloc précédent, dans l'ordre des états déclarés puis des tranches."""
+
+    def __init__(self, fields: list[str]):
+        self.hydro_fields, self.with_slices = split_fields(list(fields))
+        self.adjoint: list[Tensor] | None = None
+        self._starts: list[Tensor] | None = None
+        self._slices: SliceLeaves | None = None
+        self.non_finite = 0
+
+    def begin_block(self, model, state):
+        """État d'entrée du bloc en feuilles ; les tranches le deviennent par le crochet de la colonne."""
+        state = leaf_state(state, self.hydro_fields)
+        self._starts = [getattr(state, f) for f in self.hydro_fields]
+        self._slices = SliceLeaves(model.vertical_column) if self.with_slices else None
+        return state
+
+    def future_loss(self, end_state) -> Tensor | float:
+        """λ · S_fin : effet de l'état final de ce bloc sur la perte des blocs suivants, à ajouter à la perte du bloc avant sa rétropropagation."""
+        ends = [getattr(end_state, f) for f in self.hydro_fields]
+        if self._slices is not None:
+            ends += self._slices.ends()
+            self._slices.release()
+        if self.adjoint is None:
+            return 0.0
+        return sum((a * e.to(a.dtype)).sum() for a, e in zip(self.adjoint, ends) if e.requires_grad)
+
+    def collect(self) -> None:
+        """Après la rétropropagation : le gradient déposé sur l'état d'entrée devient λ du bloc précédent ; un tronçon non fini repart de zéro."""
+        starts = self._starts + (self._slices.starts() if self._slices is not None else [])
+        g = [s.grad if s.grad is not None else torch.zeros_like(s) for s in starts]
+        bad = ~torch.stack([torch.isfinite(x) for x in g]).all(0)
+        self.non_finite += int(bad.sum())
+        self.adjoint = [torch.where(bad, torch.zeros_like(x), x).detach() for x in g]
+        self._starts = self._slices = None

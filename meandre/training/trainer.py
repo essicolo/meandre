@@ -1245,7 +1245,39 @@ class Trainer:
             _g = torch.Generator().manual_seed(int(getattr(self, "_cur_epoch", 0)))
             _first_offset = int(torch.randint(0, chunk, (1,), generator=_g).item())
 
-        if _primer:
+        # PARCOURS A REBOURS (trainer.reverse_adjoint, 2026-12-03) : etat de chaque debut de bloc, enregistre par une passe sans gradient.
+        _adj, _rev_blocks, _rev_end = None, [], None
+        if settings.get("trainer.reverse_adjoint"):
+            if _prop_grad or _eq_grad:
+                raise ValueError("trainer.reverse_adjoint exclut trainer.propagated_state_gradient et trainer.equilibrium_gradient")
+            _ordered = [k_ for k_ in ("w_et", "w_tws", "w_snow", "w_swe_mass", "w_tws_clim") if float(getattr(self.loss_fn, k_, 0.0) or 0.0) > 0]
+            if _ordered:
+                raise ValueError(f"trainer.reverse_adjoint : les termes {_ordered} accumulent leur reference dans l'ordre des jours et ne se parcourent pas a rebours")
+            from meandre.training.reverse_adjoint import ReverseAdjoint
+            from meandre.training.selection_years import capture as _capture
+            _adj = ReverseAdjoint([f.strip() for f in settings.get("trainer.propagated_state_gradient_states").split(",") if f.strip()])
+            _a, _q_pre, _st = data.train_slice.start, [], initial_state
+            while _a < data.train_slice.stop:
+                if _anchored_ends is not None:
+                    _b = _anchored_ends[len(_rev_blocks)]
+                else:
+                    _b = min(_a + chunk + (_first_offset if not _rev_blocks else 0), data.train_slice.stop)
+                    if 0 < data.train_slice.stop - _b < self.config.chunk_merge_days:
+                        _b = data.train_slice.stop
+                _go = len(_rev_blocks) > 0 or _spinup_has_run
+                _rev_blocks.append((_a, _b, _capture(self.model, _st, _a, continue_state=_go)))
+                with torch.no_grad():
+                    _qp, _st = self.model.simulate(forcing=data.forcing[slice(_a, _b)], initial_state=_st, graph=data.graph, node_coords=data.node_coords, territorial=data.territorial, withdrawals=data.withdrawals.slice(_a, _b), day_of_year=data.day_of_year[slice(_a, _b)], continue_state=_go)[:2]
+                _st = _st.detach()
+                _q_pre.append(_qp[:, data.station_mask].detach())
+                _a = _b
+            _rev_end = _capture(self.model, _st, _a, continue_state=True)
+            _pre_s, _pre_o = torch.cat(_q_pre), data.q_obs[:data.train_slice.stop - data.train_slice.start].detach()
+            _primer = True
+            print(f"[rebours] {len(_rev_blocks)} blocs photographies en {_time.perf_counter() - _t_block:.0f} s, {sum(b_[2]['device_bytes'] for b_ in _rev_blocks) / 1e6:.0f} Mo d'etat", flush=True)
+            _t_block = _time.perf_counter()
+        _rev_total = len(_rev_blocks)
+        if _primer and _adj is None:
             _col = getattr(self.model, "vertical_column", None)
             _aux0 = getattr(_col, "_aux", None)
             _lac0 = getattr(self.model, "_lake_storage_end", None)
@@ -1269,8 +1301,18 @@ class Trainer:
             if _lac0 is not None:
                 self.model._lake_storage_end = _lac0
 
-        while t_start < data.train_slice.stop:
-            if _single_block:
+        while (_rev_blocks if _adj is not None else t_start < data.train_slice.stop):
+            # Rang chronologique du bloc : celui du parcours, sauf a rebours.
+            _rank = n_chunks
+            if _adj is not None:
+                from meandre.training.selection_years import _onload
+                _rank = len(_rev_blocks) - 1
+                t_start, _rev_stop, _photo = _rev_blocks.pop()
+                self.model._restore_attributes([(m_, {k_: _onload(v_) for k_, v_ in d_.items()}) for m_, d_ in _photo["attributes"]])
+                state, obs_offset = _photo["state"], t_start - data.train_slice.start
+            if _adj is not None:
+                t_end = _rev_stop
+            elif _single_block:
                 t_end = data.train_slice.stop
             elif _anchored_ends is not None:
                 t_end = _anchored_ends[n_chunks]
@@ -1322,6 +1364,8 @@ class Trainer:
             if _prop is not None:
                 # Etat d'entree en feuille et sorties du champ capturees : A_k, B_k et g_k se lisent sur le graphe du bloc.
                 state = _prop.begin_block(self.model, state)
+            if _adj is not None:
+                state = _adj.begin_block(self.model, state)
             with torch.amp.autocast("cuda", dtype=self._amp_dtype, enabled=self._use_amp):
                 _sim_out = self.model.simulate(
                     forcing=data.forcing[sl],
@@ -1332,7 +1376,7 @@ class Trainer:
                     withdrawals=data.withdrawals.slice(sl.start, sl.stop),
                     day_of_year=data.day_of_year[sl],
                     # Sous la sensibilite propagee, aucune coupure dans le bloc : elle couperait A_k.
-                    tbptt_steps=0 if _prop is not None else self.config.tbptt_steps,
+                    tbptt_steps=0 if _prop is not None or _adj is not None else self.config.tbptt_steps,
                     return_diagnostics=_need_diag,
                     # Les blocs suivants POURSUIVENT la simulation : le manteau neigeux,
                     # le profil de gel, le milieu humide et le stockage des lacs vivent
@@ -1343,12 +1387,14 @@ class Trainer:
                     # tourner : sans cela le manteau spinne etait jete au passage, le
                     # premier hiver de chaque epoque etait faux et le premier bloc
                     # rendait des gradients NaN en janvier (2026-09-04).
-                    continue_state=(n_chunks > 0 or _spinup_has_run),
+                    continue_state=(_rank > 0 or _spinup_has_run),
                 )
                 if _need_diag:
                     Q_chunk, state_out, _diag_chunk = _sim_out
                 else:
                     Q_chunk, state_out = _sim_out
+                # Effet de l'etat final sur la perte des blocs suivants, deja parcourus.
+                _future = _adj.future_loss(state_out) if _adj is not None else None
                 if _prop is not None:
                     # A_k et B_k : m retropropagations de l'etat de fin de bloc, graphe garde pour la perte.
                     _prop.end_forward(self.model, state_out)
@@ -1356,7 +1402,7 @@ class Trainer:
                 # Burn-in: first chunk after spinup needs longer burn-in to
                 # stabilize state; subsequent chunks only need a short warm-up
                 # since state is propagated from the previous chunk.
-                burnin = min(self.config.burn_in_days, chunk_len // 4) if n_chunks > 0 else min(self.config.burn_in_first_days, chunk_len // 4)
+                burnin = min(self.config.burn_in_days, chunk_len // 4) if _rank > 0 else min(self.config.burn_in_first_days, chunk_len // 4)
                 q_obs_chunk = data.q_obs[obs_offset + burnin:obs_offset + chunk_len]
                 Q_chunk_loss = Q_chunk[burnin:]
                 # Parametres spatiaux du bloc, calcules a la demande par la tete de quantiles.
@@ -1916,7 +1962,9 @@ class Trainer:
                         print(f"[nan-debug] parametres a gradient non fini ({len(_names)}) : {_names[:15]}",
                               flush=True)
                 else:
-                    (loss_chunk * weight).backward()
+                    (loss_chunk * weight if _future is None else loss_chunk * weight + _future).backward()
+                if _adj is not None:
+                    _adj.collect()
                 if _eq_block:
                     self._equilibrium_correction(_eq_jac, state, data)
                 if _prop is not None:
@@ -2069,9 +2117,10 @@ class Trainer:
                 # J_{k+1} = A_k J_k + B_k, que le bloc ait fait un pas ou non : l'etat poursuit.
                 _prop.advance()
             # Detach state for next chunk (TBPTT across chunks)
-            state = state_out.detach()
-            obs_offset += chunk_len
-            t_start = t_end
+            if _adj is None:
+                state = state_out.detach()
+                obs_offset += chunk_len
+                t_start = t_end
 
             # Free chunk memory
             del Q_chunk, loss_chunk
@@ -2091,6 +2140,11 @@ class Trainer:
             _top = sorted(self._block_norms, key=lambda x: -x[1])[:3]
             print(f"[gradient] norme par bloc avant coupure : mediane {_nv[len(_nv) // 2]:.3g}, maximum {_nv[-1]:.3g} ; blocs les plus forts (premier jour, norme) : {_top}", flush=True)
 
+        if _rev_end is not None:
+            from meandre.training.selection_years import _onload
+            self.model._restore_attributes([(m_, {k_: _onload(v_) for k_, v_ in d_.items()}) for m_, d_ in _rev_end["attributes"]])
+            state = _rev_end["state"]
+            print(f"[rebours] {_rev_total} blocs ; {_adj.non_finite} troncon(s)-bloc a gradient d'etat non fini, remis a zero", flush=True)
         # Cache end-of-train state so _val_epoch can start from
         # the realistic state (after train period forward pass) instead of
         # re-simulating from spinup.  Saves ~50 min/epoch on GPU.
