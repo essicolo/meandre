@@ -90,6 +90,9 @@ FIELD_BOUNDS = {
     # limoneuse) a 15 1/m (sable), n de 1,1 a 3,0 (Carsel et Parrish 1988, tableau 2 ; les argiles a n = 1,09 sont bornees a 1,1).
     "vg_alpha_1": (0.5, 15.0, "log10"), "vg_n_1": (1.1, 3.0, "log10"),
     "vg_alpha_deep": (0.5, 15.0, "log10"), "vg_n_deep": (1.1, 3.0, "log10"),
+    # Facteur sur la profondeur du lit de la riviere sous la surface, par troncon (2026-12-03), sans dimension, en log10 ; centre 0,1, minimum
+    # de la perte au Saint-Laurent sud-ouest (R709). A 1, le lit est a la hauteur moyenne du versant au-dessus du drainage.
+    "river_bed_factor": (0.01, 1.0, "log10"),
 }
 # PLANCHER ET PLAFOND DE SECURITE des sorties centrees sur un prior (etape 3, 2026-10-26) : la
 # loi p = centre * exp(sigma * z) n'a pas de borne ; la penalite sur z tient le parametre pres
@@ -127,7 +130,7 @@ LEGACY_FIELD_ORDER = (
 # Centre (valeur pour une sortie brute nulle) et pente au centre des sorties log-normales,
 # repris des anciennes lois exp(0,3 x + log centre) pour que les points de reprise existants
 # rendent la meme valeur au voisinage du centre. Valeurs declarees dans [field_constraints].
-_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness") + VG_DIRECT_FIELDS
+_LOG_CENTER_FIELDS = ("K_sat_1", "K_sat_2", "K_sat_3", "k_gw", "krec", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness") + VG_DIRECT_FIELDS + ("river_bed_factor",)
 
 
 def _log_center(field_name: str) -> float:
@@ -299,8 +302,10 @@ class SpatialParams:
     vg_n_1: Tensor          # [1,1, 3,0] sans dimension, en log10
     vg_alpha_deep: Tensor   # [0,5, 15] 1/m, en log10
     vg_n_deep: Tensor       # [1,1, 3,0] sans dimension, en log10
+    # Facteur sur la profondeur du lit de la riviere (2026-12-03) ; lu si column.river_bed_learned est pose.
+    river_bed_factor: Tensor  # [0.01, 1] sans dimension, en log10
 
-    N_PARAMS: ClassVar[int] = 43
+    N_PARAMS: ClassVar[int] = 44
 
     @classmethod
     def from_tensor(cls, x: Tensor) -> "SpatialParams":
@@ -1108,7 +1113,7 @@ class SpatialFieldNetwork(nn.Module):
             # Un noeud a ancre NaN, un lac notamment, garde le parametre borne libre.
             constrained.append(torch.where(torch.isfinite(_a), _anc,
                                            bounded(cols[i], _kmusk()[0], _kmusk()[1]))); i += 1
-        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness") + VG_DIRECT_FIELDS:
+        for field_name in ("x_musk", "K_c", "Z2", "Z3", "krec", "diff_gel", "fs_neige", "dT_canopee_feu", "dT_canopee_conif", "k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness") + VG_DIRECT_FIELDS + ("river_bed_factor",):
             constrained.append(bound(field_name, cols[i])); i += 1
 
         sp = SpatialParams.from_tensor(torch.stack(constrained, dim=-1))
@@ -1320,6 +1325,9 @@ class SpatialFieldNetwork(nn.Module):
         # la differenciation entre troncons reste libre. Sans effet si column.bedrock_depth_table n'est pas pose.
         if settings.get("column.bedrock_depth_table") and getattr(params, "bedrock_depth_factor", None) is not None:
             loss = loss + (torch.log(params.bedrock_depth_factor).mean() ** 2) * wt("bedrock_depth_factor")
+        # Facteur du lit (2026-12-03) : moyenne du logarithme rappelee vers le centre declare ; la differenciation entre troncons reste libre.
+        if settings.get("column.river_bed_learned") and getattr(params, "river_bed_factor", None) is not None:
+            loss = loss + ((torch.log(params.river_bed_factor) - math.log(_log_center("river_bed_factor"))).mean() ** 2) * wt("river_bed_factor")
 
         # k_gw récession (log-espace)
         loss = loss + ((torch.log(params.k_gw + 1e-8).mean() - math.log(tg("k_gw", 0.02))) ** 2) * wt("k_gw")
