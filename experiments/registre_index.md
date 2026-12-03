@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 647 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 648 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -649,3 +649,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R706 | 2026-12-03 | ÉTABLI | sol | Au Saint-Laurent sud-ouest, la moyenne harmonique des conductivités entre couches coupe l'eau sous les 15 premiers centimètres du sol à six tranches
 - R707 | 2026-12-03 | MESURÉ | sol | Campagnes de paramètres du sol à six tranches
 - R708 | 2026-12-03 | MESURÉ | sol | La profondeur du lit de la rivière commande l'étiage du sol à six tranches, mais aucun réglage n'égale le modèle à trois couches en étiage et en crue à la fois
+- R709 | 2026-12-03 | MESURÉ | sol | Un lit dix fois moins profond que `hand_plus_channel` ramène la perte du sol à six tranches de 2,26 à 1,32 au Saint-Laurent sud-ouest, sans réentraînement
