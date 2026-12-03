@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 645 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 646 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -647,3 +647,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R704 | 2026-12-02 | ÉTABLI | sol | Création d'eau des deux groupes de R702
 - R705 | 2026-12-02 | ÉTABLI | neige-gel | La lenteur du sol à six tranches venait de la pente locale de K et ψ, et le gel à chaleur latente donnait un gradient faux à la diffusivité du gel
 - R706 | 2026-12-03 | ÉTABLI | sol | Au Saint-Laurent sud-ouest, la moyenne harmonique des conductivités entre couches coupe l'eau sous les 15 premiers centimètres du sol à six tranches
+- R707 | 2026-12-03 | MESURÉ | sol | Campagnes de paramètres du sol à six tranches
