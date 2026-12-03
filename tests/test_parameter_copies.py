@@ -19,3 +19,11 @@ def test_each_copy_gets_its_factors(tmp_path):
 def test_a_mismatch_stops():
     with pytest.raises(ValueError):
         node_multipliers(["K_c"], [[1.0]], [2, 2])
+
+
+def test_window_is_inclusive_of_both_dates():
+    import pandas as pd
+    from meandre.run.parameter_copies import window
+    times = pd.date_range("2000-01-01", "2024-12-31")
+    i, j = window(times, "2017-01-01", "2021-12-31")
+    assert str(times[i])[:10] == "2017-01-01" and str(times[j - 1])[:10] == "2021-12-31"

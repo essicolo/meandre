@@ -1403,6 +1403,18 @@ with torch.no_grad():
             forcing=FORCING, initial_state=HydroState.zeros(n_nodes, device=DEVICE),
             graph=td.graph, node_coords=td.node_coords, territorial=td.territorial,
             withdrawals=td.withdrawals, day_of_year=td.day_of_year, return_diagnostics=True)
+    elif os.environ.get("ETL_EVAL_FROM"):
+        # PASSE COURTE (2026-12-03) : ne simuler que de cette date a la fin de la tenue de cote. Le debut sert de rechauffement et le reste du
+        # debit, hors fenetre, vaut NaN. Elle remplace 25 ans par 5 pour des campagnes de parametres jugees sur trois ans.
+        from meandre.run.parameter_copies import window
+        _w0, _w1 = window(r["times"], os.environ["ETL_EVAL_FROM"], os.environ.get("ETL_HELDOUT", "2022-01-01,2024-12-31").split(",")[1].strip())
+        _fw = type(FORCING)(FORCING._host[_w0:_w1], FORCING._device) if hasattr(FORCING, "_host") else FORCING[_w0:_w1]
+        _qw, _ = model.simulate(forcing=_fw, initial_state=HydroState.zeros(n_nodes, device=DEVICE),
+                                graph=td.graph, node_coords=td.node_coords, territorial=td.territorial,
+                                withdrawals=td.withdrawals.slice(_w0, _w1), day_of_year=td.day_of_year[_w0:_w1])
+        Q = torch.full((len(r["times"]), _qw.shape[1]), float("nan"), dtype=_qw.dtype, device=_qw.device)
+        Q[_w0:_w1] = _qw
+        print(f"[etl] passe courte : {_w1 - _w0} jours simules au lieu de {len(r['times'])}")
     else:
         Q, _ = model.simulate(forcing=FORCING, initial_state=HydroState.zeros(n_nodes, device=DEVICE),
                               graph=td.graph, node_coords=td.node_coords, territorial=td.territorial,

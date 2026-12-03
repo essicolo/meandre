@@ -25,3 +25,14 @@ def node_multipliers(fields: list[str], factors: list[list[float]], sizes: list[
     table = torch.tensor(factors, dtype=torch.float32, device=device)
     counts = torch.tensor(sizes, device=device)
     return {name: torch.repeat_interleave(table[:, j], counts) for j, name in enumerate(fields)}
+
+
+def window(times, start: str, end: str) -> tuple[int, int]:
+    """Indices [début, fin) d'une passe qui ne simule que du jour `start` au jour `end`, dates comprises."""
+    import pandas as pd
+
+    t = pd.DatetimeIndex(times)
+    i, j = int(t.searchsorted(pd.Timestamp(start))), int(t.searchsorted(pd.Timestamp(end), side="right"))
+    if not 0 <= i < j <= len(t):
+        raise ValueError(f"fenetre vide : {start} a {end}")
+    return i, j
