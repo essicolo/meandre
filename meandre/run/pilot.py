@@ -1928,7 +1928,8 @@ for _m in range(1, 13):
     _k = _mo == _m
     if _k.sum() < 10:
         _rap.append(float("nan")); continue
-    _num = np.nansum(_qs_np[_k], 0); _den = np.clip(np.nansum(_qo_np[_k], 0), 1e-9, None)
+    # Memes jours des deux cotes : la simulation comptait aussi les jours sans mesure, ce qui gonflait le rapport (avril 1,5 au lieu de 1,26, 2026-12-03).
+    _num = np.nansum(np.where(np.isfinite(_qo_np[_k]), _qs_np[_k], np.nan), 0); _den = np.clip(np.nansum(_qo_np[_k], 0), 1e-9, None)
     _rap.append(float(np.nanmedian(_num / _den)))
 # ── AUDIT DE FERMETURE DU BILAN D'EAU (ETL_BILAN=1) ──────────────────────────
 # Le depot teste la conservation de masse du ROUTAGE mais PAS celle de la colonne
