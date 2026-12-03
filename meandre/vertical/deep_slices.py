@@ -137,7 +137,11 @@ def _interface(ka: Tensor, kb: Tensor, rule: str) -> tuple[Tensor, Tensor, Tenso
         s = torch.clamp(ka + kb, min=1e-30)
         return 2.0 * ka * kb / s, 2.0 * kb * kb / s ** 2, 2.0 * ka * ka / s ** 2
     if rule == "geometric":
-        k = torch.sqrt(torch.clamp(ka * kb, min=1e-60))
+        # Nulle des qu'une des deux l'est, comme dans bv3c2 : la racine a une derivee infinie en zero, et un plancher de 1e-60 vaut zero en simple
+        # precision ; une tranche seche rendait le gradient de tout le bloc non fini (2026-12-03, R706).
+        product = ka * kb
+        wet = product > 0.0
+        k = torch.where(wet, torch.sqrt(torch.where(wet, product, torch.ones_like(product))), torch.zeros_like(product))
         return k, 0.5 * k / torch.clamp(ka, min=1e-30), 0.5 * k / torch.clamp(kb, min=1e-30)
     if rule == "max":
         wa = (ka >= kb).to(ka.dtype)
