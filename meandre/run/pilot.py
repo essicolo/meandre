@@ -939,6 +939,9 @@ if os.environ.get("ETL_MULT_COPIES"):
     from meandre.run.parameter_copies import node_multipliers, read_copies
     _cp_fields, _cp_factors = read_copies(os.environ["ETL_MULT_COPIES"])
     _cp = node_multipliers(_cp_fields, _cp_factors, [int(_n) for _, _, _, _n in _territories()], device=DEVICE)
+    # La profondeur du lit n'est pas une sortie du champ : son facteur va a la colonne.
+    if "river_bed_depth" in _cp:
+        model.vertical_column.river_bed_factor = _cp.pop("river_bed_depth")
     model.spatial_encoder.multipliers = {**(getattr(model.spatial_encoder, "multipliers", None) or {}), **_cp}
     print(f"[etl] copies : {len(_cp_factors)} jeux de facteurs sur {_cp_fields}")
 if os.environ.get("MEANDRE_DUMP_CHAMPS"):

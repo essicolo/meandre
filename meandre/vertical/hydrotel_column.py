@@ -669,6 +669,10 @@ class HydrotelColumn(nn.Module):
         _bed_mode = settings.get("column.river_bed_depth")
         _hand = river_bed_hand_at(node_coords) if _bed_mode == "hand_plus_channel" else None
         _bed = _river_bed_depth(gp("area_km2_physical") if _bed_mode != "none" else None, hand_m=_hand)
+        # Facteur par troncon sur la profondeur du lit, pose par une campagne de parametres (meandre/run/parameter_copies.py) ; absent en usage normal.
+        _bed_factor = getattr(self, "river_bed_factor", None)
+        if _bed is not None and _bed_factor is not None:
+            _bed = _bed * _bed_factor.to(_bed)
         if _bed is not None:
             _bed = _bed.to(device=like.device, dtype=like.dtype)
             p_soil["river_bed_depth_m"] = _bed

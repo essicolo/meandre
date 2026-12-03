@@ -131,6 +131,29 @@ def _value_and_slope(fn, x: Tensor) -> tuple[Tensor, Tensor]:
     return value.detach(), torch.nan_to_num(slope.detach(), nan=0.0)
 
 
+def solve_small(m: Tensor, b: Tensor) -> Tensor:
+    """Résout m x = b, m (n, k, k) et b (n, k), par élimination de Gauss sans pivot, opération par opération donc compilable.
+
+    torch.linalg.solve passe par une routine générale à chaque appel : une moitié du temps d'une passe du sol à six tranches (2026-12-03). I − Δt A est proche de l'identité pour un sous-pas court ; sans pivot, la précision se contrôle sur le résidu (tests/test_slices_compact_solver.py).
+    """
+    k = m.shape[-1]
+    rows = [m[:, i] for i in range(k)]
+    rhs = [b[:, i] for i in range(k)]
+    for i in range(k):
+        pivot = 1.0 / rows[i][:, i]
+        for j in range(i + 1, k):
+            f = rows[j][:, i] * pivot
+            rows[j] = rows[j] - f[:, None] * rows[i]
+            rhs[j] = rhs[j] - f * rhs[i]
+    x: list = [None] * k
+    for i in range(k - 1, -1, -1):
+        acc = rhs[i]
+        for j in range(i + 1, k):
+            acc = acc - rows[i][:, j] * x[j]
+        x[i] = acc / rows[i][:, i]
+    return torch.stack(x, 1)
+
+
 def _interface(ka: Tensor, kb: Tensor, rule: str) -> tuple[Tensor, Tensor, Tensor]:
     """Conductivité d'interface et ses dérivées par rapport à ka et kb."""
     if rule == "harmonic":
@@ -348,8 +371,19 @@ class DeepSliceSoil(nn.Module):
             F = torch.cat([f1[:, None], fs], 1)
             return F, M, lat, dlat
 
+        compact = bool(settings.get("column.slices_compact_solver"))
+        raw_linearize = linearize
+
+        def newton_step(x, x0, law, ths):
+            """Une iteration de Newton : linearisation, resolution et arret a la saturation, en un seul bloc compilable."""
+            F_, M_, _, _ = raw_linearize(x[:, 0], x[:, 1:], law)
+            x_new = x + solve_small(M_, F_ * dt - (x - x0))
+            out = torch.where((x < ths) & (x_new > ths), ths, x_new)
+            return out, (out - x).abs().max()
+
         if settings.get("column.compile_slices"):
             linearize = torch.compile(linearize, dynamic=False)
+            newton_step = torch.compile(newton_step, dynamic=False)
         scheme = settings.get("column.slices_saturation_scheme")
         if scheme not in ("linear", "newton"):
             raise ValueError(f"column.slices_saturation_scheme inconnu : {scheme!r} (attendu linear ou newton)")
@@ -394,6 +428,11 @@ class DeepSliceSoil(nn.Module):
                     x0 = torch.cat([t1[:, None], s], 1)
                     x = x0
                     for _it in range(n_newton):
+                        if compact:
+                            x, change = newton_step(x, x0, law_sat, ths_all)
+                            if newton_tol is not None and float(change) < float(newton_tol):
+                                break
+                            continue
                         F_, M_, _, _ = linearize(x[:, 0], x[:, 1:], law_sat)
                         x_new = x + torch.linalg.solve(M_, (F_ * dt - (x - x0))[:, :, None])[:, :, 0]
                         x_prev = x
@@ -401,7 +440,9 @@ class DeepSliceSoil(nn.Module):
                         if newton_tol is not None and float((x - x_prev).abs().max()) < float(newton_tol):
                             break
                 F, M, lat, dlat = linearize(x[:, 0], x[:, 1:], law_sat)
-                d = torch.linalg.solve(M, (F * dt - (x - torch.cat([t1[:, None], s], 1)))[:, :, None])[:, :, 0]
+                _rhs = F * dt - (x - torch.cat([t1[:, None], s], 1))
+                # Sous gradient, la resolution generale garde sa derivee implicite ; sans gradient, l'elimination directe suffit.
+                d = solve_small(M, _rhs) if compact and not torch.is_grad_enabled() else torch.linalg.solve(M, _rhs[:, :, None])[:, :, 0]
                 t1 = x[:, 0] + d[:, 0]
                 s = x[:, 1:] + d[:, 1:]
             else:
