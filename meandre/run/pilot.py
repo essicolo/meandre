@@ -934,6 +934,13 @@ if os.environ.get("ETL_MULT_FIXE"):
     # ("K_c:1.3,C_f:0.9") : passe avant de sensibilite sur un modele entraine.
     model.spatial_encoder.multipliers = {a.split(":")[0]: torch.tensor(float(a.split(":")[1]), device=DEVICE) for a in os.environ["ETL_MULT_FIXE"].split(",")}
     print(f"[etl] champ spatial : multiplicateurs fixes {os.environ['ETL_MULT_FIXE']}")
+if os.environ.get("ETL_MULT_COPIES"):
+    # Un jeu de facteurs par copie du sous-bassin (2026-12-03) : plusieurs centaines de tests dans une seule passe.
+    from meandre.run.parameter_copies import node_multipliers, read_copies
+    _cp_fields, _cp_factors = read_copies(os.environ["ETL_MULT_COPIES"])
+    _cp = node_multipliers(_cp_fields, _cp_factors, [int(_n) for _, _, _, _n in _territories()], device=DEVICE)
+    model.spatial_encoder.multipliers = {**(getattr(model.spatial_encoder, "multipliers", None) or {}), **_cp}
+    print(f"[etl] copies : {len(_cp_factors)} jeux de facteurs sur {_cp_fields}")
 if os.environ.get("MEANDRE_DUMP_CHAMPS"):
     # CHAMPS SEULS (2026-10-27) : les sorties du champ spatial par troncon, modele charge (priors et
     # prolongements compris), sans simuler ; quelques minutes, sur processeur au besoin.
