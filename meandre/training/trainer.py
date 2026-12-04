@@ -2107,7 +2107,7 @@ class Trainer:
                 _peak = torch.cuda.max_memory_allocated() / 1e9 if torch.cuda.is_available() else 0.0
                 print(f"[bloc] {n_chunks} : {_time.perf_counter() - _t_block:.1f} s, pic de memoire {_peak:.2f} Go, perte {float(loss_chunk.detach()):.4f}", flush=True)
                 if _adj is not None:
-                    print(f"[rebours] {_adj.last}", flush=True)
+                    print(f"[rebours] norme du gradient avant coupure {self._block_norms[-1][1] if self._block_norms else float('nan'):.3g} ; {_adj.outliers} aberrant(s) ecarte(s) ; {_adj.last}", flush=True)
             _max_blocks = int(settings.get("trainer.max_blocks") or 0)
             if _max_blocks > 0 and n_chunks >= _max_blocks:
                 # Test de cout (trainer.max_blocks) : arret volontaire apres quelques blocs, sans evaluation ni point de reprise.

@@ -10,6 +10,7 @@ import torch
 from torch import Tensor
 
 from meandre.training.equilibrium_gradient import SliceLeaves, leaf_state, split_fields
+from meandre.utils import settings
 
 
 class ReverseAdjoint:
@@ -21,6 +22,7 @@ class ReverseAdjoint:
         self._starts: list[Tensor] | None = None
         self._slices: SliceLeaves | None = None
         self.non_finite = 0
+        self.outliers = 0
         self.last = ""  # plus fort effet transmis par le dernier bloc, lu par trainer.block_timing
 
     def begin_block(self, model, state):
@@ -45,6 +47,14 @@ class ReverseAdjoint:
         starts = self._starts + (self._slices.starts() if self._slices is not None else [])
         g = [s.grad if s.grad is not None else torch.zeros_like(s) for s in starts]
         bad = ~torch.stack([torch.isfinite(x) for x in g]).all(0)
+        # Effet aberrant de quelques troncons (1e7 a 1e9 fois la mediane, cinq en 72 blocs au Saint-Laurent sud-ouest, 2026-12-03, cause ouverte) : il empoisonnerait les blocs anterieurs.
+        ratio = float(settings.get("trainer.reverse_adjoint_outlier_ratio") or 0.0)
+        if ratio > 0.0:
+            size = torch.stack([torch.nan_to_num(x.abs(), nan=0.0, posinf=0.0) for x in g]).amax(0)
+            reference = torch.quantile(size.float(), 0.99)
+            outlier = ~bad & (size > ratio * reference) if float(reference) > 0.0 else torch.zeros_like(bad)
+            self.outliers += int(outlier.sum())
+            bad = bad | outlier
         self.non_finite += int(bad.sum())
         self.adjoint = [torch.where(bad, torch.zeros_like(x), x).detach() for x in g]
         self._starts = self._slices = None
