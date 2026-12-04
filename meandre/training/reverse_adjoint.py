@@ -21,6 +21,7 @@ class ReverseAdjoint:
         self._starts: list[Tensor] | None = None
         self._slices: SliceLeaves | None = None
         self.non_finite = 0
+        self.last = ""  # plus fort effet transmis par le dernier bloc, lu par trainer.block_timing
 
     def begin_block(self, model, state):
         """État d'entrée du bloc en feuilles ; les tranches le deviennent par le crochet de la colonne."""
@@ -47,3 +48,7 @@ class ReverseAdjoint:
         self.non_finite += int(bad.sum())
         self.adjoint = [torch.where(bad, torch.zeros_like(x), x).detach() for x in g]
         self._starts = self._slices = None
+        a = torch.stack([x.abs() for x in self.adjoint])  # (m, n)
+        node = int(a.amax(0).argmax())
+        q = torch.quantile(a.amax(0).float(), torch.tensor([0.5, 0.99], device=a.device))
+        self.last = f"effet transmis : mediane {float(q[0]):.2g}, 99e centile {float(q[1]):.2g}, maximum {float(a.max()):.2g} (troncon {node}, etat {int(a[:, node].argmax())}) ; {int((a.amax(0) > 1e3 * q[0]).sum())} troncons au-dela de mille fois la mediane"
