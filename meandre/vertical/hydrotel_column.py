@@ -1636,6 +1636,10 @@ class HydrotelColumn(nn.Module):
         impermeable = (torch.exp(-shape * (1.0 - ice)) - math.exp(-shape)) / (1.0 - math.exp(-shape))
         # Part saturée telle que le sol à tranches la calculerait (deep_slices.py, aire saturée), puis union avec la part gelée.
         out = dict(pso)
+        if settings.get("column.slices_substep_runoff") and pso.get("saturated_fraction") is None:
+            # Part gelee seule : le sol a tranches fait l'union avec la part saturee a chaque sous-pas.
+            out["frozen_impermeable_share"] = impermeable
+            return 100.0 * z1 * impermeable, torch.zeros_like(cover_mm), out
         if pso.get("saturated_fraction") is not None:
             saturated = torch.clamp(pso["saturated_fraction"], 0.0, 1.0)
         elif settings.get("column.saturated_area_exponent") is not None:

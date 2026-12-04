@@ -215,7 +215,17 @@ class DeepSliceSoil(nn.Module):
         if [q for q in getattr(profile, "processes", ()) if q.kind == "runoff"]:
             raise ValueError("column.deep_slices : les processus de ruissellement declares ne sont pas ecrits")
         _vsa = settings.get("column.saturated_area_exponent")
-        if p.get("saturated_fraction") is not None:
+        # Ruissellement des aires saturees a chaque sous-pas (column.slices_substep_runoff) : calcule une fois par jour sur l'humidite du matin, il faisait osciller la couche 1.
+        sub_b = None
+        if settings.get("column.slices_substep_runoff"):
+            if p.get("saturated_fraction") is not None or _vsa is None:
+                raise ValueError("column.slices_substep_runoff demande column.saturated_area_exponent, et ne lit pas une part saturee deja calculee (nappe)")
+            sub_b = p["vsa_exponent"] if settings.get("column.saturated_area_exponent_from_field") and p.get("vsa_exponent") is not None else torch.full_like(apport_mm, float(_vsa))
+            sub_imp = p.get("frozen_impermeable_share")
+            sub_imp = torch.zeros_like(apport_mm) if sub_imp is None else torch.clamp(sub_imp, 0.0, 1.0)
+        if sub_b is not None:
+            _vsa = None
+        elif p.get("saturated_fraction") is not None:
             _r = apport_mm * torch.clamp(p["saturated_fraction"], 0.0, 1.0)
             apport_mm = apport_mm - _r
             runoff_before = runoff_before + _r
@@ -410,13 +420,25 @@ class DeepSliceSoil(nn.Module):
                 # Pluie du jour tombee pendant ses rain_hours premieres heures, a l'intensite apport / rain_hours (m/h) ; part du sous-pas mouillee.
                 wet = min(max(min((_k + 1) * dt, float(rain_hours)) - _k * dt, 0.0), dt) / dt
                 prec = prec_day * (DT_H / float(rain_hours)) * wet
+            else:
+                prec = prec_day
             omega1_sat = t1 >= (ths1 - omega_tol)
+            runoff_sat = torch.zeros_like(prec)
+            if sub_b is not None:
+                # Part saturee au debut du sous-pas ; l'amortissement 1 + dt P f' / z1 est l'ecriture lineairement implicite du meme flux.
+                _se = torch.clamp(t1 / torch.clamp(ths1, min=1e-6), 1e-6, 1.0)
+                _f = _se ** sub_b
+                _df = sub_b * _se ** (sub_b - 1.0) / torch.clamp(ths1, min=1e-6)
+                _share = (1.0 - _f) * (1.0 - sub_imp)
+                _through = prec * _share / (1.0 + dt * prec * (1.0 - sub_imp) * _df / z1)
+                runoff_sat = prec - _through
+                prec = _through
             if self.frozen_gate_continuous:
                 infil_cap = torch.minimum(prec, ks1 * (1.0 - gate_amp * froz_frac * frozen.to(froz_frac.dtype)))
                 pinf = torch.where(omega1_sat, torch.zeros_like(prec), infil_cap)
             else:
                 pinf = torch.where(frozen | omega1_sat, torch.zeros_like(prec), torch.minimum(prec, ks1))
-            ruis_rate = torch.clamp(prec - pinf, min=0.0)
+            ruis_rate = torch.clamp(prec - pinf, min=0.0) + runoff_sat
 
             if n_newton:
                 # Euler implicite resolu par Newton, residu x - x_n - dt F(x) ecrit sur la teneur en eau elle-meme (forme mixte de Celia,
