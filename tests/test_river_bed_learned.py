@@ -63,3 +63,17 @@ def test_gradient_matches_finite_difference(tmp_path):
     fd = (v[0] - v[1]) / 0.1
     print("gradient", g, "difference finie", fd)
     assert abs(fd) > 1e-3 and abs(g - fd) < 0.15 * abs(fd)
+
+
+def test_a_steeper_output_moves_faster_and_keeps_its_centre(tmp_path):
+    """Même centre, pente multipliée : la sortie brute nulle rend toujours 0,1, et un même écart brut change davantage le facteur."""
+    encoder = build(tmp_path, True)[0].spatial_encoder
+    raw = torch.zeros(3, SpatialParams.N_PARAMS)
+    raw[1, INDEX], raw[2, INDEX] = 0.2, -0.2
+    out = {}
+    for scale in (1.0, 5.0):
+        settings.override("field_constraints.river_bed_slope", scale, force=True)
+        out[scale] = encoder._apply_constraints(raw).river_bed_factor
+    settings.override("field_constraints.river_bed_slope", 1.0, force=True)
+    assert torch.allclose(out[1.0][0], torch.tensor(0.1), atol=1e-4) and torch.allclose(out[5.0][0], torch.tensor(0.1), atol=1e-4)
+    assert float((out[5.0][1] / out[5.0][0]).log() / (out[1.0][1] / out[1.0][0]).log()) > 3.0

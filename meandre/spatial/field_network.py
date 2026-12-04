@@ -1062,7 +1062,7 @@ class SpatialFieldNetwork(nn.Module):
                 c = min(max(math.log10(_log_center(field_name)), llo + 1e-6 * (lhi - llo)), lhi - 1e-6 * (lhi - llo))
                 u = (c - llo) / (lhi - llo)
                 b0 = math.log(u / (1.0 - u))
-                a = float(settings.get("field_constraints.log10_slope")) / ((lhi - llo) * u * (1.0 - u))
+                a = float(settings.get("field_constraints.log10_slope")) * (float(settings.get("field_constraints.river_bed_slope")) if field_name == "river_bed_factor" else 1.0) / ((lhi - llo) * u * (1.0 - u))
                 return torch.pow(10.0, llo + (lhi - llo) * torch.sigmoid(a * x + b0))
             if len(B[field_name]) > 2 and B[field_name][2] == "log":
                 # Sigmoide en log : centre et pente au centre de l'ancienne loi exp(0,3 x + log c).
