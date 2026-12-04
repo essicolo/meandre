@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 653 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 654 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -655,3 +655,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R712 | 2026-12-03 | MESURÉ | sol | L'emmagasinement spécifique de 1e-4 (audit du 1er décembre) rend instable le gradient entre blocs du sol à six tranches ; à 1e-3 il reste borné
 - R713 | 2026-12-04 | MESURÉ | sol | Entraînement du sol à six tranches par parcours à rebours, Saint-Laurent sud-ouest
 - R714 | 2026-12-04 | RÉFUTÉ | sol | Ruissellement des aires saturées à chaque sous-pas
+- R715 | 2026-12-04 | ÉTABLI | perte | Pas de facteur uniforme qui serve tous les territoires
