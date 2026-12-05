@@ -739,8 +739,10 @@ class HydrotelColumn(nn.Module):
                 _base = p_soil["z1"] + sp.Z2 + (sp.Z3 if _i == 3 else 0.0)
                 _bed_h = None if _bed is None else _base - _bed
                 p_soil[f"hydrostatic{_i}"] = _hydrostatic_table(_z, _ths, p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"], p_soil[f"vg_n{_i}"], _ks, decay_length=_decay, bed_height=_bed_h) + (_ks,)
+        elif settings.get("column.conductivity_decay") and int(settings.get("column.deep_slices") or 0) > 0:
+            p_soil["conductivity_decay_length_m"] = sp.conductivity_decay_length
         elif settings.get("column.conductivity_decay"):
-            raise ValueError("column.conductivity_decay demande column.lateral_transmissivity = 'hydrostatic'")
+            raise ValueError("column.conductivity_decay demande column.lateral_transmissivity = 'hydrostatic' ou column.deep_slices")
         elif settings.get("column.lateral_transmissivity") != "field_capacity":
             raise ValueError(f"column.lateral_transmissivity inconnu : {settings.get('column.lateral_transmissivity')}")
         # PROFIL DE SOL DECLARE (2026-09-20). Quand une section `[soil]` a ete lue, elle

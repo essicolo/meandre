@@ -2,6 +2,8 @@
 
 Dupuit-Forchheimer : la charge de la nappe au-dessus de la rivière, h, met en mouvement l'eau sur toute l'épaisseur saturée, D sous le lit comprise : q = 2 f K_s h (h + D) / L² (Hooghoudt 1940). Sans le réglage, seule l'épaisseur h conduit, q = 2 f K_s h² / L², et la décrue d'étiage est trop lente.
 """
+import math
+
 import pytest
 
 from tests.test_slices_audit import D, FIX_GRADIENT, FIX_LAW, N, STORAGE_FIX, T, _recipe, _set, hydrostatic, params, run, storage_mm  # noqa: F401
@@ -49,3 +51,30 @@ def test_balance_closes(monkeypatch, tex):
         out, _, t1, s = run(p, t1, s, 1, rain=r)
         total = total + out
     assert abs(float(w0 + sum(rain) - storage_mm(p, t1, s) - total)) < 1e-5
+
+
+def test_decaying_conductivity(monkeypatch):
+    """K décroissante, e = 2 m : écoulement 2 K_s h T / L², T = e (exp(−d_nappe / e) − exp(−d_bas / e)) ; e très grand redonne la conductivité uniforme."""
+    _set(monkeypatch, ON)
+    q = []
+    for e in (2.0, 1e5, None):
+        p = params([dict(tex="loam", bed=2.0, factor=1.0)])
+        if e is not None:
+            p["conductivity_decay_length_m"] = T([e])
+        t1, s = hydrostatic(p, T([0.5]))
+        q.append(float(run(p, t1, s, 1)[1]))
+    transmissivity = 2.0 * (math.exp(-(0.5 - 0.15) / 2.0) - math.exp(-(9.0 - 0.15) / 2.0))
+    assert q[0] == pytest.approx(2.0 * 0.25 * 1.5 * transmissivity / 241.0 ** 2 * 1000.0, rel=0.05)
+    assert q[1] == pytest.approx(q[2], rel=1e-3)
+
+
+def test_decaying_conductivity_balance(monkeypatch):
+    _set(monkeypatch, ON)
+    p = params([dict(tex=t, bed=2.0) for t in ("sandy_loam", "loam", "clay")])
+    p["conductivity_decay_length_m"] = T([0.3, 1.0, 3.0])
+    t1, s = hydrostatic(p, T([1.0, 1.0, 1.0]))
+    w0, total, rain = storage_mm(p, t1, s), 0.0, [0.0, 25.0, 60.0, 0.0, 3.0, 0.0, 0.0, 12.0] * 2
+    for r in rain:
+        out, _, t1, s = run(p, t1, s, 1, rain=r)
+        total = total + out
+    assert float((w0 + sum(rain) - storage_mm(p, t1, s) - total).abs().max()) < 1e-5

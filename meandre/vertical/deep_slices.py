@@ -16,6 +16,8 @@ Charge motrice (`column.slice_lateral_gradient`, audit, défaut 6). Par défaut 
 
 Transmissivité sous le lit (`column.slice_transmissivity_below_bed`, 2026-12-04). Par défaut seule l'épaisseur saturée au-dessus du lit conduit, donc l'écoulement varie comme h² et la décrue d'étiage est hyperbolique (Saint-Laurent sud-ouest, juin à septembre 2019-2021 : baisse de 0,03 par jour sous 10 % du débit moyen, 0,09 à 0,11 observé). Dupuit-Forchheimer met en mouvement toute l'épaisseur saturée : l_i = f K_s e_i 2 h / L², e_i l'épaisseur saturée de la tranche, sous le lit comprise, soit q = 2 f K_s h (h + D) / L², D l'épaisseur saturée sous le lit (Hooghoudt 1940). La convergence des lignes de courant vers la rivière n'est pas comptée : elle réduit D de 1 / (1 + 8 D / (π L) ln(D / u)), environ 10 % pour D = 8 m, L = 200 m et un périmètre mouillé u de 3 m.
 
+Conductivité décroissante (`column.conductivity_decay`, 2026-12-04 pour les tranches). K(d) = K_s exp(−d / e), d la profondeur sous le sommet des tranches et e la sortie conductivity_decay_length du champ (Fan et al. 2013) ; K_s est alors la conductivité du sommet. Verticalement, la valeur au centre de chaque tranche, dont la moyenne géométrique redonne la conductivité de l'interface ; latéralement, la transmissivité intégrée entre la nappe et le bas de la tranche, K_s e [exp(−d_nappe / e) − exp(−d_bas / e)].
+
 Pluie du jour (`column.slice_rain_duration_hours`, audit, défaut 9). Par défaut l'apport est étalé sur 24 h et l'infiltration vaut min(apport / 24 h, K_s1) : un orage de 30 mm en 3 h s'infiltre entier dans une argile de 2 mm/h. Avec une durée D, l'apport tombe pendant les D premières heures du jour et l'excédent sur K_s1 ruisselle. Aucune durée n'est tirée des données. LIMITE NON CORRIGÉE : la part ruisselée sur aire saturée, apport × (θ1 / θ_s1)^b (column.saturated_area_exponent), lit la teneur totale (non la saturation effective) des 15 cm de la couche 1 ; l'aire saturée devrait se déduire de la position de la nappe sur le versant, une fois le repère du lit corrigé.
 
 Pression dans la zone saturée. La rétention ne donne pas de pression positive. Au-delà de la saturation, la tranche stocke de l'eau par compressibilité, forme mixte de Richards : θ = θ_s + S_s p, p la pression en mètres d'eau, S_s l'emmagasinement spécifique (`column.slice_specific_storage_per_m`) ; la succion vaut ψ_sat − (θ − θ_s) / S_s, ψ_sat la succion de la courbe à saturation (l'entrée d'air). La succion est ainsi continue et strictement décroissante en teneur en eau sur tout le domaine, la charge hydrostatique de la zone saturée émerge des échanges de Darcy (une colonne au repos y reste au repos), et la jacobienne est exacte partout. Une première écriture, charge hydrostatique posée sur le bloc de tranches saturées reposant sur la base, avait une dérivée nulle dans le bloc et un saut à sa frontière : avec 24 tranches, le pas implicite figeait la colonne.
@@ -76,12 +78,15 @@ def layers_from_slices(slices: Tensor, z2: Tensor, z3: Tensor) -> tuple[Tensor, 
 class SliceLaw:
     """Rétention et conductivité des tranches, (M, N) ; paramètres de la couche 3 par tronçon, (M,)."""
 
-    def __init__(self, kind: str, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, air_entry_m: float, specific_storage_per_m: float, pressured_at_saturation: bool = False) -> None:
+    def __init__(self, kind: str, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, air_entry_m: float, specific_storage_per_m: float, pressured_at_saturation: bool = False, ks_profile: Tensor | None = None) -> None:
         if kind not in ("van_genuchten_ippisch", "gardner_kirchhoff"):
             raise ValueError(f"column.slice_retention inconnu : {kind!r} (attendu van_genuchten_ippisch ou gardner_kirchhoff)")
         self.kind = kind
         c = lambda v: v[:, None]
         self.thetas, self.theta_r, self.alpha, self.n, self.ks = c(thetas), c(theta_r), c(alpha), c(n), c(ks)
+        # Conductivite a saturation de chaque tranche en part de celle du sommet, (M, N) (column.conductivity_decay).
+        if ks_profile is not None:
+            self.ks = self.ks * ks_profile
         self.m = 1.0 - 1.0 / self.n
         self.storage = float(specific_storage_per_m)
         # A la saturation exacte, la succion (continue) prend la pente du cote sous pression plutot que celle de la courbe de retention.
@@ -298,10 +303,20 @@ class DeepSliceSoil(nn.Module):
             cl_sat = (factor / length)[:, None].expand(-1, n)
             # Transmissivite (column.slice_transmissivity_below_bed) : toute l'epaisseur saturee, sous le lit comprise, sous la charge de la nappe au-dessus du lit (Hooghoudt 1940).
             below_bed = bool(settings.get("column.slice_transmissivity_below_bed"))
+            decay = p.get("conductivity_decay_length_m")
             if below_bed and lateral_gradient != "outlet_head":
                 raise ValueError("column.slice_transmissivity_below_bed demande column.slice_lateral_gradient = outlet_head")
 
-        law =SliceLaw(settings.get("column.slice_retention"), p["thetas3"], p["theta_r3"], p["vg_alpha3"], p["vg_n3"], p["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"))
+        if p.get("conductivity_decay_length_m") is not None and not saturated_flow:
+            raise ValueError("column.conductivity_decay sous column.deep_slices demande column.slice_lateral_flow = saturated_thickness")
+        ks_profile = None
+        if saturated_flow and decay is not None:
+            # K(d) = K_s exp(-d / e), d la profondeur sous le sommet des tranches : conductivite verticale au centre de la tranche, transmissivite laterale integree plus bas.
+            e = decay.to(theta1)[:, None]
+            ks_profile = torch.exp(-(_i[None, :] + 0.5) * dz[:, None] / e)
+            top_share = torch.exp(-_i[None, :] * dz[:, None] / e)
+        law = SliceLaw(settings.get("column.slice_retention"), p["thetas3"], p["theta_r3"], p["vg_alpha3"], p["vg_n3"], p["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"), ks_profile=ks_profile)
+        lateral_ks = p["ks3"][:, None] if ks_profile is not None else law.ks
         rule = settings.get("column.interlayer_conductivity")
         k1f = lambda t: vg_K(t, ths1, ks1, p["vg_n1"], p["theta_r1"])
         p1f = lambda t: vg_psi(t, ths1, p["vg_n1"], p["theta_r1"], p["vg_alpha1"])
@@ -339,13 +354,20 @@ class DeepSliceSoil(nn.Module):
                 w = wf(s)
                 h = w.sum(1) + head_gap
                 G = slope_term + 2.0 * h / length
-                if below_bed:
-                    tf = lambda x: torch.clamp(dz[:, None] - torch.clamp(0.5 * dz[:, None] + law.psi(x), min=0.0), min=0.0)
+                if below_bed or ks_profile is not None:
+                    # Epaisseur qui conduit : toute l'epaisseur saturee de la tranche, ou sa part au-dessus de l'exutoire ; sous une conductivite
+                    # decroissante, transmissivite rapportee a K_s, integrale de exp(-d / e) entre la nappe et le bas de cette epaisseur.
+                    reach = dz[:, None] if below_bed else reach_above
+                    dry = lambda x: torch.clamp(0.5 * dz[:, None] + law.psi(x), min=0.0)
+                    if ks_profile is None:
+                        tf = lambda x: torch.clamp(reach - dry(x), min=0.0)
+                    else:
+                        tf = lambda x: top_share * e * torch.clamp(torch.exp(-dry(x) / e) - torch.exp(-reach / e), min=0.0)
                     _, dtw = _value_and_slope(tf, s)
                     tw = tf(s)
                 else:
                     dtw, tw = dw, w
-                lat = cl_sat * law.ks * tw * G[:, None] * throttle
+                lat = cl_sat * lateral_ks * tw * G[:, None] * throttle
             elif bed is None:
                 h = (ks_ * dz[:, None]).sum(1) / torch.clamp(law.ks[:, 0], min=1e-30)
                 G = sin_slope + 2.0 * h / length
@@ -382,7 +404,7 @@ class DeepSliceSoil(nn.Module):
                 A[:, r + 1, r + 1] += dq_b / dz[:, None]
                 # Lateral : d lat_i / d theta_j = cl tau_i [delta_ij K_i' G + K_i (2 / L) dz K_j' / K_s].
                 if saturated_flow:
-                    dlat = ((cl_sat * law.ks * throttle)[:, :, None]) * (torch.diag_embed(dtw * G[:, None]) + tw.detach()[:, :, None] * (2.0 / length)[:, None, None] * dw[:, None, :])
+                    dlat = ((cl_sat * lateral_ks * throttle)[:, :, None]) * (torch.diag_embed(dtw * G[:, None]) + tw.detach()[:, :, None] * (2.0 / length)[:, None, None] * dw[:, None, :])
                 elif bed is None:
                     dh = dz[:, None] * dks / torch.clamp(law.ks, min=1e-30)
                     dlat = (cl[:, None, None] * throttle[:, :, None]) * (torch.diag_embed(dks * G[:, None]) + ks_.detach()[:, :, None] * (2.0 / length)[:, None, None] * dh[:, None, :])
@@ -418,7 +440,7 @@ class DeepSliceSoil(nn.Module):
         newton_tol = settings.get("column.slices_newton_tolerance") if n_newton else None
         if newton_tol is not None and not float(newton_tol) > 0.0:
             raise ValueError(f"column.slices_newton_tolerance doit etre positive : {newton_tol}")
-        law_sat = SliceLaw(law.kind, p["thetas3"], p["theta_r3"], p["vg_alpha3"], p["vg_n3"], p["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"), pressured_at_saturation=True) if n_newton else law
+        law_sat = SliceLaw(law.kind, p["thetas3"], p["theta_r3"], p["vg_alpha3"], p["vg_n3"], p["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"), pressured_at_saturation=True, ks_profile=ks_profile) if n_newton else law
         ths_all = torch.cat([ths1[:, None], law.thetas.expand(-1, n)], 1)
 
         t1, s = theta1, slices
