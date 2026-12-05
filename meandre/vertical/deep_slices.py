@@ -14,6 +14,8 @@ Zone saturée au-dessus de l'exutoire (`column.slice_lateral_flow = saturated_th
 
 Charge motrice (`column.slice_lateral_gradient`, audit, défaut 6). Par défaut G = sin β + 2 h / L : la pente du terrain s'ajoute à la charge quelle que soit la position du lit, et un tronçon de plaine ne se vide presque pas. « outlet_head » suit Dupuit-Boussinesq sur un versant (Troch et al. 2003, q = −K h (cos α ∂h/∂x + sin α), α la pente du substratum, cos α pris à 1) ramené à un réservoir : la nappe moyenne se vide vers l'exutoire du versant, à mi-longueur L / 2. L'exutoire est le lit, ou le pied du substratum s'il est plus haut que le lit ; le substratum est supposé parallèle au terrain, son pied est à base + (L / 2) sin β sous la surface moyenne. G = 2 h_o / L, h_o = h + max(z_exutoire − base, 0) la hauteur de la nappe au-dessus de l'exutoire. Sans lit, ou lit plus bas que le pied du substratum, G = 2 h / L + sin β, la loi par défaut ; lit dans le profil, G = 2 h_lit / L et la pente n'agit plus que par la profondeur du lit, qui doit alors porter le relief du versant (repère du lit, défaut 3 de l'audit, traité ailleurs).
 
+Transmissivité sous le lit (`column.slice_transmissivity_below_bed`, 2026-12-04). Par défaut seule l'épaisseur saturée au-dessus du lit conduit, donc l'écoulement varie comme h² et la décrue d'étiage est hyperbolique (Saint-Laurent sud-ouest, juin à septembre 2019-2021 : baisse de 0,03 par jour sous 10 % du débit moyen, 0,09 à 0,11 observé). Dupuit-Forchheimer met en mouvement toute l'épaisseur saturée : l_i = f K_s e_i 2 h / L², e_i l'épaisseur saturée de la tranche, sous le lit comprise, soit q = 2 f K_s h (h + D) / L², D l'épaisseur saturée sous le lit (Hooghoudt 1940). La convergence des lignes de courant vers la rivière n'est pas comptée : elle réduit D de 1 / (1 + 8 D / (π L) ln(D / u)), environ 10 % pour D = 8 m, L = 200 m et un périmètre mouillé u de 3 m.
+
 Pluie du jour (`column.slice_rain_duration_hours`, audit, défaut 9). Par défaut l'apport est étalé sur 24 h et l'infiltration vaut min(apport / 24 h, K_s1) : un orage de 30 mm en 3 h s'infiltre entier dans une argile de 2 mm/h. Avec une durée D, l'apport tombe pendant les D premières heures du jour et l'excédent sur K_s1 ruisselle. Aucune durée n'est tirée des données. LIMITE NON CORRIGÉE : la part ruisselée sur aire saturée, apport × (θ1 / θ_s1)^b (column.saturated_area_exponent), lit la teneur totale (non la saturation effective) des 15 cm de la couche 1 ; l'aire saturée devrait se déduire de la position de la nappe sur le versant, une fois le repère du lit corrigé.
 
 Pression dans la zone saturée. La rétention ne donne pas de pression positive. Au-delà de la saturation, la tranche stocke de l'eau par compressibilité, forme mixte de Richards : θ = θ_s + S_s p, p la pression en mètres d'eau, S_s l'emmagasinement spécifique (`column.slice_specific_storage_per_m`) ; la succion vaut ψ_sat − (θ − θ_s) / S_s, ψ_sat la succion de la courbe à saturation (l'entrée d'air). La succion est ainsi continue et strictement décroissante en teneur en eau sur tout le domaine, la charge hydrostatique de la zone saturée émerge des échanges de Darcy (une colonne au repos y reste au repos), et la jacobienne est exacte partout. Une première écriture, charge hydrostatique posée sur le bloc de tranches saturées reposant sur la base, avait une dérivée nulle dans le bloc et un saut à sa frontière : avec 24 tranches, le pas implicite figeait la colonne.
@@ -272,6 +274,8 @@ class DeepSliceSoil(nn.Module):
         if lateral_gradient == "outlet_head" and lateral_flow != "saturated_thickness":
             raise ValueError("column.slice_lateral_gradient = outlet_head demande column.slice_lateral_flow = saturated_thickness")
         saturated_flow = lateral_flow == "saturated_thickness"
+        if settings.get("column.slice_transmissivity_below_bed") and not saturated_flow:
+            raise ValueError("column.slice_transmissivity_below_bed demande column.slice_lateral_flow = saturated_thickness")
         if saturated_flow:
             # Zone saturee au-dessus de l'exutoire (audit du 2026-12-01, defauts 2 et 6). Profondeurs sous la surface (m), (M, N).
             _i = torch.arange(n, device=theta1.device, dtype=theta1.dtype)
@@ -292,6 +296,10 @@ class DeepSliceSoil(nn.Module):
             # Part de chaque tranche au-dessus de l'exutoire (m).
             reach_above = torch.clamp(torch.minimum(outlet[:, None] - sl_top, dz[:, None]), min=0.0)
             cl_sat = (factor / length)[:, None].expand(-1, n)
+            # Transmissivite (column.slice_transmissivity_below_bed) : toute l'epaisseur saturee, sous le lit comprise, sous la charge de la nappe au-dessus du lit (Hooghoudt 1940).
+            below_bed = bool(settings.get("column.slice_transmissivity_below_bed"))
+            if below_bed and lateral_gradient != "outlet_head":
+                raise ValueError("column.slice_transmissivity_below_bed demande column.slice_lateral_gradient = outlet_head")
 
         law =SliceLaw(settings.get("column.slice_retention"), p["thetas3"], p["theta_r3"], p["vg_alpha3"], p["vg_n3"], p["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"))
         rule = settings.get("column.interlayer_conductivity")
@@ -331,7 +339,13 @@ class DeepSliceSoil(nn.Module):
                 w = wf(s)
                 h = w.sum(1) + head_gap
                 G = slope_term + 2.0 * h / length
-                lat = cl_sat * law.ks * w * G[:, None] * throttle
+                if below_bed:
+                    tf = lambda x: torch.clamp(dz[:, None] - torch.clamp(0.5 * dz[:, None] + law.psi(x), min=0.0), min=0.0)
+                    _, dtw = _value_and_slope(tf, s)
+                    tw = tf(s)
+                else:
+                    dtw, tw = dw, w
+                lat = cl_sat * law.ks * tw * G[:, None] * throttle
             elif bed is None:
                 h = (ks_ * dz[:, None]).sum(1) / torch.clamp(law.ks[:, 0], min=1e-30)
                 G = sin_slope + 2.0 * h / length
@@ -368,7 +382,7 @@ class DeepSliceSoil(nn.Module):
                 A[:, r + 1, r + 1] += dq_b / dz[:, None]
                 # Lateral : d lat_i / d theta_j = cl tau_i [delta_ij K_i' G + K_i (2 / L) dz K_j' / K_s].
                 if saturated_flow:
-                    dlat = ((cl_sat * law.ks * throttle)[:, :, None]) * (torch.diag_embed(dw * G[:, None]) + w.detach()[:, :, None] * (2.0 / length)[:, None, None] * dw[:, None, :])
+                    dlat = ((cl_sat * law.ks * throttle)[:, :, None]) * (torch.diag_embed(dtw * G[:, None]) + tw.detach()[:, :, None] * (2.0 / length)[:, None, None] * dw[:, None, :])
                 elif bed is None:
                     dh = dz[:, None] * dks / torch.clamp(law.ks, min=1e-30)
                     dlat = (cl[:, None, None] * throttle[:, :, None]) * (torch.diag_embed(dks * G[:, None]) + ks_.detach()[:, :, None] * (2.0 / length)[:, None, None] * dh[:, None, :])
