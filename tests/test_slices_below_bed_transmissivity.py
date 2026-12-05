@@ -2,8 +2,6 @@
 
 Dupuit-Forchheimer : la charge de la nappe au-dessus de la rivière, h, met en mouvement l'eau sur toute l'épaisseur saturée, D sous le lit comprise : q = 2 f K_s h (h + D) / L² (Hooghoudt 1940). Sans le réglage, seule l'épaisseur h conduit, q = 2 f K_s h² / L², et la décrue d'étiage est trop lente.
 """
-import math
-
 import pytest
 
 from tests.test_slices_audit import D, FIX_GRADIENT, FIX_LAW, N, STORAGE_FIX, T, _recipe, _set, hydrostatic, params, run, storage_mm  # noqa: F401
@@ -30,27 +28,15 @@ def test_no_flow_below_the_bed(monkeypatch):
     assert first_day(monkeypatch, ON, dict(tex="loam", bed=0.8), 1.2) == 0.0
 
 
-def rates(monkeypatch, env):
-    """Taux de baisse relatif par jour de l'écoulement, nappe haute puis nappe basse (30e et 200e jours)."""
-    _set(monkeypatch, env)
-    p = params([dict(tex="sandy_loam", bed=2.0, factor=100.0)])
-    t1, s = hydrostatic(p, T([0.5]))
-    q = []
-    for _ in range(200):
-        _, last, t1, s = run(p, t1, s, 1)
-        q.append(float(last))
-    return [math.log(q[t - 10] / q[t]) / 10.0 for t in (30, 199)]
-
-
-def test_low_flow_recession_is_exponential(monkeypatch):
-    """Nappe basse, le terme linéaire domine : la décrue est exponentielle et non hyperbolique."""
-    on = rates(monkeypatch, ON)
+def test_low_flow_is_nearly_proportional_to_the_head(monkeypatch):
+    """Charge divisée par cinq (1,5 m à 0,3 m) : l'écoulement suit h (h + D) avec le réglage, presque proportionnel à h, donc décrue exponentielle, et h² sans lui."""
+    case = dict(tex="loam", bed=2.0, factor=1.0)
+    on = first_day(monkeypatch, ON, case, 1.7) / first_day(monkeypatch, ON, case, 0.5)
     monkeypatch.delenv("MEANDRE_TRANCHES_SOUS_LIT")
-    off = rates(monkeypatch, OFF)
-    print(f"taux de baisse par jour, 30e et 200e jours : avec l'épaisseur sous le lit {on}, sans {off}")
-    assert off[1] < 0.35 * off[0]
-    assert on[1] > 0.6 * on[0]
-    assert on[1] > 3.0 * off[1]
+    off = first_day(monkeypatch, OFF, case, 1.7) / first_day(monkeypatch, OFF, case, 0.5)
+    print(f"ecoulement a 0,3 m de charge sur ecoulement a 1,5 m : avec {on:.3f}, sans {off:.3f}")
+    assert on == pytest.approx(0.3 * 7.3 / (1.5 * 8.5), rel=0.1)
+    assert off < 0.06
 
 
 @pytest.mark.parametrize("tex", ["sandy_loam", "loam", "clay"])
