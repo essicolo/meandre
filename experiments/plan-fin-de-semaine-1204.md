@@ -1,0 +1,21 @@
+# Plan du vendredi 4 décembre, 18 h, au lundi 7 décembre, 5 h
+
+Approuvé par Essi le 4 décembre à 18 h. À relire toutes les heures, avec AGENTS.md (principe premier, « Avant de lancer une simulation longue »), le skill `physique` et l'index du registre.
+
+But d'Essi : un modèle viable pour tout le Québec, physiquement sensé, qui découple l'étiage de la crue, et un cycle de développement plus court. Pas de réglage territoire par territoire, pas de nouvelle piste de physique hors de ce que l'étape 2 désigne.
+
+1. Vendredi soir : grille élargie au Saint-Laurent sud-ouest routé (rétention profonde, écoulement latéral, lit, conductivités), jugée sur la vitesse des décrues d'été, l'étiage d'été, les pointes et le volume.
+2. Samedi matin, décision : si une zone rend les trois grandeurs, le blocage est dans l'apprentissage ; sinon il manque une pièce de physique sur les décrues.
+3. Samedi : selon le cas, critère de sélection et vitesse d'apprentissage du champ, ou pièce manquante avec son banc qui échoue d'abord.
+4. Dimanche : province seulement si l'étape 3 gagne sur les trois territoires. Sinon le modèle à trois couches du 21 novembre est la version 1 de lundi.
+5. En parallèle : version 1 avec ses quantiles et sa page de diagnostics.
+
+Contraintes : tests courts sur Ubuntu ou le poste, jamais de passe avant en file sur Narval ; trois lignes avant chaque lancement ; toujours comparer au modèle à trois couches ; 2019-2021 sert à choisir, 2022-2024 à juger une seule fois.
+
+## Journal
+
+- 18 h 10 : Ubuntu nettoyé (126 Go, liste dans `~/Documents/git/meandre-ubuntu/supprimes-2026-12-04.txt`), carte libre.
+- 4 déc. 18 h 30 à 21 h 15 : grille g0 à g2 sur le Saint-Laurent sud-ouest ; levier dominant vg_n_deep, puis K_sat_3. Prémisse de la conductivité décroissante réfutée sans simuler ; écoulement sous le lit écrit (d433a8b).
+- 4 déc. 21 h 15 : écoulement sous le lit, KGE 0,65 → 0,70 à poids figés. Session arrêtée de 21 h 30 au 5 déc. 11 h 50, carte libre.
+- 5 déc. 12 h à 13 h : conductivité décroissante (d19cb98), Gaspésie et Montérégie ; entraînement Ubuntu de huit époques avec la pièce. Poste en veille jusqu'au 6 déc. 18 h.
+- 6 déc. 18 h 30 : pièce réfutée dans la perte (registre R717), étiage d'été trop soutenu. Narval : les six tranches battent la version 1 sur la perte dans les trois territoires, KGE médian plus bas. Étape 4 : la province à six tranches ne peut pas s'entraîner d'ici lundi (Narval fermé faute d'authentification, Ubuntu 1 h 40 par époque pour un seul territoire) ; la version 1 de lundi est le modèle à trois couches. Étape 5 en cours.

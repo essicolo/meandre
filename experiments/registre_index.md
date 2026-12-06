@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 655 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 656 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -657,3 +657,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R714 | 2026-12-04 | RÉFUTÉ | sol | Ruissellement des aires saturées à chaque sous-pas
 - R715 | 2026-12-04 | ÉTABLI | perte | Pas de facteur uniforme qui serve tous les territoires
 - R716 | 2026-12-04 | ÉTABLI | sol | La conductivité de surface « collée à sa borne de texture » l'est depuis le départ, et les conductivités du champ n'ont presque pas appris
+- R717 | 2026-12-04 | RÉFUTÉ | sol | L'écoulement de la zone saturée sous le lit (Dupuit-Hooghoudt) défait l'échange pointes-étiage sur le KGE mais soutient trop l'étiage d'été
