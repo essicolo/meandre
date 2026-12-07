@@ -1,0 +1,293 @@
+"""Banc de la colonne à nappe (plan du 2026-12-07, étapes 3 et 4) : un bassin jaugé de la province = un versant à deux positions, hors pilote.
+
+Propriétés physiques, sans paramètre libre par bassin :
+- rétention et conductivité de la matrice tirées de la texture de PHYSITEL par les relations de Cosby et al. (1984) telles que CLM les emploie (Oleson et al. 2013) : theta_s = 0,489 - 0,00126 %sable, psi_s = 10 x 10^(1,88 - 0,0131 %sable) mm, b = 2,91 + 0,159 %argile, K_s = 0,0070556 x 10^(-0,884 + 0,0153 %sable) mm/s ; van Genuchten par alpha = 1 / psi_s, n = 1 + 1 / b ;
+- profondeur du profil : profondeur du roc (médiane des cellules) ; profondeur des racines selon le couvert ;
+- part du bas de versant : part des cellules d'indice topographique du LiDAR au-dessus de 10 ; longueur de versant du GRHQ ; pente de PHYSITEL ;
+- conductivité latérale = K_s fois une anisotropie commune ; longueur de décroissance de la conductivité de Fan et al. (2013), 120 / (1 + 150 pente) m, fois un facteur commun ; macropores = K_s fois un facteur commun ;
+- roc fracturé sous le dépôt, sur `--rock-thickness` mètres (30 par défaut, les trente à soixante premiers mètres des essais de puits des PACES), conductivité de départ 1e-6 m/s (médianes des PACES de 2e-7 à 1,5e-5 m/s) et porosité des fractures de départ 0,01, communes ;
+- surfaces d'eau et imperméables : la pluie y va à la rivière, l'eau libre évapore au taux potentiel ;
+- routage : hydrogramme gamma de forme fixe, délai moyen a (A / 100 km²)^b (1 + c part de lac), a, b, c communs.
+Paramètres communs appris (étape 3) : anisotropie, macropores, décroissance, conductivité et porosité du roc, échelle de la part saturée, coefficient cultural, a, b, c.
+MLP communs, optionnels (étape 4), chacun initialisé sur la loi qu'il remplace : `hydraulic` (corrections bornées de alpha, n, theta_s, conductivités latérale et des macropores, selon texture, roc, pente, couvert, indice topographique) ; `saturation` (part saturée, décroissante en profondeur de nappe, selon l'indice topographique, les milieux humides et la pente) ; `stress` (réduction de la transpiration, décroissante en succion, selon le couvert et la texture).
+Entraînement : gradient sur 2001-2018 entière, état de départ après deux passages de l'année 2000, perte reconditionnée sur 2003-2018 ; jugement sur 2019-2021 par la fonction du pilote ; plis spatiaux par groupes de bassins indépendants.
+Usage : python fit_hillslope.py <bassins-quebec.npz> <dossier> <itérations> [--mlp hydraulic,saturation,stress] [--fold k --folds n]
+"""
+import argparse
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn
+from torch.utils.checkpoint import checkpoint
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "learned-column"))
+from fit_basins import training_loss, validation_table
+from meandre.vertical.hillslope_column import HillslopeColumn, HillslopeConfig, HillslopeParams, HillslopeState
+
+ROOT_DEPTH_M = {"f_forest": 1.0, "f_agriculture": 0.6, "f_wetland": 0.3, "f_urban": 0.3}  # profondeur effective des racines par couvert (Canadell et al. 1996, Jackson et al. 1996, ordre de grandeur)
+KERNEL_DAYS = 60
+GAMMA_SHAPE = 2.5
+CHUNK_DAYS = 365
+MLP_INPUTS = ["f_sand", "f_silt", "f_clay", "depth_to_bedrock_m", "slope", "f_forest", "f_agriculture", "f_wetland", "f_urban", "f_water", "twi_moyenne", "twi_part_sup_10", "twi_q90", "hillslope_length_m"]
+SAT_KNOTS_M = (0.0, 0.25, 0.5, 1.0, 2.0)
+STRESS_KNOTS = (math.log(1.0), math.log(10.0), math.log(100.0))
+
+
+def mlp(n_in, n_out, hidden=32):
+    net = nn.Sequential(nn.Linear(n_in, hidden), nn.SiLU(), nn.Linear(hidden, hidden), nn.SiLU(), nn.Linear(hidden, n_out))
+    nn.init.zeros_(net[-1].weight)
+    nn.init.zeros_(net[-1].bias)
+    return net
+
+
+def smooth_ramp(x, knot, width=0.1):
+    """Rampe lisse nulle en x = 0... à gauche du noeud, de pente 1 à droite, et nulle en x = 0 exactement."""
+    return width * (nn.functional.softplus((x - knot) / width) - nn.functional.softplus(torch.as_tensor(-knot / width, dtype=x.dtype)))
+
+
+class BasinHillslope(nn.Module):
+    def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
+        super().__init__()
+        self.a = attributes
+        self.mlps = mlps
+        self.rock_thickness_m = rock_thickness_m
+        self.log_rock_k = nn.Parameter(torch.tensor(math.log(1e-6 * 86400.0)))
+        self.log_rock_porosity = nn.Parameter(torch.tensor(math.log(0.01)))
+        x = torch.stack([torch.log(attributes[c]) if c in ("depth_to_bedrock_m", "hillslope_length_m") else attributes[c] for c in MLP_INPUTS], 1)
+        self.register_buffer("x", (x - x.mean(0)) / x.std(0).clamp(min=1e-6))
+        self.log_anisotropy = nn.Parameter(torch.tensor(math.log(100.0)))
+        self.log_macropore = nn.Parameter(torch.tensor(0.0))
+        self.log_decay = nn.Parameter(torch.tensor(0.0))
+        self.log_sat_scale = nn.Parameter(torch.tensor(math.log(0.3)))
+        self.kc_raw = nn.Parameter(torch.tensor(0.0))
+        self.log_lag = nn.Parameter(torch.tensor(math.log(1.0)))
+        self.lag_exponent = nn.Parameter(torch.tensor(0.3))
+        self.lake_lag = nn.Parameter(torch.tensor(2.0))
+        n_in = len(MLP_INPUTS)
+        if "hydraulic" in mlps:
+            self.hydraulic = mlp(n_in, 5)
+        if "saturation" in mlps:
+            self.saturation = mlp(n_in, len(SAT_KNOTS_M))
+        if "stress" in mlps:
+            self.stress = mlp(n_in, 2 + len(STRESS_KNOTS))
+
+    def kc(self):
+        return 0.6 + 0.8 * torch.sigmoid(self.kc_raw)  # coefficient cultural de 0,6 à 1,4, 1,0 au départ
+
+    def params(self):
+        a = self.a
+        sand, clay = 100.0 * a["f_sand"], 100.0 * a["f_clay"]
+        thetas = 0.489 - 0.00126 * sand
+        psis_m = 10.0 * 10.0 ** (1.88 - 0.0131 * sand) / 1000.0
+        b = 2.91 + 0.159 * clay
+        ks = 0.0070556 * 10.0 ** (-0.884 + 0.0153 * sand) * 86.4  # m/j
+        alpha, n_vg = 1.0 / psis_m, 1.0 + 1.0 / b
+        ks_lat = ks * torch.exp(self.log_anisotropy)
+        ks_mac = ks * torch.exp(self.log_macropore)
+        if "hydraulic" in self.mlps:
+            h = torch.tanh(self.hydraulic(self.x))
+            alpha = alpha * torch.exp(h[:, 0] * math.log(5.0))
+            n_vg = 1.0 + (n_vg - 1.0) * torch.exp(h[:, 1] * math.log(3.0))
+            thetas = (thetas + 0.1 * h[:, 2]).clamp(0.2, 0.6)
+            ks_lat = ks_lat * torch.exp(h[:, 3] * math.log(30.0))
+            ks_mac = ks_mac * torch.exp(h[:, 4] * math.log(30.0))
+        cover = sum(a[c] for c in ROOT_DEPTH_M)
+        root = sum(a[c] * d for c, d in ROOT_DEPTH_M.items()) / cover.clamp(min=1e-6)
+        profile = torch.maximum(a["depth_to_bedrock_m"], root + 0.5)
+        decay = 120.0 / (1.0 + 150.0 * a["slope"]) * torch.exp(self.log_decay)
+        lower = a["twi_part_sup_10"].clamp(0.05, 0.5)
+        two = lambda v: torch.stack([v, v], 1)
+        rock = {}
+        if self.rock_thickness_m > 0:
+            ones = torch.ones_like(thetas)
+            rock = dict(rock_thickness_m=two(self.rock_thickness_m * ones), rock_porosity=two(torch.exp(self.log_rock_porosity).clamp(1e-3, 0.1) * ones), rock_ks=two(torch.exp(self.log_rock_k) * ones))
+        return HillslopeParams(fraction=torch.stack([lower, 1.0 - lower], 1), length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=two(decay), ks_macropore=two(ks_mac), **rock)
+
+    def saturated_fraction_law(self):
+        if "saturation" not in self.mlps:
+            scale = torch.exp(self.log_sat_scale)
+            return lambda depth: torch.exp(-torch.clamp(depth, min=0.0) / scale)
+        w = nn.functional.softplus(self.saturation(self.x) + torch.tensor([math.log(math.expm1(1.0 / 0.3))] + [-8.0] * (len(SAT_KNOTS_M) - 1), dtype=self.x.dtype))
+
+        def law(depth):
+            d = torch.clamp(depth, min=0.0)
+            z = sum(w[:, k, None] * (d if k == 0 else smooth_ramp(d, SAT_KNOTS_M[k])) for k in range(len(SAT_KNOTS_M)))
+            return torch.exp(-z)
+        return law
+
+    def stress_law(self):
+        if "stress" not in self.mlps:
+            return None
+        o = self.stress(self.x)
+        shape = 3.0 * torch.exp(torch.tanh(o[:, 0]) * math.log(2.0))
+        log_psi50 = math.log(150.0) + torch.tanh(o[:, 1]) * math.log(10.0)
+        extra = nn.functional.softplus(o[:, 2:] - 8.0)
+
+        def law(suction):
+            ls = torch.log(torch.clamp(suction, min=1e-3))
+            z = shape[:, None] * (ls - log_psi50[:, None]) + sum(extra[:, k, None] * smooth_ramp(ls, STRESS_KNOTS[k], 1.0) for k in range(len(STRESS_KNOTS)))
+            return torch.sigmoid(-z)
+        return law
+
+    def kernel(self):
+        area = self.a["area_km2"]
+        lag = torch.exp(self.log_lag) * (area / 100.0) ** self.lag_exponent * (1.0 + torch.nn.functional.softplus(self.lake_lag) * self.a["lake_fraction"])
+        t = torch.arange(KERNEL_DAYS, dtype=lag.dtype) + 0.5
+        theta = lag[:, None] / GAMMA_SHAPE
+        logpdf = (GAMMA_SHAPE - 1.0) * torch.log(t[None, :]) - t[None, :] / theta - GAMMA_SHAPE * torch.log(theta)
+        return torch.softmax(logpdf, 1)  # (S, K)
+
+    def forward(self, apport, etp, state=None, spinup=None, keep=False):
+        column = HillslopeColumn(self.params(), HillslopeConfig(), saturated_fraction_law=self.saturated_fraction_law(), stress_law=self.stress_law())
+        demand = etp * self.kc()
+        if state is None:
+            state = column.initial_state(torch.full_like(column.p.fraction, 2.0))
+            if spinup is not None:
+                with torch.no_grad():
+                    for _ in range(2):
+                        state, _ = column.run(state, spinup[0], spinup[1] * self.kc())
+                state = HillslopeState(state.root_water.detach(), state.profile_water.detach())
+        outs = []
+        for start in range(0, apport.shape[0], CHUNK_DAYS):
+            a, d = apport[start:start + CHUNK_DAYS], demand[start:start + CHUNK_DAYS]
+
+            def chunk(root, profile, a=a, d=d):
+                end, o = column.run(HillslopeState(root, profile), a, d, keep_depth=keep)
+                return end.root_water, end.profile_water, o
+
+            if torch.is_grad_enabled():
+                root, profile, o = checkpoint(chunk, state.root_water, state.profile_water, use_reentrant=False)
+            else:
+                root, profile, o = chunk(state.root_water, state.profile_water)
+            state = HillslopeState(root, profile)
+            outs.append(o)
+        out = {k: torch.cat([o[k] for o in outs]) for k in outs[0]}
+        fw = self.a["f_water"] + self.a["impervious"]
+        land = out["q_surface"] + out["q_base"]
+        runoff = torch.clamp((1.0 - fw) * land + fw * apport - self.a["f_water"] * etp, min=0.0)
+        kernel = self.kernel()
+        padded = torch.cat([runoff.new_zeros(KERNEL_DAYS - 1, runoff.shape[1]), runoff])
+        routed = sum(kernel[:, k] * padded[KERNEL_DAYS - 1 - k:KERNEL_DAYS - 1 - k + runoff.shape[0]] for k in range(KERNEL_DAYS))
+        return routed, out, state
+
+
+def independent_folds(W, n_folds, seed=2026):
+    share = (W > 0).float() @ (W > 0).float().T > 0
+    n = W.shape[0]
+    group = list(range(n))
+
+    def root(i):
+        while group[i] != i:
+            i = group[i]
+        return i
+    for i in range(n):
+        for j in range(n):
+            if share[i, j]:
+                group[root(i)] = root(j)
+    roots = sorted({root(i) for i in range(n)})
+    sizes = {r: sum(root(i) == r for i in range(n)) for r in roots}
+    load = [0] * n_folds
+    assigned = {}
+    for r in sorted(np.random.default_rng(seed).permutation(roots).tolist(), key=lambda r: -sizes[r]):
+        k = int(np.argmin(load))
+        assigned[r] = k
+        load[k] += sizes[r]
+    return np.array([assigned[root(i)] for i in range(n)]), len(roots), load
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("inputs")
+    ap.add_argument("out")
+    ap.add_argument("iterations", type=int)
+    ap.add_argument("--mlp", default="")
+    ap.add_argument("--fold", type=int, default=None)
+    ap.add_argument("--folds", type=int, default=3)
+    ap.add_argument("--lr", type=float, default=0.02)
+    ap.add_argument("--lr-mlp", type=float, default=3e-3)
+    ap.add_argument("--every", type=int, default=25)
+    ap.add_argument("--dtype", default="float32")
+    ap.add_argument("--rock-thickness", type=float, default=30.0)
+    args = ap.parse_args()
+    torch.set_num_threads(1)
+    dtype = getattr(torch, args.dtype)
+    torch.set_default_dtype(dtype)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    D = np.load(args.inputs, allow_pickle=True)
+    dates = pd.DatetimeIndex(D["dates"])
+    ids = [str(s) for s in D["station_ids"]]
+    names = [str(c) for c in D["attribute_names"]]
+    attrs = {c: torch.tensor(D["attributes"][:, i], dtype=dtype) for i, c in enumerate(names)}
+    attrs["area_km2"] = torch.tensor(D["area_km2"], dtype=dtype)
+    to_m3s = attrs["area_km2"] * 1000.0 / 86400.0
+    apport = torch.tensor(D["apport"], dtype=dtype)
+    etp = torch.tensor(D["etp"], dtype=dtype)
+    q_obs = torch.tensor(D["q_obs"], dtype=dtype)
+    doy = torch.tensor(dates.dayofyear.to_numpy())
+    spin = np.flatnonzero(dates.year == 2000)
+    train = np.flatnonzero((dates >= "2001-01-01") & (dates <= "2018-12-31"))
+    scored = np.asarray(dates[train] >= "2003-01-01")
+    val = np.asarray((dates >= "2019-01-01") & (dates <= "2021-12-31"))
+    thresholds = []
+    for s in range(len(ids)):
+        q = D["q_obs"][train, s]
+        q = q[np.isfinite(q)]
+        thresholds.append(float(np.quantile(q, 0.75)) if len(q) > 100 else float("inf"))
+    thresholds = torch.tensor(thresholds, dtype=dtype)
+    keep = torch.isfinite(thresholds)
+    held_out = torch.zeros(len(ids), dtype=torch.bool)
+    if args.fold is not None:
+        fold_of, n_groups, load = independent_folds(torch.tensor(D["basin_weights"]), args.folds)
+        held_out = torch.tensor(fold_of == args.fold)
+        print(f"{n_groups} groupes de bassins indépendants, plis de {load} stations ; pli {args.fold} : {int((held_out & keep).sum())} stations écartées", flush=True)
+    fit = keep & ~held_out
+    mlps = {m for m in args.mlp.split(",") if m}
+    torch.manual_seed(7)
+    model = BasinHillslope(attrs, mlps, args.rock_thickness)
+    globals_ = [p for n, p in model.named_parameters() if "." not in n]
+    nets = [p for n, p in model.named_parameters() if "." in n]
+    opt = torch.optim.Adam([{"params": globals_, "lr": args.lr}] + ([{"params": nets, "lr": args.lr_mlp}] if nets else []))
+    print(f"{len(ids)} stations, {int(fit.sum())} à l'entraînement ; MLP : {sorted(mlps) or 'aucun'} ; {sum(p.numel() for p in model.parameters())} paramètres", flush=True)
+    t_tr, t_spin = torch.tensor(train), torch.tensor(spin)
+    log = []
+    for it in range(args.iterations + 1):
+        t0 = time.time()
+        line = {"iteration": it}
+        if it % args.every == 0 or it == args.iterations:
+            with torch.no_grad():
+                routed_all, out_all, _ = model(apport, etp, spinup=(apport[t_spin], etp[t_spin]), keep=True)
+            q_all = routed_all * to_m3s
+            tab = validation_table(q_obs[val].double(), q_all[val].double(), doy[val], thresholds.double(), ids)
+            ok = keep.numpy() & np.isfinite(tab.sum(axis=1).to_numpy())
+            line["perte_validation"] = float(tab[ok].sum(axis=1).mean())
+            if args.fold is not None:
+                line["perte_validation_ecartees"] = float(tab[ok & held_out.numpy()].sum(axis=1).mean())
+            tab["ecartee"] = held_out.numpy()
+            tab.to_csv(out_dir / f"validation-it{it:04d}.csv")
+            np.savez_compressed(out_dir / f"series-it{it:04d}.npz", q_sim=q_all.numpy(), q_obs=D["q_obs"], dates=D["dates"], station_ids=np.array(ids, dtype=object), **{k: v.numpy() for k, v in out_all.items()})
+            torch.save(model.state_dict(), out_dir / f"modele-it{it:04d}.pt")
+        if it < args.iterations:
+            routed, _, _ = model(apport[t_tr], etp[t_tr], spinup=(apport[t_spin], etp[t_spin]))
+            q_sim = routed * to_m3s
+            loss = training_loss(q_obs[t_tr][scored][:, fit].double(), q_sim[scored][:, fit].double(), doy[t_tr][scored], thresholds[fit].double())
+            opt.zero_grad()
+            loss.backward()
+            line["perte_entrainement"] = float(loss.detach())
+            line["norme_gradient"] = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
+            opt.step()
+        line["secondes"] = time.time() - t0
+        line.update({"anisotropie": float(torch.exp(model.log_anisotropy)), "macropores": float(torch.exp(model.log_macropore)), "decroissance": float(torch.exp(model.log_decay)), "echelle_saturee_m": float(torch.exp(model.log_sat_scale)), "kc": float(model.kc()), "delai_j": float(torch.exp(model.log_lag)), "exposant_delai": float(model.lag_exponent), "roc_k_m_s": float(torch.exp(model.log_rock_k)) / 86400.0, "roc_porosite": float(torch.exp(model.log_rock_porosity))})
+        log.append(line)
+        print(" | ".join(f"{k} {v:.4f}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()), flush=True)
+        pd.DataFrame(log).to_csv(out_dir / "journal.csv", index=False)
+
+
+if __name__ == "__main__":
+    main()

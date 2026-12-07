@@ -102,3 +102,33 @@ def test_gradients_are_finite():
     for name in ("ks_lateral", "ks_vertical", "alpha", "n", "thetas"):
         g = getattr(params, name).grad
         assert g is not None and torch.isfinite(g).all() and g.abs().sum() > 0
+
+
+ROCK = dict(rock_thickness_m=30.0, rock_porosity=0.01, rock_ks=0.0864)
+
+
+def test_rock_closes_balance_and_respects_bounds():
+    column, state = build(**ROCK)
+    rain, etp = forcing(1095, 3, seed=4)
+    start = column.total_water(state)
+    end, out = column.run(state, rain, etp, torch.full_like(rain, 0.1))
+    leaving = out["q_surface"] + out["q_base"] + out["etr"] + out["pumping_taken"]
+    error = rain.sum(0) - leaving.sum(0) - (column.total_water(end) - start)
+    assert error.abs().max() < 1e-6 * rain.sum(0).max()
+    assert (end.profile_water >= column.profile_dry - 1e-9).all() and (end.profile_water <= column.profile_saturated + 1e-9).all()
+
+
+def test_rock_sustains_baseflow_after_the_deposit_drains():
+    """Sol mince (1,5 m), quatre mois secs sous une ETP d'été de 3 mm/j : sans roc le débit de base s'arrête vers le troisième mois, avec un roc de 1e-6 m/s sur 30 m il dure."""
+    summer = dict(profile_depth_m=1.5)
+    zero = torch.zeros(240, 1, dtype=torch.float64)
+    etp = torch.full_like(zero, 3.0)
+    q = {}
+    for name, extra in (("sans", {}), ("avec", ROCK)):
+        column, _ = build(n=1, **summer, **extra)
+        state = column.initial_state(torch.full_like(column.p.fraction, 0.6))
+        _, out = column.run(state, zero, etp)
+        q[name] = out["q_base"][:, 0]
+    late = slice(100, 130)
+    assert q["sans"][late].mean() < 0.01
+    assert q["avec"][late].mean() > 0.05

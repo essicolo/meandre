@@ -12,6 +12,8 @@ Flux, par jour :
 - prélèvement souterrain pris dans le profil ;
 - débordement : l'eau au-delà de la saturation du profil remonte dans les racines, au-delà de la saturation des racines elle ruisselle.
 
+Roc fracturé, optionnel : sous la base du dépôt, une couche d'épaisseur `rock_thickness_m`, de porosité de fracture `rock_porosity` et de conductivité `rock_ks` uniformes. Les fractures se vident à succion quasi nulle : l'eau du roc est la porosité fois l'épaisseur saturée, sans frange, et sa transmissivité la conductivité fois cette épaisseur. Sans roc, la base du dépôt est imperméable et un sol mince se vide jusqu'au roc en été, ce qui arrête le débit de base (mesuré le 2026-12-07 sur 169 bassins : un tiers des étiages d'été simulés sous 5 % de l'observé). Les essais de puits des PACES donnent au roc des trente à soixante premiers mètres des conductivités médianes de 2e-7 à 1,5e-5 m/s.
+
 Résolution. Toutes les relations d'équilibre sont tabulées une fois par simulation sur une grille de profondeurs de nappe propre à chaque colonne : eau du profil, eau d'équilibre des racines, transmissivité. Le bilan implicite de l'écoulement latéral, S' + dt r(S') = S + apport amont, et l'équilibre commun de l'échange vertical se résolvent en évaluant la fonction sur toute la grille et en interpolant au changement de signe : pas d'itération, et la solution reste différentiable par l'interpolation. Les fonctions étant monotones, le changement de signe est unique ; le coude de la saturation, où la porosité de drainage de la frange tend vers zéro, ne fait plus osciller le pas d'un jour.
 Unités : états et flux en mm et mm/j, rapportés à la surface de la position ; les sorties sont rapportées à la surface du tronçon.
 """
@@ -53,6 +55,9 @@ class HillslopeParams:
     ks_lateral: Tensor
     decay_length_m: Tensor | None = None  # la conductivité latérale décroît en exp(-profondeur / e)
     ks_macropore: Tensor | None = None  # conductivité verticale des macropores, active près de la saturation
+    rock_thickness_m: Tensor | None = None  # épaisseur du roc fracturé sous la base du dépôt ; absent, base imperméable
+    rock_porosity: Tensor | None = None  # porosité des fractures, qui se vident à succion quasi nulle
+    rock_ks: Tensor | None = None  # conductivité du roc fracturé, m/j
 
 
 @dataclass
@@ -127,6 +132,29 @@ class HillslopeColumn:
         self.profile_saturated = sat_profile.reshape(self.shape)
         self.profile_dry = self.profile_eq[:, -1].reshape(self.shape)
         self.root_eq_at_base = self.root_eq[:, config.root_zone_points].reshape(self.shape)
+        if p.rock_thickness_m is not None:
+            self._add_rock()
+
+    def _add_rock(self) -> None:
+        """Ajoute le roc fracturé aux tables : points de grille dans le roc, eau et transmissivité du roc ajoutées à celles du dépôt."""
+        p = self.p
+        base, rock = _flat(p.profile_depth_m), _flat(p.rock_thickness_m)
+        u = torch.linspace(0.0, 1.0, 9, dtype=base.dtype, device=base.device)[1:]
+        extra = base[:, None] + rock[:, None] * u[None, :]
+        grid, order = torch.sort(torch.cat([self.depth_grid, extra], 1), dim=1)
+        k = self.c.root_zone_points
+        assert bool((order[:, :k + 1] == torch.arange(k + 1, device=order.device)).all()), "points du roc dans la zone racinaire"
+        profile_eq = _interp_rows(grid, self.depth_grid, self.profile_eq)
+        t_grid = _interp_rows(grid, self.depth_grid, self.t_grid)
+        saturated_rock = torch.clamp(base[:, None] + rock[:, None] - torch.maximum(grid, base[:, None]), min=0.0)
+        self.depth_grid = grid
+        self.profile_eq = profile_eq + 1000.0 * _flat(p.rock_porosity)[:, None] * saturated_rock
+        self.t_grid = t_grid + _flat(p.rock_ks)[:, None] * saturated_rock
+        self.root_eq = self._root_equilibrium_flat(grid)
+        self.total_eq = self.profile_eq + self.root_eq
+        self.profile_saturated = self.profile_eq[:, k].reshape(self.shape)
+        self.profile_dry = self.profile_eq[:, -1].reshape(self.shape)
+        self.root_eq_at_base = self.root_eq[:, k].reshape(self.shape)
 
     # Lois de départ, remplaçables par un MLP monotone.
     def _saturated_fraction(self, depth: Tensor) -> Tensor:
@@ -303,7 +331,7 @@ def uniform_params(n_reaches: int, positions: tuple[float, ...], dtype=torch.flo
             args[field.name] = f
         elif field.name in ("length_m", "slope"):
             args[field.name] = torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
-        elif field.name in ("decay_length_m", "ks_macropore") and values.get(field.name) is None:
+        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks") and values.get(field.name) is None:
             args[field.name] = None
         else:
             args[field.name] = full(values[field.name])
