@@ -33,7 +33,7 @@ def test_configuration_weights_are_all_set():
     poses = _weights_of_the_call()
     accepted = set(inspect.signature(HydroLoss.__init__).parameters)
     missing = {}
-    for f in glob.glob(os.path.join(ROOT, ".runs", "quebec", "*.toml")) + glob.glob(os.path.join(ROOT, "experiments", "**", "config", "*.toml"), recursive=True):
+    for f in glob.glob(os.path.join(ROOT, ".runs", "quebec", "*.toml")) + glob.glob(os.path.join(ROOT, "experiments", "**", "config", "*.toml"), recursive=True) + glob.glob(os.path.join(ROOT, "experiments", "unified-profile", "*.toml")):
         section = normalize_loss_section(tomllib.load(open(f, "rb")).get("loss", {}))
         for key, value in section.items():
             if not key.startswith("w_") or key not in accepted or key in OUTSIDE_CALL:

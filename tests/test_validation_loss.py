@@ -39,3 +39,18 @@ def test_too_short_station_ignored():
     q_short = q.clone()
     q_short[20:] = float("nan")
     assert _fake_trainer()._validation_discharge_loss(q_short, q) == float("inf")
+
+
+def test_every_discharge_term_of_the_training_loss_counts():
+    """Perte reconditionnee (2026-12-07) : chaque terme de debit pose dans [loss] compte dans la perte de validation, qui choisit l'epoque ; un terme absent y serait invisible."""
+    from meandre.training import loss as L
+    q = _series()
+    sim = 0.9 * q.roll(3, 0) + 0.1
+    thr = torch.quantile(q[:, 0], 0.75).reshape(1)
+    expected = {"w_r": L.differentiable_r_loss, "w_beta": L.differentiable_beta_loss, "w_gamma": L.differentiable_gamma_loss, "w_dq": L.differentiable_dq_loss, "w_peak_ratio": lambda o, s: L.differentiable_peak_ratio_loss(o, s, thr[0])}
+    for name, f in expected.items():
+        tr = _fake_trainer(w_kge=0.0, w_pbias=0.0, **{name: 1.0})
+        tr.loss_fn.peak_threshold = thr
+        got = tr._validation_discharge_loss(q, sim)
+        want = float(f(q[:, 0], sim[:, 0]))
+        assert want > 1e-3 and abs(got - want) < 1e-5, (name, got, want)

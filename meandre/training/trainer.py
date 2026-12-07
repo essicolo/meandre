@@ -2452,7 +2452,9 @@ class Trainer:
         """Termes de debit de la perte, memes poids, par station puis moyennes ponderees ; doy, jour de l'annee de chaque ligne (celui de la validation par defaut)."""
         from meandre.training.loss import (differentiable_kge_loss, differentiable_pbias_loss,
                                            differentiable_log_mse_loss, differentiable_low_flow_loss,
-                                           differentiable_fdc_low_loss, differentiable_summer_min_loss)
+                                           differentiable_fdc_low_loss, differentiable_summer_min_loss,
+                                           differentiable_r_loss, differentiable_beta_loss, differentiable_gamma_loss,
+                                           differentiable_dq_loss, differentiable_peak_ratio_loss, differentiable_mse_loss)
         lf = self.loss_fn
         term_list = []
         summer_min = None
@@ -2474,6 +2476,23 @@ class Trainer:
                 t = t + lf.w_fdc_low * differentiable_fdc_low_loss(qo, qs)
             if summer_min is not None:
                 t = t + lf.w_summer_min * summer_min[s]
+            # TERMES DE LA PERTE RECONDITIONNEE (2026-12-07) : la validation ne lisait que les six
+            # termes ci-dessus, si bien qu'un terme pose dans [loss] hors de cette liste entrainait
+            # sans compter dans le choix de l'epoque. Memes fonctions et memes seuils qu'a l'entrainement.
+            if getattr(lf, "w_r", 0.0) > 0:
+                t = t + lf.w_r * differentiable_r_loss(qo, qs)
+            if getattr(lf, "w_beta", 0.0) > 0:
+                t = t + lf.w_beta * differentiable_beta_loss(qo, qs)
+            if getattr(lf, "w_gamma", 0.0) > 0:
+                t = t + lf.w_gamma * differentiable_gamma_loss(qo, qs)
+            if getattr(lf, "w_dq", 0.0) > 0:
+                t = t + lf.w_dq * differentiable_dq_loss(qo, qs)
+            _thr = getattr(lf, "peak_threshold", None)
+            if getattr(lf, "w_peak_ratio", 0.0) > 0 and _thr is not None:
+                t = t + lf.w_peak_ratio * differentiable_peak_ratio_loss(qo, qs, (_thr[s] if _thr.numel() > 1 else _thr.reshape(())).to(qo.device))
+            _var = getattr(lf, "station_var", None)
+            if getattr(lf, "w_mse", 0.0) > 0:
+                t = t + lf.w_mse * differentiable_mse_loss(qo, qs, None if _var is None else (_var[s] if _var.numel() > 1 else _var.reshape(())).to(qo.device))
             term_list.append(float(t))
         return float(sum(term_list) / len(term_list)) if term_list else float("inf")
 
