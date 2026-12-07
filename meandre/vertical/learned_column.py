@@ -91,45 +91,54 @@ class LearnedColumn(nn.Module):
         return self._fraction(g.expand_as(s), a.expand(s.shape[0], -1), b.expand(s.shape[0], -1), c.expand(s.shape[0], -1), s)
 
     def run(self, state, apport, etp, temp, latent, pumping, keep_states=False):
-        """Simule les jours de `apport` (jours, tronçons), en mm/j. Rend les flux du tronçon en mm/j et l'état final."""
+        """Simule les jours de `apport` (jours, tronçons), en mm/j. Rend les flux du tronçon en mm/j et l'état final.
+
+        Les cinq fractions du jour se lisent sur les stocks du DÉBUT du jour (schéma explicite), puis s'appliquent dans l'ordre aux quantités restantes : le bilan ferme quel que soit l'ordre, et les fractions se calculent en une seule opération groupée.
+        """
+        j = self.config.n_monotone
         raw = self._law_outputs(latent, apport, etp, temp)  # (T, N, n_out)
         weights = self.column_weights(latent)  # (N, K)
         cap = self.capacities(latent) * weights[..., None]  # capacité rapportée au tronçon, (N, K, 3)
-        gates = {name: self._gate(raw, name) for name in GATES}
-        split = torch.sigmoid(raw[..., -1])  # part hypodermique de la vidange du versant
+        gate_cap = cap[..., [GATE_STORE[g] for g in GATES]]  # (N, K, 5)
+        n_gates = len(GATES)
+        body = raw[..., :-1].reshape(*raw.shape[:2], n_gates, self.gate_width)
+        g = body[..., 0][:, :, None, :]  # (T, N, 1, 5)
+        a = nn.functional.softplus(body[..., 1:1 + j])[:, :, None]  # (T, N, 1, 5, J)
+        b = nn.functional.softplus(body[..., 1 + j:1 + 2 * j])[:, :, None]
+        c = body[..., 1 + 2 * j:1 + 3 * j][:, :, None]
+        split = torch.sigmoid(raw[..., -1])[:, :, None]  # part hypodermique de la vidange du versant, (T, N, 1)
+        inflow_all = apport[..., None] * weights  # (T, N, K)
+        demand_all = etp[..., None] * weights
+        pump_all = pumping[..., None] * weights
+        days = zip(g.unbind(0), a.unbind(0), b.unbind(0), c.unbind(0), split.unbind(0), inflow_all.unbind(0), demand_all.unbind(0), pump_all.unbind(0))
         s1, s2, s3 = state.storage.unbind(-1)
         names = ("q_fast", "q_interflow", "q_base", "etr", "recharge", "pumping_taken")
         series = {k: [] for k in names}
         stores = []
-
-        def frac(name, store, day):
-            g, a, b, c = gates[name]
-            return self._fraction(g[day][:, None], a[day][:, None, :], b[day][:, None, :], c[day][:, None, :], store / cap[..., GATE_STORE[name]])
-
-        for day in range(apport.shape[0]):
-            inflow = apport[day][:, None] * weights
-            r = frac("runoff", s1, day)
-            q_fast = r * inflow
+        for g_d, a_d, b_d, c_d, split_d, inflow, demand, pump in days:
+            fill = torch.stack([s1, s1, s1, s2, s3], dim=-1) / gate_cap  # (N, K, 5)
+            f = torch.sigmoid(g_d + (a_d * torch.sigmoid(b_d * (fill[..., None] - c_d))).sum(-1))
+            f_runoff, f_et, f_root, f_hill, f_gw = f.unbind(-1)
+            q_fast = f_runoff * inflow
             s1 = s1 + inflow - q_fast
-            etr = torch.minimum(etp[day][:, None] * weights * frac("et", s1, day), s1)
+            etr = torch.minimum(demand * f_et, s1)
             s1 = s1 - etr
-            perc = frac("root", s1, day) * s1
+            perc = f_root * s1
             s1 = s1 - perc
-            s2 = s2 + perc
-            drain = frac("hillslope", s2, day) * s2
-            interflow = split[day][:, None] * drain
+            drain = f_hill * s2
+            interflow = split_d * drain
             recharge = drain - interflow
-            s2 = s2 - drain
+            s2 = s2 + perc - drain
             s3 = s3 + recharge
-            taken = torch.minimum(pumping[day][:, None] * weights, s3)
+            taken = torch.minimum(pump, s3)
             s3 = s3 - taken
-            base = frac("groundwater", s3, day) * s3
+            base = f_gw * s3
             s3 = s3 - base
             for k, v in zip(names, (q_fast, interflow, base, etr, recharge, taken)):
-                series[k].append(v.sum(-1))
+                series[k].append(v)
             if keep_states:
-                stores.append(torch.stack([s1.sum(-1), s2.sum(-1), s3.sum(-1)], dim=-1))
-        out = {k: torch.stack(v) for k, v in series.items()}
+                stores.append(torch.stack([s1, s2, s3], dim=-1).sum(1))
+        out = {k: torch.stack(v).sum(-1) for k, v in series.items()}
         if keep_states:
             out["storage"] = torch.stack(stores)
         return out, LearnedColumnState(torch.stack([s1, s2, s3], dim=-1))
