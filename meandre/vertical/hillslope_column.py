@@ -2,17 +2,17 @@
 
 Un tronçon porte P positions le long de son versant, de la rivière (indice 0) à la ligne de partage, chacune avec une colonne de sol de la surface à la base du profil. La colonne a deux états, en mm : l'eau de la zone racinaire et l'eau du profil sous les racines.
 
-Sous les racines, le profil de succion est à l'équilibre hydrostatique avec la nappe : à la hauteur y au-dessus de la nappe la succion vaut y, la teneur en eau suit la courbe de rétention de van Genuchten. L'eau du profil est donc une fonction de la profondeur de la nappe (table de `hydrostatic.table`), la nappe est la profondeur où la pression s'annule et la porosité de drainage est la pente de cette table : rien n'est appris pour elle.
+Sous les racines, le profil de succion est à l'équilibre hydrostatique avec la nappe : à la hauteur y au-dessus de la nappe la succion vaut y, la teneur en eau suit la courbe de rétention de van Genuchten. L'eau du profil est donc une fonction de la profondeur de la nappe, la nappe est la profondeur où la pression s'annule et la porosité de drainage est la pente de cette fonction : rien n'est appris pour elle. Quand le profil est saturé, la nappe monte dans la zone racinaire selon l'eau de celle-ci, par la même courbe d'équilibre.
 
 Flux, par jour :
 - part saturée de la surface : loi de la profondeur de la nappe, exp(-d / e) au départ ; la pluie qui y tombe ruisselle, l'évaporation y est prise au taux potentiel dans le profil ;
 - transpiration dans la zone racinaire : ETP fois une réduction selon la succion, 1 / (1 + (psi / psi50)^p) au départ ;
-- échange vertical entre la zone racinaire et la nappe par Darcy, q = K (1 - psi_r / (d - z_c)), avec psi_r la succion moyenne des racines, d la profondeur de la nappe, z_c le milieu de la zone racinaire. Vers le bas la conductivité est celle de la zone racinaire, K(theta) : c'est le drainage par gravité quand les racines sont plus humides que l'équilibre, et il ne passe pas par la conductivité, très faible, du profil d'équilibre au-dessus de la nappe (remarque d'Essi, 2026-12-07). Vers le haut c'est la remontée capillaire, à la conductivité d'équilibre de la base des racines. L'échange s'arrête à l'équilibre : il ne peut pas le dépasser en un pas ;
-- écoulement latéral de la zone saturée par Darcy, F = T dH / dx (m²/j par mètre de largeur), T la transmissivité sous la nappe (conductivité latérale décroissante avec la profondeur), H la cote de la nappe au-dessus de la rivière sur un versant plan de pente tan(beta). La position 0 se vide dans la rivière, qui ne réalimente pas le versant ;
+- échange vertical entre la zone racinaire et la nappe par Darcy, q = K (1 - psi_r / (d - z_c)), psi_r la succion moyenne des racines, d la profondeur de la nappe, z_c le milieu de la zone racinaire. Vers le bas, K est la conductivité de la zone racinaire, matrice de van Genuchten plus macropores, K_mac exp(-psi_r / psi_mac) (Jarvis 1994) : les puits en nappe libre remontent un jour après la pluie, alors que la matrice seule mettrait des centaines de jours à drainer un mètre de loam (mesuré le 2026-12-07). Le drainage ne passe donc pas par la conductivité, très faible, du profil d'équilibre au-dessus de la nappe (remarque d'Essi, 2026-12-07). Vers le haut c'est la remontée capillaire, à la conductivité de la matrice à la base des racines. L'échange s'arrête à l'équilibre commun des deux stocks, où l'eau totale égale l'eau d'équilibre de la nappe qu'elle produit ;
+- écoulement latéral de la zone saturée par Darcy, F = T dH / dx (m²/j par mètre de largeur), T la transmissivité de toute la colonne sous la nappe et dans la frange (conductivité latérale décroissante avec la profondeur), H la cote de la nappe sur un versant plan de pente tan(beta). La position 0 se vide dans la rivière, qui ne réalimente pas le versant ;
 - prélèvement souterrain pris dans le profil ;
 - débordement : l'eau au-delà de la saturation du profil remonte dans les racines, au-delà de la saturation des racines elle ruisselle.
 
-Le flux latéral est traité implicitement par rapport à son stock d'origine (une itération de Newton, dérivée par différence dans la table) : un pas d'un jour reste stable quand le versant se vide en quelques heures.
+Résolution. Toutes les relations d'équilibre sont tabulées une fois par simulation sur une grille de profondeurs de nappe propre à chaque colonne : eau du profil, eau d'équilibre des racines, transmissivité. Le bilan implicite de l'écoulement latéral, S' + dt r(S') = S + apport amont, et l'équilibre commun de l'échange vertical se résolvent en évaluant la fonction sur toute la grille et en interpolant au changement de signe : pas d'itération, et la solution reste différentiable par l'interpolation. Les fonctions étant monotones, le changement de signe est unique ; le coude de la saturation, où la porosité de drainage de la frange tend vers zéro, ne fait plus osciller le pas d'un jour.
 Unités : états et flux en mm et mm/j, rapportés à la surface de la position ; les sorties sont rapportées à la surface du tronçon.
 """
 from __future__ import annotations
@@ -31,11 +31,10 @@ class HillslopeConfig:
     stress_psi50_m: float = 150.0  # succion de demi-prélèvement, flétrissement conventionnel (1,5 MPa)
     stress_shape: float = 3.0  # exposant de la loi en S (van Genuchten 1987)
     saturation_depth_scale_m: float = 0.3  # profondeur de nappe à laquelle la part saturée tombe à 1/e
+    macropore_suction_m: float = 0.3  # succion à laquelle la conductivité des macropores tombe à 1/e
     quadrature_points: int = 6  # points de Gauss-Legendre de l'eau d'équilibre de la zone racinaire
+    root_zone_points: int = 8  # points de la grille des profondeurs de nappe dans la zone racinaire
     substeps: int = 1  # sous-pas par jour ; 1 en service, plus pour vérifier la convergence
-    derivative_step_mm: float = 0.1  # écart de la différence finie du flux latéral
-    lateral_iterations: int = 1  # balayages de la chaîne des positions par pas ; un suffit (mesuré le 2026-12-07 : 2 balayages changent le débit de moins de 0,3 %)
-    bisection_steps: int = 30  # pas de bissection des bilans implicites : 1e-6 mm de précision sur un intervalle de 1 000 mm
 
 
 @dataclass
@@ -50,9 +49,10 @@ class HillslopeParams:
     theta_r: Tensor
     alpha: Tensor  # 1/m
     n: Tensor
-    ks_vertical: Tensor
+    ks_vertical: Tensor  # conductivité à saturation de la matrice
     ks_lateral: Tensor
-    decay_length_m: Tensor | None = None  # la conductivité latérale décroît en exp(-profondeur / e) sous les racines
+    decay_length_m: Tensor | None = None  # la conductivité latérale décroît en exp(-profondeur / e)
+    ks_macropore: Tensor | None = None  # conductivité verticale des macropores, active près de la saturation
 
 
 @dataclass
@@ -65,6 +65,28 @@ def _flat(x: Tensor) -> Tensor:
     return x.reshape(-1)
 
 
+def _interp(x: Tensor, xp: Tensor, fp: Tensor) -> Tensor:
+    """Interpolation linéaire ligne par ligne : x (N,) dans xp (N, G) croissant, valeurs fp (N, G) ; bornée aux extrémités."""
+    g = xp.shape[1]
+    idx = torch.searchsorted(xp.detach().contiguous(), x.detach()[:, None].contiguous()).squeeze(1).clamp(1, g - 1)
+    lo = idx - 1
+    x0, x1 = xp.gather(1, lo[:, None]).squeeze(1), xp.gather(1, idx[:, None]).squeeze(1)
+    a = torch.clamp((x - x0) / torch.clamp(x1 - x0, min=1e-12), 0.0, 1.0)
+    return fp.gather(1, lo[:, None]).squeeze(1) * (1.0 - a) + fp.gather(1, idx[:, None]).squeeze(1) * a
+
+
+def _root_of_decreasing(f: Tensor, d: Tensor) -> Tensor:
+    """Zéro, par ligne, d'une fonction décroissante échantillonnée f (N, G) sur la grille d (N, G) croissante ; interpolation linéaire au changement de signe, bornée aux extrémités."""
+    g = f.shape[1]
+    positive = (f.detach() >= 0.0).sum(1)
+    hi = positive.clamp(1, g - 1)
+    lo = hi - 1
+    f0, f1 = f.gather(1, lo[:, None]).squeeze(1), f.gather(1, hi[:, None]).squeeze(1)
+    d0, d1 = d.gather(1, lo[:, None]).squeeze(1), d.gather(1, hi[:, None]).squeeze(1)
+    a = torch.clamp(f0 / torch.clamp(f0 - f1, min=1e-12), 0.0, 1.0)
+    return d0 + a * (d1 - d0)
+
+
 class HillslopeColumn:
     def __init__(self, params: HillslopeParams, config: HillslopeConfig = HillslopeConfig(), saturated_fraction_law=None, stress_law=None):
         self.p, self.c = params, config
@@ -72,25 +94,39 @@ class HillslopeColumn:
         self.stress_law = stress_law or self._stress
         p = params
         self.shape = p.fraction.shape
+        dtype, device = p.fraction.dtype, p.fraction.device
+        pairs = gauss_legendre(config.quadrature_points)
+        self.xq = torch.tensor([x for x, _ in pairs], dtype=dtype, device=device)
+        self.wq = torch.tensor([w for _, w in pairs], dtype=dtype, device=device)
         self.thickness = p.profile_depth_m - p.root_depth_m
         decay = None if p.decay_length_m is None else _flat(p.decay_length_m)
-        tb, tr, _ = hydrostatic.table(_flat(self.thickness), _flat(p.thetas), _flat(p.theta_r), _flat(p.alpha), _flat(p.n), _flat(p.ks_lateral), decay)
-        self.theta_bar, self.transmissivity = tb, tr
-        self.grid = hydrostatic._water_table_grid(_flat(self.thickness))
-        # Transmissivité de toute la colonne, de la surface à la base, selon la hauteur de la nappe : quand la nappe monte dans la zone racinaire, celle-ci conduit aussi.
-        _, self.t_full, _ = hydrostatic.table(_flat(p.profile_depth_m), _flat(p.thetas), _flat(p.theta_r), _flat(p.alpha), _flat(p.n), _flat(p.ks_lateral), decay)
-        self.grid_full = hydrostatic._water_table_grid(_flat(p.profile_depth_m))
+        # Eau du profil sous les racines selon la hauteur de la nappe au-dessus de sa base.
+        theta_bar, _, _ = hydrostatic.table(_flat(self.thickness), _flat(p.thetas), _flat(p.theta_r), _flat(p.alpha), _flat(p.n), _flat(p.ks_lateral), decay)
+        heights = hydrostatic._water_table_grid(_flat(self.thickness))
+        # Transmissivité de toute la colonne selon la hauteur de la nappe au-dessus de la base du profil.
+        _, t_full, _ = hydrostatic.table(_flat(p.profile_depth_m), _flat(p.thetas), _flat(p.theta_r), _flat(p.alpha), _flat(p.n), _flat(p.ks_lateral), decay)
+        heights_full = hydrostatic._water_table_grid(_flat(p.profile_depth_m))
+        # Grille des profondeurs de nappe, croissante : dans la zone racinaire, puis sous elle jusqu'à 100 m sous la base du profil.
+        zr = _flat(p.root_depth_m)
+        u = torch.linspace(0.0, 1.0, config.root_zone_points + 1, dtype=dtype, device=device)[:-1]
+        below = _flat(p.profile_depth_m)[:, None] - heights.flip(1)
+        self.depth_grid = torch.cat([u[None, :] * zr[:, None], below], 1)
+        thickness = _flat(self.thickness)
+        sat_profile = 1000.0 * _flat(p.thetas) * thickness
+        self.profile_eq = torch.cat([sat_profile[:, None].expand(-1, config.root_zone_points), 1000.0 * theta_bar.flip(1) * thickness[:, None]], 1)
+        self.root_eq = self._root_equilibrium_flat(self.depth_grid)
+        self.total_eq = self.profile_eq + self.root_eq
+        self.t_grid = _interp_rows(_flat(p.profile_depth_m)[:, None] - self.depth_grid, heights_full, t_full)
         extent = p.fraction * p.length_m[:, None]
         self.extent = extent
         self.centre = torch.cumsum(extent, 1) - 0.5 * extent
+        self.dx = torch.cat([self.centre[:, :1], self.centre[:, 1:] - self.centre[:, :-1]], 1)
         self.elevation = self.centre * p.slope[:, None]
         self.root_saturated = 1000.0 * p.thetas * p.root_depth_m
         self.root_residual = 1000.0 * p.theta_r * p.root_depth_m
-        self.profile_saturated = 1000.0 * p.thetas * self.thickness
-        self.profile_dry = 1000.0 * self.theta_bar[:, 0].reshape(self.shape) * self.thickness
-        pairs = gauss_legendre(config.quadrature_points)
-        self.xq = torch.tensor([x for x, _ in pairs], dtype=p.fraction.dtype, device=p.fraction.device)
-        self.wq = torch.tensor([w for _, w in pairs], dtype=p.fraction.dtype, device=p.fraction.device)
+        self.profile_saturated = sat_profile.reshape(self.shape)
+        self.profile_dry = self.profile_eq[:, -1].reshape(self.shape)
+        self.root_eq_at_base = self.root_eq[:, config.root_zone_points].reshape(self.shape)
 
     # Lois de départ, remplaçables par un MLP monotone.
     def _saturated_fraction(self, depth: Tensor) -> Tensor:
@@ -99,48 +135,27 @@ class HillslopeColumn:
     def _stress(self, suction: Tensor) -> Tensor:
         return 1.0 / (1.0 + (torch.clamp(suction, min=0.0) / self.c.stress_psi50_m) ** self.c.stress_shape)
 
-    # Profil sous les racines : profondeur de nappe et transmissivité selon l'eau du profil.
-    def _lookup(self, profile_water: Tensor) -> tuple[Tensor, Tensor]:
-        theta = _flat(profile_water / (1000.0 * self.thickness))
-        g = self.theta_bar.shape[1]
-        idx = torch.searchsorted(self.theta_bar.contiguous(), theta.detach()[:, None].contiguous()).squeeze(1).clamp(1, g - 1)
-        lo = idx - 1
-        t0, t1 = self.theta_bar.gather(1, lo[:, None]).squeeze(1), self.theta_bar.gather(1, idx[:, None]).squeeze(1)
-        a = torch.clamp((theta - t0) / torch.clamp(t1 - t0, min=1e-12), 0.0, 1.0)
-        pick = lambda v: v.gather(1, lo[:, None]).squeeze(1) * (1.0 - a) + v.gather(1, idx[:, None]).squeeze(1) * a
-        height = pick(self.grid).reshape(self.shape)
-        return self.p.profile_depth_m - height, pick(self.transmissivity).reshape(self.shape)
-
-    def water_table_depth(self, state: HillslopeState) -> Tensor:
-        """Profondeur de la nappe sous la surface (m). Profil saturé : la nappe monte dans la zone racinaire avec son remplissage au-delà de l'équilibre."""
-        return self._depth(state.root_water, state.profile_water)
+    def _root_equilibrium_flat(self, depth: Tensor) -> Tensor:
+        """Eau de la zone racinaire à l'équilibre avec une nappe aux profondeurs `depth` (N, G), N = n P ; mm."""
+        p = self.p
+        zr = _flat(p.root_depth_m)[:, None, None]
+        z = 0.5 * zr * (self.xq + 1.0)
+        suction = torch.clamp(depth[..., None] - z, min=0.0)
+        e = lambda v: _flat(v)[:, None, None]
+        theta = hydrostatic._vg_theta(suction, e(p.thetas), e(p.theta_r), e(p.alpha), e(p.n))
+        return 1000.0 * 0.5 * zr[..., 0] * (theta * self.wq).sum(-1)
 
     def _depth(self, root_water: Tensor, profile_water: Tensor) -> Tensor:
-        depth, _ = self._lookup(profile_water)
-        full = profile_water >= self.profile_saturated - 1e-6
-        eq = self._root_equilibrium(self.p.root_depth_m)
-        fill = torch.clamp((root_water - eq) / torch.clamp(self.root_saturated - eq, min=1e-6), 0.0, 1.0)
-        return torch.where(full, self.p.root_depth_m * (1.0 - fill), depth)
+        """Profondeur de la nappe (m), (n, P) : sous les racines, l'inverse de l'eau d'équilibre du profil ; profil saturé, l'inverse de l'eau d'équilibre des racines."""
+        neg = lambda v: -v
+        below = _interp(neg(_flat(profile_water)), neg(self.profile_eq), self.depth_grid)
+        k = self.c.root_zone_points
+        within = _interp(neg(_flat(root_water)), neg(self.root_eq[:, :k + 1]), self.depth_grid[:, :k + 1])
+        full = _flat(profile_water) >= _flat(self.profile_saturated) - 1e-6
+        return torch.where(full, within, below).reshape(self.shape)
 
-    def _full_transmissivity(self, depth: Tensor) -> Tensor:
-        """Transmissivité de la colonne entière (m²/j) pour une nappe à la profondeur `depth`, interpolée sur la hauteur de la nappe au-dessus de la base."""
-        height = _flat(self.p.profile_depth_m - depth)
-        g = self.grid_full
-        idx = torch.searchsorted(g.contiguous(), height.detach()[:, None].contiguous()).squeeze(1).clamp(1, g.shape[1] - 1)
-        lo = idx - 1
-        g0, g1 = g.gather(1, lo[:, None]).squeeze(1), g.gather(1, idx[:, None]).squeeze(1)
-        a = torch.clamp((height - g0) / torch.clamp(g1 - g0, min=1e-12), 0.0, 1.0)
-        t = self.t_full.gather(1, lo[:, None]).squeeze(1) * (1.0 - a) + self.t_full.gather(1, idx[:, None]).squeeze(1) * a
-        return t.reshape(self.shape)
-
-    def _root_equilibrium(self, depth: Tensor) -> Tensor:
-        """Eau de la zone racinaire à l'équilibre hydrostatique avec une nappe à la profondeur `depth` (mm)."""
-        zr = self.p.root_depth_m
-        z = 0.5 * zr[..., None] * (self.xq + 1.0)
-        suction = torch.clamp(depth[..., None] - z, min=0.0)
-        e = lambda v: v[..., None]
-        theta = hydrostatic._vg_theta(suction, e(self.p.thetas), e(self.p.theta_r), e(self.p.alpha), e(self.p.n))
-        return 1000.0 * 0.5 * zr * (theta * self.wq).sum(-1)
+    def water_table_depth(self, state: HillslopeState) -> Tensor:
+        return self._depth(state.root_water, state.profile_water)
 
     def _root_suction(self, root_water: Tensor) -> Tensor:
         p = self.p
@@ -148,91 +163,10 @@ class HillslopeColumn:
         m = 1.0 - 1.0 / p.n
         return torch.clamp(se ** (-1.0 / m) - 1.0, min=1e-12) ** (1.0 / p.n) / p.alpha
 
-    def _lateral(self, root_water: Tensor, profile_water: Tensor) -> Tensor:
-        """Flux latéral sortant de chaque position vers l'aval (m²/j par mètre de largeur), positif vers la rivière ; la position 0 se vide dans la rivière."""
-        depth = self._depth(root_water, profile_water)
-        t = self._full_transmissivity(depth)
-        head = self.elevation - depth
-        down_head = torch.cat([torch.zeros_like(head[:, :1]), head[:, :-1]], 1)
-        dx = torch.cat([self.centre[:, :1], self.centre[:, 1:] - self.centre[:, :-1]], 1)
-        return t * torch.clamp(head - down_head, min=0.0) / dx
-
-    def _joint_equilibrium_transfer(self, root: Tensor, profile: Tensor) -> Tensor:
-        """Transfert x (mm, positif vers le bas) qui met la zone racinaire à l'équilibre hydrostatique avec la nappe qu'il produit : g(x) = racines − x − équilibre(nappe(racines − x, profil + x)) = 0. g décroît avec x, la bissection converge toujours ; une étape de Newton différentiable au point trouvé rend le gradient."""
-        lower = -torch.clamp(profile - self.profile_dry, min=0.0)
-        upper = torch.clamp(root - self.root_residual, min=0.0)
-
-        def g(x):
-            return root - x - self._root_equilibrium(self._depth(root - x, profile + x))
-
-        with torch.no_grad():
-            lo, hi = lower.detach().clone(), upper.detach().clone()
-            for _ in range(self.c.bisection_steps):
-                mid = 0.5 * (lo + hi)
-                positive = g(mid) > 0.0
-                lo = torch.where(positive, mid, lo)
-                hi = torch.where(positive, hi, mid)
-            x = 0.5 * (lo + hi)
-            d = self.c.derivative_step_mm
-            slope = torch.clamp(-(g(x + d) - g(x - d)) / (2.0 * d), min=1.0)
-        return torch.minimum(torch.maximum(x + g(x) / slope, lower), upper)
-
-    def _lateral_step(self, root: Tensor, profile: Tensor, dt: float) -> tuple[Tensor, Tensor]:
-        """Écoulement latéral d'un pas, implicite sur toute la chaîne des positions. Chaque position fait son bilan F(S') = S' − S − apport amont + dt r(S') = 0, avec r la sortie vers l'aval (mm/j), la cote de la nappe en aval prise à l'estimation courante de fin de pas ; le balayage va de la ligne de partage vers la rivière et se répète `lateral_iterations` fois. F croît avec S', donc la bissection converge toujours, y compris au coude de la saturation, où la porosité de drainage de la frange capillaire tend vers zéro et où Newton oscillait d'un jour à l'autre. La bissection se fait hors gradient ; une dernière étape de Newton différentiable au point trouvé rend le gradient du théorème des fonctions implicites. Rend le profil de fin de pas et le débit vers la rivière (mm/j rapporté au tronçon)."""
-        delta = self.c.derivative_step_mm
-        n_pos = profile.shape[1]
-        dx = torch.cat([self.centre[:, :1], self.centre[:, 1:] - self.centre[:, :-1]], 1)
-        put = lambda x, k, v: torch.cat([x[:, :k], v[:, None], x[:, k + 1:]], 1)
-        estimate = profile
-        volume0 = None
-        for _ in range(self.c.lateral_iterations):
-            head_est = self.elevation - self._depth(root, estimate)
-            cols = list(estimate.unbind(1))
-            inflow = torch.zeros_like(profile[:, 0])
-            for k in range(n_pos - 1, -1, -1):
-                s = profile[:, k]
-
-                def residual(value, k=k, s=s, inflow=inflow):
-                    depth = self._depth(root, put(estimate, k, value))
-                    t = self._full_transmissivity(depth)[:, k]
-                    down = head_est[:, k - 1] if k > 0 else torch.zeros_like(value)
-                    r = 1000.0 * t * torch.clamp(self.elevation[:, k] - depth[:, k] - down, min=0.0) / dx[:, k] / self.extent[:, k]
-                    return value - s - inflow + dt * r
-
-                upper = s + inflow
-                lower = torch.minimum(upper, self.profile_dry[:, k])
-                with torch.no_grad():
-                    lo, hi = lower.detach().clone(), upper.detach().clone()
-                    for _ in range(self.c.bisection_steps):
-                        mid = 0.5 * (lo + hi)
-                        positive = residual(mid) > 0.0
-                        hi = torch.where(positive, mid, hi)
-                        lo = torch.where(positive, lo, mid)
-                    root_value = 0.5 * (lo + hi)
-                    slope = 1.0 + torch.clamp((residual(root_value + delta) - residual(root_value - delta)) / (2.0 * delta) - 1.0, min=0.0)
-                value = root_value - residual(root_value) / slope
-                value = torch.minimum(torch.maximum(value, lower), upper)
-                leaving = upper - value
-                cols[k] = value
-                volume = leaving * self.extent[:, k]
-                if k > 0:
-                    inflow = volume / self.extent[:, k - 1]
-                else:
-                    volume0 = volume
-            estimate = torch.stack(cols, 1)
-        return estimate, volume0 / self.p.length_m
-
     def initial_state(self, depth_m: Tensor) -> HillslopeState:
         """État à l'équilibre hydrostatique pour une nappe à la profondeur donnée, (n, P)."""
-        height = self.p.profile_depth_m - depth_m
-        g = self.grid
-        hf = _flat(height)
-        idx = torch.searchsorted(g.contiguous(), hf[:, None].contiguous()).squeeze(1).clamp(1, g.shape[1] - 1)
-        lo = idx - 1
-        g0, g1 = g.gather(1, lo[:, None]).squeeze(1), g.gather(1, idx[:, None]).squeeze(1)
-        a = torch.clamp((hf - g0) / torch.clamp(g1 - g0, min=1e-12), 0.0, 1.0)
-        theta = self.theta_bar.gather(1, lo[:, None]).squeeze(1) * (1.0 - a) + self.theta_bar.gather(1, idx[:, None]).squeeze(1) * a
-        return HillslopeState(root_water=self._root_equilibrium(depth_m), profile_water=1000.0 * theta.reshape(self.shape) * self.thickness)
+        d = _flat(depth_m)
+        return HillslopeState(root_water=_interp(d, self.depth_grid, self.root_eq).reshape(self.shape), profile_water=_interp(d, self.depth_grid, self.profile_eq).reshape(self.shape))
 
     def total_water(self, state: HillslopeState) -> Tensor:
         """Eau du sol du tronçon (mm), pondérée par la part de chaque position."""
@@ -247,11 +181,50 @@ class HillslopeColumn:
             out = o if out is None else {k: out[k] + o[k] for k in o}
         return state, out
 
+    def _vertical_target(self, root: Tensor, profile: Tensor) -> Tensor:
+        """Transfert (mm, positif vers le bas) qui met les deux stocks à leur équilibre commun : l'eau totale égale l'eau d'équilibre de la nappe qu'elle produit."""
+        total = _flat(root + profile)
+        depth = _root_of_decreasing(self.total_eq - total[:, None], self.depth_grid)
+        return root - _interp(depth, self.depth_grid, self.root_eq).reshape(self.shape)
+
+    def _lateral_step(self, root: Tensor, profile: Tensor, dt: float) -> tuple[Tensor, Tensor]:
+        """Écoulement latéral d'un pas, implicite, de la ligne de partage vers la rivière. Pour chaque position, F(d) = S(d) + dt r(d) − (S + apport amont), S(d) l'eau du profil (augmentée, dans la zone racinaire, de ce qu'il faut aux racines pour y loger la nappe), r(d) la sortie vers l'aval à la profondeur d, la cote de la nappe en aval prise au début du pas. F décroît avec d ; la profondeur de fin de pas est son zéro sur la grille, et la sortie se déduit du bilan. Rend le profil de fin de pas (il peut dépasser la saturation, l'excédent monte ensuite aux racines) et le débit vers la rivière (mm/j rapporté au tronçon)."""
+        p = self.p
+        n, n_pos = self.shape
+        g = self.depth_grid.shape[1]
+        grid = self.depth_grid.reshape(n, n_pos, g)
+        t_grid = self.t_grid.reshape(n, n_pos, g)
+        root_eq = self.root_eq.reshape(n, n_pos, g)
+        in_root = grid < p.root_depth_m[..., None]
+        # Eau du profil sur la grille : équilibre sous les racines ; au-dessus, saturation plus le complément des racines.
+        storage = torch.where(in_root, self.profile_saturated[..., None] + torch.clamp(root_eq - root[..., None], min=0.0), self.profile_eq.reshape(n, n_pos, g))
+        head_start = self.elevation - self._depth(root, profile)
+        rate = 1000.0 * t_grid * torch.clamp(self.elevation[..., None] - grid, min=0.0) / (self.dx * self.extent)[..., None]
+        inflow = torch.zeros_like(profile[:, 0])
+        cols = [None] * n_pos
+        volume0 = None
+        for k in range(n_pos - 1, -1, -1):
+            down = head_start[:, k - 1] if k > 0 else torch.zeros_like(inflow)
+            r_k = 1000.0 * t_grid[:, k] * torch.clamp(self.elevation[:, k, None] - grid[:, k] - down[:, None], min=0.0) / (self.dx[:, k] * self.extent[:, k])[:, None]
+            available = profile[:, k] + inflow
+            f = storage[:, k] + dt * r_k - available[:, None]
+            depth = _root_of_decreasing(f, grid[:, k])
+            out_rate = _interp(depth, grid[:, k], r_k)
+            leaving = torch.minimum(dt * out_rate, torch.clamp(available - self.profile_dry[:, k], min=0.0))
+            cols[k] = available - leaving
+            volume = leaving * self.extent[:, k]
+            if k > 0:
+                inflow = volume / self.extent[:, k - 1]
+            else:
+                volume0 = volume
+        del rate
+        return torch.stack(cols, 1), volume0 / p.length_m
+
     def _substep(self, state: HillslopeState, apport: Tensor, etp: Tensor, pumping: Tensor | None, dt: float) -> tuple[HillslopeState, dict]:
         p = self.p
         root, profile = state.root_water, state.profile_water
         rain, demand = apport[:, None] * dt, etp[:, None] * dt
-        depth = self.water_table_depth(state)
+        depth = self._depth(root, profile)
         # Surface : la part saturée ruisselle et évapore au taux potentiel dans le profil.
         saturated = torch.clamp(self.saturated_fraction_law(depth), 0.0, 1.0)
         runoff = rain * saturated
@@ -262,18 +235,21 @@ class HillslopeColumn:
         suction = self._root_suction(root)
         transpiration = torch.minimum(demand * (1.0 - saturated) * self.stress_law(suction), torch.clamp(root - self.root_residual, min=0.0))
         root = root - transpiration
-        # Échange vertical de Darcy, arrêté à l'équilibre commun des deux stocks : le transfert x vers le bas qui donne racines − x = équilibre(nappe(profil + x)). Arrêté à l'équilibre du début du pas, il le dépassait, parce que dans la frange capillaire 1 mm déplace la nappe de plusieurs centimètres, et oscillait d'un jour à l'autre.
+        # Échange vertical de Darcy, arrêté à l'équilibre commun des deux stocks.
         depth = self._depth(root, profile)
         suction = self._root_suction(root)
-        target = self._joint_equilibrium_transfer(root, profile)
+        target = self._vertical_target(root, profile)
         gap = torch.clamp(depth - 0.5 * p.root_depth_m, min=0.05)
         gradient = 1.0 - suction / gap
         k_down = hydrostatic._vg_k(suction, p.ks_vertical, p.alpha, p.n)
+        if p.ks_macropore is not None:
+            k_down = k_down + p.ks_macropore * torch.exp(-suction / self.c.macropore_suction_m)
         k_up = hydrostatic._vg_k(torch.clamp(depth - p.root_depth_m, min=0.0), p.ks_vertical, p.alpha, p.n)
         down = torch.minimum(1000.0 * dt * k_down * torch.clamp(gradient, min=0.0), torch.clamp(target, min=0.0))
         up = torch.minimum(1000.0 * dt * k_up * torch.clamp(-gradient, min=0.0), torch.clamp(-target, min=0.0))
         root = root - down + up
         profile = profile + down - up
+        # Écoulement latéral implicite.
         profile, baseflow = self._lateral_step(root, profile, dt)
         # Prélèvement souterrain, réparti selon l'eau disponible de chaque position.
         taken = torch.zeros_like(baseflow)
@@ -307,6 +283,16 @@ class HillslopeColumn:
         return state, out
 
 
+def _interp_rows(x: Tensor, xp: Tensor, fp: Tensor) -> Tensor:
+    """Interpolation linéaire de plusieurs points par ligne : x (N, M) dans xp (N, G) croissant, valeurs fp (N, G)."""
+    g = xp.shape[1]
+    idx = torch.searchsorted(xp.detach().contiguous(), x.detach().contiguous()).clamp(1, g - 1)
+    lo = idx - 1
+    x0, x1 = xp.gather(1, lo), xp.gather(1, idx)
+    a = torch.clamp((x - x0) / torch.clamp(x1 - x0, min=1e-12), 0.0, 1.0)
+    return fp.gather(1, lo) * (1.0 - a) + fp.gather(1, idx) * a
+
+
 def uniform_params(n_reaches: int, positions: tuple[float, ...], dtype=torch.float64, **values) -> HillslopeParams:
     """Paramètres uniformes pour les bancs : `positions` donne les parts de surface de la rivière à la ligne de partage, `values` une valeur par champ."""
     f = torch.tensor(positions, dtype=dtype)[None, :].expand(n_reaches, -1).clone()
@@ -317,7 +303,7 @@ def uniform_params(n_reaches: int, positions: tuple[float, ...], dtype=torch.flo
             args[field.name] = f
         elif field.name in ("length_m", "slope"):
             args[field.name] = torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
-        elif field.name == "decay_length_m" and values.get(field.name) is None:
+        elif field.name in ("decay_length_m", "ks_macropore") and values.get(field.name) is None:
             args[field.name] = None
         else:
             args[field.name] = full(values[field.name])
