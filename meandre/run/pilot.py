@@ -1681,8 +1681,12 @@ if os.environ.get("ETL_DUMP_STATIONS"):
         _Wt = torch.from_numpy(_W.T)
         # Pluie et neige du forçage, moyennées sur la même aire que les flux.
         _outputs["basin_precipitation"] = (FORCING[_i0:_i1, :, 0].detach().cpu().float() @ _Wt).numpy()
+        # Forçage entier et attributs du territoire moyennés sur le bassin (2026-12-07) : entrées de la colonne à lois apprises éprouvée hors pilote (meandre/vertical/learned_column.py).
+        _outputs["basin_forcing"] = torch.stack([FORCING[_i0:_i1, :, _c].detach().cpu().float() @ _Wt for _c in range(FORCING.shape[-1])], dim=-1).numpy()
+        _outputs["basin_attributes"] = (torch.from_numpy(_W) @ td.territorial.to_tensor().detach().cpu().float()).numpy()
+        _outputs["basin_area_km2"] = (np.where(_W > 0, 1.0, 0.0) * _area[None, :]).sum(axis=1).astype(np.float32)
         for _att in ("theta1", "theta2", "theta3", "prod_surf", "prod_hypo", "prod_base", "q_baseflow",
-                     "lateral_mm", "layer3_lateral", "swe", "recharge", "s_gw", "etr", "etr1", "etr2", "etr3", "frost_depth_cm", "snowmelt"):
+                     "lateral_mm", "layer3_lateral", "swe", "recharge", "s_gw", "etr", "etr1", "etr2", "etr3", "frost_depth_cm", "snowmelt", "etp", "etp_reach"):
             _v = getattr(_dg_st, _att, None)
             if _v is None or not hasattr(_v, "shape") or _v.shape[-1] != n_nodes:
                 print(f"[etl] diagnostics aux stations : {_att} absent")
