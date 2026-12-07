@@ -28,6 +28,8 @@ Contraintes : tests courts sur Ubuntu ou le poste, jamais de passe avant en file
 - 7 déc. 8 h 45 : Essi reprend la main. Le modèle du 21 novembre est trop empirique pour être un modèle physique et n'est pas la version ; un réglage d'optimisation comme la pente d'une sortie est légitime ; on juge sur la perte, pas sur le KGE. Perte reconditionnée par décision d'Essi (registre R719, ee16e7d) ; la perte de validation ignorait cinq termes déclarables, corrigé.
 - 7 déc. 9 h 15 : les passes de la grille en Montérégie n'ont plus de débit simulé à partir du 17 octobre 2019, dans les douze jeux et aux mêmes stations ; la perte de la grille ignorait ces jours, donc les chiffres de la Montérégie de la fin de semaine ne portent que sur janvier à mi-octobre 2019. Passes sans entraînement du modèle à six tranches, un seul jeu, perte reconditionnée, en cours.
 
+- 7 déc. 10 h : référence sur la perte reconditionnée sans entraînement (registre R720) : six tranches 2,104 contre 1,766 au Saint-Laurent sud-ouest, 1,834 contre 1,542 en Gaspésie, 2,104 contre 2,223 en Montérégie pour le modèle du 21 novembre ; étiage d'été trop soutenu. Consigne reçue par Essi : livrer le Saint-Laurent sud-ouest en priorité, mais par un bon modèle provincial. Entraînement à six tranches sur la nouvelle perte, Gaspésie et Saint-Laurent sud-ouest, Ubuntu, lancé à 10 h 03.
+
 ## Bilan pour lundi (révisé le 7 décembre)
 
 - Le modèle à trois couches du 21 novembre n'est pas la version : il est trop empirique pour servir aux analyses de sensibilité (Essi). Ses diagnostics restent une référence empirique : sur 2022-2024 et 143 stations, KGE médian 0,74, intervalle à 90 % contenant 87,6 % des débits observés. Page : https://claude.ai/artifact/7TcrfVapKTrBr1ghoCRGG7.
