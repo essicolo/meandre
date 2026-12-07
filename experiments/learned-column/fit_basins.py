@@ -6,9 +6,11 @@ Entrées : le fichier de la sonde des entrées de la colonne (probe.column_input
 
 Entraînement : gradient sur la série entière 2001-2018, sans coupure en blocs ; la perte d'entraînement est celle du pilote (mêmes fonctions, poids 1 à chaque terme), sur 2003-2018 après deux ans de mise en régime. Jugement : perte de validation du pilote, 2019-2021, station par station.
 
-Limites : les prélèvements et rejets ne sont pas retirés ; un bassin emboîté est traité comme indépendant ; l'épreuve est temporelle, pas spatiale.
+Épreuve spatiale (pli k sur n) : les stations sont réparties au hasard (graine fixe) en n plis ; celles du pli k sont retirées de la perte d'entraînement et jugées comme bassins jamais vus. Un bassin écarté emboîté dans un bassin d'entraînement en partage une partie du territoire : le jugement est alors moins sévère qu'en bassin isolé.
 
-Usage : python fit_basins.py <entrees-territoire.npz> <dossier de sortie> [itérations]
+Limites : les prélèvements et rejets ne sont pas retirés ; un bassin emboîté est traité comme indépendant.
+
+Usage : python fit_basins.py <entrees-territoire.npz> <dossier de sortie> [itérations] [pli k] [nombre de plis n]
 """
 import sys
 import time
@@ -74,7 +76,7 @@ def validation_table(q_obs, q_sim, doy, thresholds, ids):
     return pd.DataFrame(rows).T
 
 
-def main(inputs_path, out_dir, iterations=300):
+def main(inputs_path, out_dir, iterations=300, fold=None, n_folds=None):
     torch.set_num_threads(1)  # tableaux minuscules : un fil est plus rapide que quatre (mesuré le 2026-12-07)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -93,6 +95,7 @@ def main(inputs_path, out_dir, iterations=300):
     attr = torch.cat([attr, torch.log(area)[:, None]], dim=1)
     attr = (attr - attr.mean(0)) / attr.std(0).clamp(min=1e-6)
     q_obs = torch.tensor(D["q_obs"])
+    assert q_obs.shape[0] == len(dates), "débits observés non alignés sur les dates du forçage"
     doy = torch.tensor(dates.dayofyear.to_numpy())
     train = np.flatnonzero((dates >= "2001-01-01") & (dates <= "2018-12-31"))
     scored = np.asarray(dates[train] >= "2003-01-01")
@@ -104,6 +107,12 @@ def main(inputs_path, out_dir, iterations=300):
         thresholds.append(float(np.quantile(q, 0.75)) if len(q) > 100 else float("inf"))
     thresholds = torch.tensor(thresholds)
     keep = torch.isfinite(thresholds)
+    held_out = torch.zeros(len(ids), dtype=torch.bool)
+    if fold is not None:
+        order = np.random.default_rng(2026).permutation(len(ids))
+        held_out[torch.as_tensor(order[fold::n_folds])] = True
+        print(f"pli {fold} sur {n_folds} : {int((held_out & keep).sum())} stations écartées de l'entraînement : " + ", ".join(i for i, h in zip(ids, held_out.tolist()) if h), flush=True)
+    fit = keep & ~held_out
     print(f"{len(ids)} stations, {int(keep.sum())} avec assez de débits 2001-2018 ; jours {len(dates)} ; aire médiane {float(area.median()):.0f} km2 ; apport moyen {float(apport.mean()) * 365.25:.0f} mm/an, ETP {float(etp.mean()) * 365.25:.0f} mm/an", flush=True)
     torch.manual_seed(7)
     model = BasinModel(attr.shape[1])
@@ -114,7 +123,7 @@ def main(inputs_path, out_dir, iterations=300):
         t0 = time.time()
         routed, _, _ = model(attr, apport[t_tr], etp[t_tr], temp[t_tr])
         q_sim = routed * to_m3s
-        loss = training_loss(q_obs[t_tr][scored][:, keep], q_sim[scored][:, keep], doy[t_tr][scored], thresholds[keep])
+        loss = training_loss(q_obs[t_tr][scored][:, fit], q_sim[scored][:, fit], doy[t_tr][scored], thresholds[fit])
         opt.zero_grad()
         loss.backward()
         gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
@@ -127,6 +136,9 @@ def main(inputs_path, out_dir, iterations=300):
             tab = validation_table(q_obs[val], q_all[val], doy[val], thresholds, ids)
             ok = keep.numpy() & np.isfinite(tab.sum(1).to_numpy())
             line["perte_validation"] = float(tab[ok].sum(1).mean())
+            if fold is not None:
+                line["perte_validation_ecartees"] = float(tab[ok & held_out.numpy()].sum(1).mean())
+                tab["ecartee"] = held_out.numpy()
             tab.to_csv(out_dir / f"validation-{territory}-it{it:04d}.csv")
             np.savez_compressed(out_dir / f"series-{territory}-it{it:04d}.npz", q_sim=q_all.numpy(), q_obs=D["q_obs"], dates=D["dates"], station_ids=np.array(ids, dtype=object), **{k: v.numpy() for k, v in out_all.items()})
         log.append(line)
@@ -136,4 +148,4 @@ def main(inputs_path, out_dir, iterations=300):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 300)
+    main(sys.argv[1], sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 300, int(sys.argv[4]) if len(sys.argv) > 4 else None, int(sys.argv[5]) if len(sys.argv) > 5 else None)

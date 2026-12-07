@@ -77,5 +77,9 @@ def run_column_inputs(model, forcing, day_of_year, dates, node_coords, territori
     area = territorial.get_physical("area_km2_local").float().cpu().numpy()
     station_idx = np.asarray(torch.as_tensor(station_idx).cpu())
     W = basin_weights(graph.edge_index, station_idx, area)
-    np.savez(output, apport=apport.numpy(), etp=etp.numpy(), tmean=tmean.numpy(), swe=swe.numpy(), attributes=territorial.to_tensor().float().cpu().numpy(), area_km2=area, node_coords=node_coords.float().cpu().numpy(), edge_index=graph.edge_index.cpu().numpy(), station_idx=station_idx, station_ids=np.array(station_ids, dtype=object), q_obs=torch.as_tensor(q_obs).float().cpu().numpy(), basin_weights=W, dates=np.array([str(d)[:10] for d in pd.DatetimeIndex(dates)]))
+    # Les débits observés du pilote commencent au début de l'entraînement (td.q_obs = q_obs[train_slice.start:]) et finissent avec le forçage : ils sont alignés ici sur les dates du forçage, NaN avant.
+    q = torch.as_tensor(q_obs).float().cpu().numpy()
+    q_full = np.full((n_days, q.shape[1]), np.nan, dtype=np.float32)
+    q_full[n_days - q.shape[0]:] = q
+    np.savez(output, apport=apport.numpy(), etp=etp.numpy(), tmean=tmean.numpy(), swe=swe.numpy(), attributes=territorial.to_tensor().float().cpu().numpy(), area_km2=area, node_coords=node_coords.float().cpu().numpy(), edge_index=graph.edge_index.cpu().numpy(), station_idx=station_idx, station_ids=np.array(station_ids, dtype=object), q_obs=q_full, basin_weights=W, dates=np.array([str(d)[:10] for d in pd.DatetimeIndex(dates)]))
     print(f"[entrees de la colonne] {n_nodes} tronçons, {n_days} jours, {len(station_idx)} stations ; apport moyen {float(apport.mean()) * 365.25:.0f} mm/an, ETP moyenne {float(etp.mean()) * 365.25:.0f} mm/an ; {time.perf_counter() - t0:.0f} s ; écrit : {output}", flush=True)
