@@ -1352,6 +1352,11 @@ if _settings.get("probe.snow_calendar"):
     _ref_sc = load_reference([(_name, _n) for _name, _ids, _o, _n in _territories()], r["times"], f"{_paths.DERIVED_ROOT}/auxiliaires")
     run_snow_calendar(model, FORCING, td.day_of_year, r["times"], td.node_coords, td.territorial, _ref_sc, _settings.get("probe.snow_calendar"), station_idx=td.station_idx, territories=_territories())
     raise SystemExit(0)
+# SONDE DES ENTREES DE LA COLONNE (probe.column_inputs, 2026-12-07) : neige et ETP seules, une fois, pour les bancs de colonne hors pilote ; puis arret.
+if _settings.get("probe.column_inputs"):
+    from meandre.probes.column_inputs import run_column_inputs
+    run_column_inputs(model, FORCING, td.day_of_year, r["times"], td.node_coords, td.territorial, td.graph, td.station_idx, r.get("station_ids", []), td.q_obs, _settings.get("probe.column_inputs"))
+    raise SystemExit(0)
 # BANC FICTIF EN UN SEUL PROCESSUS (bench.variants, 2026-11-03) : le modele charge une fois, chaque
 # variante et son temoin sans orages simules en memoire, grandeurs par troncon ; puis arret.
 if _settings.get("bench.variants"):
