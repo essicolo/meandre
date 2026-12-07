@@ -695,6 +695,16 @@ class SpatialFieldNetwork(nn.Module):
             sp.Z1 = lo + (hi - lo) * torch.sigmoid(self.fc_z1(h).squeeze(-1))
         return sp
 
+    def rescale_raw_output(self, field_name: str, factor: float) -> None:
+        """Multiplie la sortie brute d'un champ par `factor` (ligne de fc_out, biais et codes latents additifs), sans toucher aux autres sorties."""
+        from dataclasses import fields as _f
+        i = [f.name for f in _f(SpatialParams)].index(field_name)
+        with torch.no_grad():
+            self.fc_out.weight[i].mul_(factor)
+            self.fc_out.bias[i].mul_(factor)
+            if self.use_latent_codes and self.latent_mode == "additive":
+                self.latent_codes[:, i].mul_(factor)
+
     def enable_routing_head(self, n_territorial: int) -> None:
         """Ajoute la tete lineaire du temps de transfert (parametres routing_head.*), nulle au depart."""
         from dataclasses import fields as _f

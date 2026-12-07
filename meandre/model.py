@@ -1373,6 +1373,15 @@ class HydroModel(nn.Module):
         import torch as _t
         self._lake_area_km2 = _t.clamp(_t.as_tensor(lake_area_km2, dtype=_t.float32), min=1e-3)
 
+    def keep_start_under_new_slopes(self) -> bool:
+        """Garde le facteur du lit du point de reprise quand la pente de river_bed_factor change (`field_constraints.river_bed_slope_from`) ; rend vrai si la sortie a ete remise a l'echelle."""
+        before = float(settings.get("field_constraints.river_bed_slope_from"))
+        now = float(settings.get("field_constraints.river_bed_slope"))
+        if before <= 0.0 or before == now:
+            return False
+        self.spatial_encoder.rescale_raw_output("river_bed_factor", before / now)
+        return True
+
     def load(self, path: str | Path) -> None:
         """Load weights and module flags into this model instance in-place."""
         device = next(self.parameters()).device

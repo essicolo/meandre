@@ -77,3 +77,25 @@ def test_a_steeper_output_moves_faster_and_keeps_its_centre(tmp_path):
     settings.override("field_constraints.river_bed_slope", 1.0, force=True)
     assert torch.allclose(out[1.0][0], torch.tensor(0.1), atol=1e-4) and torch.allclose(out[5.0][0], torch.tensor(0.1), atol=1e-4)
     assert float((out[5.0][1] / out[5.0][0]).log() / (out[1.0][1] / out[1.0][0]).log()) > 3.0
+
+
+def test_a_warm_start_keeps_its_bed_factor_when_the_slope_changes(tmp_path):
+    """Départ à chaud sous une pente nouvelle (`field_constraints.river_bed_slope_from`) : la sortie brute est remise à l'échelle au chargement, si bien que le facteur du lit de départ ne change pas et que les autres sorties ne bougent pas."""
+    model, kw = build(tmp_path, True)
+    encoder = model.spatial_encoder
+    with torch.no_grad():
+        encoder.fc_out.bias[INDEX] += 0.3
+        encoder.fc_out.weight[INDEX] += 0.05
+    coords, terr = kw["node_coords"], kw["territorial"].to_tensor()
+    try:
+        before = encoder(coords, terr)
+        settings.override("field_constraints.river_bed_slope", 5.0, force=True)
+        settings.override("field_constraints.river_bed_slope_from", 1.0, force=True)
+        model.keep_start_under_new_slopes()
+        after = encoder(coords, terr)
+    finally:
+        settings.override("field_constraints.river_bed_slope", 1.0, force=True)
+        settings.override("field_constraints.river_bed_slope_from", 0.0, force=True)
+    assert float(before.river_bed_factor.std()) > 1e-3
+    assert torch.allclose(before.river_bed_factor, after.river_bed_factor, rtol=1e-5)
+    assert torch.equal(before.K_sat_1, after.K_sat_1)

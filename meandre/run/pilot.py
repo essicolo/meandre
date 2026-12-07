@@ -831,6 +831,8 @@ if _settings.raw("evaporation.open_water", "0") == "1":
 if "ETL_WARM_FROM" in os.environ:
     model.load(os.environ["ETL_WARM_FROM"])
     print(f"[etl] départ à chaud depuis {os.path.basename(os.environ['ETL_WARM_FROM'])}")
+    if model.keep_start_under_new_slopes():
+        print(f"[etl] pente de river_bed_factor {_settings.get('field_constraints.river_bed_slope'):g} contre {_settings.get('field_constraints.river_bed_slope_from'):g} au point de reprise : sortie brute remise a l'echelle, facteur du lit de depart inchange")
 if _settings.get("column.deep_retention_pedotransfer"):
     from meandre.data.pedotransfer import saxton_rawls
 
