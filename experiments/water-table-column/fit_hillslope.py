@@ -212,7 +212,7 @@ def main():
     ap.add_argument("--lr", type=float, default=0.02)
     ap.add_argument("--lr-mlp", type=float, default=3e-3)
     ap.add_argument("--every", type=int, default=25)
-    ap.add_argument("--dtype", default="float32")
+    ap.add_argument("--dtype", default="float64")  # en simple précision, le zéro sur la grille rend des gradients infinis une fois le roc ajouté ; la double est aussi plus rapide (mesuré le 2026-12-07)
     ap.add_argument("--rock-thickness", type=float, default=30.0)
     args = ap.parse_args()
     torch.set_num_threads(1)
