@@ -22,6 +22,7 @@ Contraintes : tests courts sur Ubuntu ou le poste, jamais de passe avant en file
 - 6 déc. 19 h à 20 h 30 : évapotranspiration d'été bornée par la demande (la sortie manquante n'est pas une ETR) ; grille de 96 jeux avec l'écoulement sous le lit et 24 jeux de conductivité décroissante courte : aucun sous le témoin. Étape 2 tranchée : le blocage est dans l'apprentissage. Page de diagnostics de la version 1 publiée (https://claude.ai/artifact/7TcrfVapKTrBr1ghoCRGG7).
 - 6 déc. 20 h 40 : nuit sur Ubuntu, Gaspésie et Montérégie entraînées avec la pente de la sortie du lit × 5 (meilleure variante au Saint-Laurent sud-ouest), mêmes départs et réglages que Narval 11483604 ; question : la variante vaut-elle pour la recette provinciale.
 - 6 déc. 20 h 38 : la Montérégie avait été lancée deux fois (premier ssh expiré), les deux écrivant au même journal ; les deux arrêtées et relancées une seule fois, Gaspésie intacte. Une époque prend environ deux heures à deux entraînements sur la carte : cinq époques environ d'ici lundi 8 h, à comparer aux mêmes époques de Narval.
+- 6 déc. 22 h 45 : première époque avec la pente de la sortie du lit × 5. Perte de validation 2019-2021 en Gaspésie 1,1785 contre 0,9362 sur Narval sans la pente, même départ et mêmes réglages ; en Montérégie 2,0135 contre 1,4295. Le forçage d'Ubuntu est identique à celui du poste, et un entraînement d'Ubuntu du 4 décembre sans la pente donnait 0,9596 en Gaspésie à la première époque : l'écart vient de la pente. Une deuxième époque dira si l'écart se referme.
 
 ## Bilan pour lundi
 
