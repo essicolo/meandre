@@ -888,6 +888,9 @@ if _settings.get("spatial.priors"):
             model.spatial_encoder.set_prior(_k, _c, _s)
         model.load(os.environ["ETL_WARM_FROM"])
         print(f"[etl] priors par troncon relus du point de reprise ({len(_old)} sorties)")
+        # Le second chargement efface la remise a l'echelle faite apres le premier (R718).
+        if model.keep_start_under_new_slopes():
+            print("[etl] pente de river_bed_factor : sortie brute remise a l'echelle apres la relecture des priors")
         if _new:
             _rap = model.spatial_encoder.adopt_priors(td.node_coords, r["territorial"].data, _new, preserve=True, start_at_center=_start_at_center)
             print(f"[etl] priors adoptes en plus : {', '.join(_new)}" + (f" ; depart au centre pour {', '.join(k for k in _new if k in _start_at_center)}" if _start_at_center else ""))
