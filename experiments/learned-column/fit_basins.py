@@ -6,7 +6,7 @@ Entrées : le fichier de la sonde des entrées de la colonne (probe.column_input
 
 Entraînement : gradient sur la série entière 2001-2018, sans coupure en blocs ; la perte d'entraînement est celle du pilote (mêmes fonctions, poids 1 à chaque terme), sur 2003-2018 après deux ans de mise en régime. Jugement : perte de validation du pilote, 2019-2021, station par station.
 
-Épreuve spatiale (pli k sur n) : les stations sont réparties au hasard (graine fixe) en n plis ; celles du pli k sont retirées de la perte d'entraînement et jugées comme bassins jamais vus. Un bassin écarté emboîté dans un bassin d'entraînement en partage une partie du territoire : le jugement est alors moins sévère qu'en bassin isolé.
+Épreuve spatiale (pli k sur n) : les stations sont regroupées en bassins indépendants (deux bassins qui partagent un tronçon sont dans le même groupe), les groupes répartis en n plis de tailles voisines ; les stations du pli k sont retirées de la perte d'entraînement et jugées comme bassins jamais vus, sans territoire commun avec un bassin d'entraînement. Une première version répartissait les stations une à une : 28 des 37 bassins du SLSO partageaient alors des tronçons avec un bassin d'entraînement (2026-12-07).
 
 Limites : les prélèvements et rejets ne sont pas retirés ; un bassin emboîté est traité comme indépendant.
 
@@ -109,8 +109,27 @@ def main(inputs_path, out_dir, iterations=300, fold=None, n_folds=None):
     keep = torch.isfinite(thresholds)
     held_out = torch.zeros(len(ids), dtype=torch.bool)
     if fold is not None:
-        order = np.random.default_rng(2026).permutation(len(ids))
-        held_out[torch.as_tensor(order[fold::n_folds])] = True
+        # Plis par GROUPES de bassins indépendants : deux bassins qui partagent un tronçon (emboîtés) sont toujours dans le même pli, pour qu'un bassin écarté ne partage aucun territoire avec un bassin d'entraînement.
+        share = (W > 0).float() @ (W > 0).float().T > 0
+        group = list(range(len(ids)))
+        def root(i):
+            while group[i] != i:
+                i = group[i]
+            return i
+        for i in range(len(ids)):
+            for j in range(len(ids)):
+                if share[i, j]:
+                    group[root(i)] = root(j)
+        roots = sorted({root(i) for i in range(len(ids))})
+        sizes = {r: sum(root(i) == r for i in range(len(ids))) for r in roots}
+        load = [0] * n_folds
+        assigned = {}
+        for r in sorted(np.random.default_rng(2026).permutation(roots).tolist(), key=lambda r: -sizes[r]):
+            k = int(np.argmin(load))
+            assigned[r] = k
+            load[k] += sizes[r]
+        held_out = torch.tensor([assigned[root(i)] == fold for i in range(len(ids))])
+        print(f"{len(roots)} groupes de bassins indépendants, plis de {load} stations", flush=True)
         print(f"pli {fold} sur {n_folds} : {int((held_out & keep).sum())} stations écartées de l'entraînement : " + ", ".join(i for i, h in zip(ids, held_out.tolist()) if h), flush=True)
     fit = keep & ~held_out
     print(f"{len(ids)} stations, {int(keep.sum())} avec assez de débits 2001-2018 ; jours {len(dates)} ; aire médiane {float(area.median()):.0f} km2 ; apport moyen {float(apport.mean()) * 365.25:.0f} mm/an, ETP {float(etp.mean()) * 365.25:.0f} mm/an", flush=True)
