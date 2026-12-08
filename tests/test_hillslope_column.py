@@ -235,3 +235,36 @@ def test_boussinesq_aquifer_recession_exponent():
     x, y = torch.log(q[1:-1][150:390]), torch.log(dq)
     b = float(((x - x.mean()) * (y - y.mean())).sum() / ((x - x.mean()) ** 2).sum())
     assert 1.45 < b < 1.52, b
+
+
+def _aquifer_recession(**extra):
+    """Vidange sans pluie ni évaporation de la zone saturée de Boussinesq du banc de Brutsaert et Nieber, avec ou sans conductivité décroissante ; rend le débit, l'eau de départ et l'eau de fin."""
+    params = uniform_params(1, (0.125,) * 8, **{**VALUES, "drainable_porosity": 0.01, "ks_lateral": 3.6e-5 * 86400.0, "profile_depth_m": 3.0, "channel_depth_m": 3.0, "decay_length_m": None, "slope": 0.0, "ks_vertical": 1e-9, **extra})
+    column = HillslopeColumn(params)
+    state = column.initial_state(torch.full((1, 8), 0.8, dtype=torch.float64))
+    zero = torch.zeros(300, 1, dtype=torch.float64)
+    end, out = column.run(state, zero, zero)
+    return out["q_base"][:, 0], column.total_water(state), column.total_water(end)
+
+
+def test_shallow_conductivity_zero_is_uniform_aquifer():
+    """Une conductivité supplémentaire nulle redonne l'aquifère uniforme : la méthode de Newton part de la racine exacte du trinôme et n'en bouge pas."""
+    q0, _, _ = _aquifer_recession()
+    q1, _, _ = _aquifer_recession(ks_shallow=0.0, shallow_decay_m=0.5)
+    assert float((q0 - q1).abs().max()) < 1e-12 * float(q0.max())
+
+
+def test_shallow_conductivity_alone_gives_exponential_recession():
+    """Conductivité purement exponentielle avec la profondeur (TOPMODEL, Beven et Kirkby 1979) : la transmissivité croît comme exp(h / m), le débit comme exponentielle du stock, et -dQ/dt croît comme Q^2 au lieu de Q^1,5 pour l'aquifère uniforme. Le bilan ferme."""
+    params = uniform_params(1, (0.125,) * 8, **{**VALUES, "drainable_porosity": 0.01, "ks_lateral": 1e-9, "ks_shallow": 3.6e-4 * 86400.0, "shallow_decay_m": 0.2, "profile_depth_m": 3.0, "channel_depth_m": 3.0, "decay_length_m": None, "slope": 0.0, "ks_vertical": 1e-9})
+    column = HillslopeColumn(params)
+    state = column.initial_state(torch.full((1, 8), 0.6, dtype=torch.float64))
+    zero = torch.zeros(400, 1, dtype=torch.float64)
+    start = column.total_water(state)
+    end, out = column.run(state, zero, zero)
+    q = out["q_base"][:, 0]
+    assert abs(float(start - column.total_water(end) - q.sum())) < 1e-9 * float(q.sum())
+    dq = -(q[2:] - q[:-2])[120:390] / 2.0
+    x, y = torch.log(q[1:-1][120:390]), torch.log(dq)
+    b = float(((x - x.mean()) * (y - y.mean())).sum() / ((x - x.mean()) ** 2).sum())
+    assert 1.85 < b < 2.15, b

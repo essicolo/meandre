@@ -41,6 +41,7 @@ class HillslopeConfig:
     saturation_depth_scale_m: float = 0.3  # profondeur de nappe à laquelle la part saturée tombe à 1/e
     macropore_suction_m: float = 0.3  # succion à laquelle la conductivité des macropores tombe à 1/e
     quadrature_points: int = 6  # points de Gauss-Legendre de l'eau d'équilibre de la zone racinaire
+    aquifer_newton_steps: int = 8  # itérations de Newton du pas latéral de la zone saturée quand la conductivité décroît avec la profondeur
     root_zone_points: int = 8  # points de la grille des profondeurs de nappe dans la zone racinaire
     substeps: int = 1  # sous-pas par jour ; 1 en service, plus pour vérifier la convergence
     steady_flux_profile: bool = False  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique ; faux, la colonne d'origine au bit près
@@ -67,6 +68,8 @@ class HillslopeParams:
     rock_porosity: Tensor | None = None  # porosité des fractures, qui se vident à succion quasi nulle
     rock_ks: Tensor | None = None  # conductivité du roc fracturé, m/j
     drainable_porosity: Tensor | None = None  # zone saturée de Boussinesq sous les racines : porosité de drainage effective du versant ; la transmissivité est alors ks_lateral fois l'épaisseur saturée ; absente, tables de van Genuchten
+    ks_shallow: Tensor | None = None  # zone saturée de Boussinesq : conductivité latérale supplémentaire du sol perméable sous les racines, qui décroît en exp(-(d - z_r) / shallow_decay_m) avec la profondeur d ; la transmissivité croît alors plus vite que l'épaisseur saturée quand la nappe monte (rétroaction de transmissivité, Bishop et al. 2004). Absente, conductivité uniforme ks_lateral
+    shallow_decay_m: Tensor | None = None  # longueur de décroissance de ks_shallow sous la base des racines
     root_thetas: Tensor | None = None  # rétention et conductivité propres à la zone racinaire (sol de surface) ; absentes, celles du profil
     root_theta_r: Tensor | None = None
     root_alpha: Tensor | None = None
@@ -178,6 +181,11 @@ class HillslopeColumn:
         self.profile_eq = 1000.0 * ((thetas - phi) * (base - zr))[:, None] + 1000.0 * phi[:, None] * saturated
         self.total_eq = self.profile_eq + self.root_eq
         self.t_grid = _flat(p.ks_lateral)[:, None] * torch.clamp(base[:, None] - d, min=0.0)
+        if p.ks_shallow is not None:
+            m, ks = _flat(p.shallow_decay_m)[:, None], _flat(p.ks_shallow)[:, None]
+            top = torch.exp(-torch.clamp(d - zr[:, None], min=0.0) / m)
+            bottom = torch.exp(-(base - zr)[:, None] / m)
+            self.t_grid = self.t_grid + ks * m * torch.clamp(top - bottom, min=0.0)
         self.profile_saturated = self.profile_eq[:, k].reshape(self.shape)
         self.profile_dry = self.profile_eq[:, -1].reshape(self.shape)
 
@@ -353,7 +361,7 @@ class HillslopeColumn:
         return torch.stack(cols, 1), volume0 / p.length_m
 
     def _aquifer_lateral_step(self, profile: Tensor, dt: float) -> tuple[Tensor, Tensor]:
-        """Écoulement latéral implicite de la zone saturée de Boussinesq, résolu exactement. Pour l'épaisseur saturée h au-dessus de la base, l'eau mobile vaut 1000 φ h et la sortie vers l'aval dt r = a h (h + e), a = 1000 dt K / (dx L_k), e = z_k − base − H_aval la charge de la position au-dessus de la charge aval quand h = 0 ; le bilan 1000 φ h + a h (h + e) = A, A l'eau mobile disponible, est un trinôme dont la racine positive donne h. Sans écoulement possible (A / (1000 φ) ≤ −e), h = A / (1000 φ). Rend le profil de fin de pas et le débit vers la rivière (mm/j rapporté au tronçon)."""
+        """Écoulement latéral implicite de la zone saturée de Boussinesq, résolu exactement. Pour l'épaisseur saturée h au-dessus de la base, l'eau mobile vaut 1000 φ h et la sortie vers l'aval dt r = a h (h + e), a = 1000 dt K / (dx L_k), e = z_k − base − H_aval la charge de la position au-dessus de la charge aval quand h = 0 ; le bilan 1000 φ h + a h (h + e) = A, A l'eau mobile disponible, est un trinôme dont la racine positive donne h. Sans écoulement possible (A / (1000 φ) ≤ −e), h = A / (1000 φ). Avec une conductivité supplémentaire qui décroît avec la profondeur (`ks_shallow`), la transmissivité vaut T(h) = K h + K_s m [exp(−(base − h − z_r) / m) − exp(−(base − z_r) / m)] et la sortie c T(h) (h + e) ; le bilan reste croissant et convexe en h, si bien que la méthode de Newton partie de la racine du trinôme sans K_s, qui surestime h, converge par valeurs décroissantes. Rend le profil de fin de pas et le débit vers la rivière (mm/j rapporté au tronçon)."""
         p = self.p
         n_pos = self.shape[1]
         phi, base, k_lat = 1000.0 * p.drainable_porosity, p.profile_depth_m, p.ks_lateral
@@ -372,8 +380,25 @@ class HillslopeColumn:
             bq = phi[:, k] + a * e
             h = (-bq + torch.sqrt(bq * bq + 4.0 * a * mobile)) / (2.0 * a)
             flowing = still > -e
-            h = torch.where(flowing, h, still)
-            leaving = torch.clamp(torch.where(flowing, a * h * (h + e), torch.zeros_like(h)), min=0.0)
+            if p.ks_shallow is None:
+                h = torch.where(flowing, h, still)
+                leaving = torch.clamp(torch.where(flowing, a * h * (h + e), torch.zeros_like(h)), min=0.0)
+            else:
+                c = a / k_lat[:, k]
+                m, ks = p.shallow_decay_m[:, k], p.ks_shallow[:, k]
+                room = base[:, k] - p.root_depth_m[:, k]
+                bottom = torch.exp(-room / m)
+
+                def transmissivity(h):
+                    top = torch.exp(-torch.clamp(room - h, min=0.0) / m)
+                    return k_lat[:, k] * h + ks * m * (top - bottom), k_lat[:, k] + ks * top
+
+                for _ in range(self.c.aquifer_newton_steps):
+                    t, dt_dh = transmissivity(h)
+                    f = phi[:, k] * h + c * t * (h + e) - mobile
+                    h = torch.clamp(h - f / (phi[:, k] + c * (dt_dh * (h + e) + t)), min=0.0)
+                h = torch.where(flowing, h, still)
+                leaving = torch.clamp(torch.where(flowing, c * transmissivity(h)[0] * (h + e), torch.zeros_like(h)), min=0.0)
             leaving = torch.minimum(leaving, mobile)
             cols[k] = available - leaving
             volume = leaving * self.extent[:, k]
@@ -478,7 +503,7 @@ def uniform_params(n_reaches: int, positions: tuple[float, ...], dtype=torch.flo
             args[field.name] = None if values.get(field.name) is None else torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
         elif field.name in ("length_m", "slope"):
             args[field.name] = torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
-        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks", "drainable_porosity", "root_thetas", "root_theta_r", "root_alpha", "root_n", "root_ks_vertical") and values.get(field.name) is None:
+        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks", "drainable_porosity", "ks_shallow", "shallow_decay_m", "root_thetas", "root_theta_r", "root_alpha", "root_n", "root_ks_vertical") and values.get(field.name) is None:
             args[field.name] = None
         else:
             args[field.name] = full(values[field.name])
