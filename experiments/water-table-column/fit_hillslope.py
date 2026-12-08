@@ -6,6 +6,7 @@ Propriétés physiques, sans paramètre libre par bassin :
 - part du bas de versant : part des cellules d'indice topographique du LiDAR au-dessus de 10 ; longueur de versant du GRHQ ; pente de PHYSITEL ;
 - conductivité latérale = K_s fois une anisotropie commune ; longueur de décroissance de la conductivité de Fan et al. (2013), 120 / (1 + 150 pente) m, fois un facteur commun ; macropores = K_s fois un facteur commun ;
 - roc fracturé sous le dépôt, sur `--rock-thickness` mètres (30 par défaut, les trente à soixante premiers mètres des essais de puits des PACES), conductivité de départ 1e-6 m/s (médianes des PACES de 2e-7 à 1,5e-5 m/s) et porosité des fractures de départ 0,01, communes ;
+- surface de la rivière sous le sol de la berge : profondeur du chenal à pleins bords, moyenne des tronçons du bassin (Bieger et al. 2015), si les entrées la portent ;
 - surfaces d'eau et imperméables : la pluie y va à la rivière, l'eau libre évapore au taux potentiel ;
 - routage : hydrogramme gamma de forme fixe, délai moyen a (A / 100 km²)^b (1 + c part de lac), a, b, c communs.
 Paramètres communs appris (étape 3) : anisotropie, macropores, décroissance, conductivité et porosité du roc, échelle de la part saturée, coefficient cultural, a, b, c.
@@ -107,7 +108,7 @@ class BasinHillslope(nn.Module):
         if self.rock_thickness_m > 0:
             ones = torch.ones_like(thetas)
             rock = dict(rock_thickness_m=two(self.rock_thickness_m * ones), rock_porosity=two(torch.exp(self.log_rock_porosity).clamp(1e-3, 0.1) * ones), rock_ks=two(torch.exp(self.log_rock_k) * ones))
-        return HillslopeParams(fraction=torch.stack([lower, 1.0 - lower], 1), length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=two(decay), ks_macropore=two(ks_mac), **rock)
+        return HillslopeParams(fraction=torch.stack([lower, 1.0 - lower], 1), length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=two(decay), ks_macropore=two(ks_mac), channel_depth_m=a.get("channel_depth_m"), **rock)
 
     def saturated_fraction_law(self):
         if "saturation" not in self.mlps:

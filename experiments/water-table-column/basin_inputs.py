@@ -17,7 +17,7 @@ weights = inside * area_node[None, :] / area[:, None]
 out = {"apport": (e["apport"] @ W.T).astype(np.float32), "etp": np.clip(e["etp"] @ W.T, 0.0, None).astype(np.float32), "tmean": (e["tmean"] @ W.T).astype(np.float32), "q_obs": e["q_obs"], "dates": e["dates"], "station_ids": e["station_ids"], "area_km2": area, "basin_weights": W.astype(np.float32)}
 names = []
 values = []
-for c in ["slope", "f_sand", "f_silt", "f_clay", "f_forest", "f_agriculture", "f_urban", "f_wetland", "f_water", "lake_fraction", "depth_to_bedrock_m", "hillslope_length_m", "twi_moyenne", "twi_q10", "twi_q50", "twi_q90", "twi_part_sup_10", "twi_part_sup_12", "impervious"]:
+for c in ["slope", "f_sand", "f_silt", "f_clay", "f_forest", "f_agriculture", "f_urban", "f_wetland", "f_water", "lake_fraction", "depth_to_bedrock_m", "hillslope_length_m", "twi_moyenne", "twi_q10", "twi_q50", "twi_q90", "twi_part_sup_10", "twi_part_sup_12", "impervious", "channel_depth_m"]:
     v = attrs[c].to_numpy(dtype=np.float64)
     ok = np.isfinite(v)
     w = weights * ok[None, :]

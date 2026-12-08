@@ -8,7 +8,7 @@ Flux, par jour :
 - part saturée de la surface : loi de la profondeur de la nappe, exp(-d / e) au départ ; la pluie qui y tombe ruisselle, l'évaporation y est prise au taux potentiel dans le profil ;
 - transpiration dans la zone racinaire : ETP fois une réduction selon la succion, 1 / (1 + (psi / psi50)^p) au départ ;
 - échange vertical entre la zone racinaire et la nappe par Darcy, q = K (1 - psi_r / (d - z_c)), psi_r la succion moyenne des racines, d la profondeur de la nappe, z_c le milieu de la zone racinaire. Vers le bas, K est la conductivité de la zone racinaire, matrice de van Genuchten plus macropores, K_mac exp(-psi_r / psi_mac) (Jarvis 1994) : les puits en nappe libre remontent un jour après la pluie, alors que la matrice seule mettrait des centaines de jours à drainer un mètre de loam (mesuré le 2026-12-07). Le drainage ne passe donc pas par la conductivité, très faible, du profil d'équilibre au-dessus de la nappe (remarque d'Essi, 2026-12-07). Vers le haut c'est la remontée capillaire, à la conductivité de la matrice à la base des racines. L'échange s'arrête à l'équilibre commun des deux stocks, où l'eau totale égale l'eau d'équilibre de la nappe qu'elle produit ;
-- écoulement latéral de la zone saturée par Darcy, F = T dH / dx (m²/j par mètre de largeur), T la transmissivité de toute la colonne sous la nappe et dans la frange (conductivité latérale décroissante avec la profondeur), H la cote de la nappe sur un versant plan de pente tan(beta). La position 0 se vide dans la rivière, qui ne réalimente pas le versant ;
+- écoulement latéral de la zone saturée par Darcy, F = T dH / dx (m²/j par mètre de largeur), T la transmissivité de toute la colonne sous la nappe et dans la frange (conductivité latérale décroissante avec la profondeur), H la cote de la nappe sur un versant plan de pente tan(beta), le sol de la berge à la cote 0. La position 0 se vide dans la rivière, dont la surface est à la profondeur du chenal sous la berge (`channel_depth_m`), et qui ne réalimente pas le versant ;
 - prélèvement souterrain pris dans le profil ;
 - débordement : l'eau au-delà de la saturation du profil remonte dans les racines, au-delà de la saturation des racines elle ruisselle.
 
@@ -58,6 +58,7 @@ class HillslopeParams:
     rock_thickness_m: Tensor | None = None  # épaisseur du roc fracturé sous la base du dépôt ; absent, base imperméable
     rock_porosity: Tensor | None = None  # porosité des fractures, qui se vident à succion quasi nulle
     rock_ks: Tensor | None = None  # conductivité du roc fracturé, m/j
+    channel_depth_m: Tensor | None = None  # (n,) profondeur du chenal à pleins bords : la surface de l'eau de la rivière est à cette profondeur sous le sol de la berge ; absent, au niveau du sol
 
 
 @dataclass
@@ -232,7 +233,7 @@ class HillslopeColumn:
         cols = [None] * n_pos
         volume0 = None
         for k in range(n_pos - 1, -1, -1):
-            down = head_start[:, k - 1] if k > 0 else torch.zeros_like(inflow)
+            down = head_start[:, k - 1] if k > 0 else (torch.zeros_like(inflow) if p.channel_depth_m is None else -p.channel_depth_m)
             r_k = 1000.0 * t_grid[:, k] * torch.clamp(self.elevation[:, k, None] - grid[:, k] - down[:, None], min=0.0) / (self.dx[:, k] * self.extent[:, k])[:, None]
             available = profile[:, k] + inflow
             f = storage[:, k] + dt * r_k - available[:, None]
@@ -329,6 +330,8 @@ def uniform_params(n_reaches: int, positions: tuple[float, ...], dtype=torch.flo
     for field in fields(HillslopeParams):
         if field.name == "fraction":
             args[field.name] = f
+        elif field.name == "channel_depth_m":
+            args[field.name] = None if values.get(field.name) is None else torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
         elif field.name in ("length_m", "slope"):
             args[field.name] = torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
         elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks") and values.get(field.name) is None:

@@ -1,7 +1,7 @@
 """Table des attributs physiques par tronçon de la province, dans l'ordre des tronçons de la sonde des entrées (`probe.column_inputs`, passe --region quebec), pour la colonne à nappe.
 
 Appariement : les coordonnées de chaque tronçon de la sonde sont retrouvées exactement dans les tables par tronçon (écart nul, vérifié le 2026-12-07) ; la table territoriale brute de PHYSITEL suit, par territoire, l'ordre des node_id.
-Colonnes : territoire, node_id, lon, lat, aire locale (km²), pente (fraction), fractions de sable, limon, argile, couverts (forêt, agriculture, urbain, milieux humides, eau), part de lac, profondeur du roc (m, médiane des cellules), longueur de versant du GRHQ (m), indice topographique du LiDAR (moyenne, 10e, 50e, 90e centiles, parts au-dessus de 10 et 12, avec leur couverture), part imperméable du bâti.
+Colonnes : territoire, node_id, lon, lat, aire locale (km²), pente (fraction), fractions de sable, limon, argile, couverts (forêt, agriculture, urbain, milieux humides, eau), part de lac, profondeur du roc (m, médiane des cellules), longueur de versant du GRHQ (m), indice topographique du LiDAR (moyenne, 10e, 50e, 90e centiles, parts au-dessus de 10 et 12, avec leur couverture), part imperméable du bâti, aire drainée (km², `drainage_area_km2` de la table brute, stockée en log1p) et profondeur du chenal à pleins bords d = 0,26 A^0,287 (m), relation de la division physiographique des Appalaches de Bieger et al. (2015, JAWRA 51(3), tableau 3 ; aires de 0,2 à 2 435 km², au-delà l'aire est plafonnée).
 Usage : build_attributes.py <entrees-quebec.npz> <sortie.parquet>
 """
 import sys
@@ -20,9 +20,11 @@ t = rock.iloc[idx][["territory", "node_id", "lon", "lat", "is_lake", "depth_to_b
 t["area_km2"] = e["area_km2"]
 raw = pd.read_parquet("D:/meandre-data/quebec/territorial-raw-QC.parquet")
 raw["node_id"] = raw.groupby("region").cumcount() + 1
-cols = ["mean_slope_pct", "f_forest", "f_agriculture", "f_urban", "f_wetland", "f_water", "f_sand", "f_silt", "f_clay", "lake_fraction"]
+cols = ["drainage_area_km2", "mean_slope_pct", "f_forest", "f_agriculture", "f_urban", "f_wetland", "f_water", "f_sand", "f_silt", "f_clay", "lake_fraction"]
 t = t.merge(raw[["region", "node_id"] + cols], left_on=["territory", "node_id"], right_on=["region", "node_id"], how="left").drop(columns="region")
 t["slope"] = t.pop("mean_slope_pct") / 100.0
+t["drainage_area_km2"] = np.expm1(t["drainage_area_km2"])
+t["channel_depth_m"] = 0.26 * np.minimum(t["drainage_area_km2"], 2435.0) ** 0.287
 grhq = pd.read_parquet(A + "longueur-versant-grhq-20261201.parquet")[["territoire", "node_id", "longueur_versant_grhq_m"]]
 t = t.merge(grhq, left_on=["territory", "node_id"], right_on=["territoire", "node_id"], how="left").drop(columns="territoire").rename(columns={"longueur_versant_grhq_m": "hillslope_length_m"})
 twi = pd.read_parquet(A + "humidite-lidar-troncons.parquet")

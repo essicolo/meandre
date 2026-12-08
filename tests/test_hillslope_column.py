@@ -132,3 +132,16 @@ def test_rock_sustains_baseflow_after_the_deposit_drains():
     late = slice(100, 130)
     assert q["sans"][late].mean() < 0.01
     assert q["avec"][late].mean() > 0.05
+
+
+def test_incised_channel_drains_a_flat_hillslope_below_the_bank():
+    """Versant plat (pente 0,005) : nappe du bas de versant à 0,8 m, sous la berge à 0,17 m ; sans chenal elle ne s'écoule plus, un chenal de 1 m la draine."""
+    zero = torch.zeros(60, 1, dtype=torch.float64)
+    q = {}
+    for name, extra in (("berge", {}), ("chenal", {"channel_depth_m": 1.0})):
+        column, _ = build(n=1, slope=0.005, **extra)
+        state = column.initial_state(torch.full_like(column.p.fraction, 0.8))
+        _, out = column.run(state, zero, zero)
+        q[name] = out["q_base"][:, 0]
+    assert q["berge"][:5].sum() < 1e-9
+    assert q["chenal"][:5].min() > 0.05
