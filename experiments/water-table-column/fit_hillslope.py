@@ -54,6 +54,7 @@ def smooth_ramp(x, knot, width=0.1):
 
 class BasinHillslope(nn.Module):
     chunk_days = CHUNK_DAYS
+    kisch = False
 
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
         super().__init__()
@@ -150,7 +151,7 @@ class BasinHillslope(nn.Module):
         return torch.softmax(logpdf, 1)  # (S, K)
 
     def forward(self, apport, etp, state=None, spinup=None, keep=False):
-        column = HillslopeColumn(self.params(), HillslopeConfig(), saturated_fraction_law=self.saturated_fraction_law(), stress_law=self.stress_law())
+        column = HillslopeColumn(self.params(), HillslopeConfig(steady_flux_profile=self.kisch), saturated_fraction_law=self.saturated_fraction_law(), stress_law=self.stress_law())
         demand = etp * self.kc()
         if state is None:
             state = column.initial_state(torch.full_like(column.p.fraction, 2.0))
@@ -158,20 +159,20 @@ class BasinHillslope(nn.Module):
                 with torch.no_grad():
                     for _ in range(2):
                         state, _ = column.run(state, spinup[0], spinup[1] * self.kc())
-                state = HillslopeState(state.root_water.detach(), state.profile_water.detach())
+                state = HillslopeState(state.root_water.detach(), state.profile_water.detach(), None if state.profile_flux is None else state.profile_flux.detach())
         outs = []
         for start in range(0, apport.shape[0], self.chunk_days):
             a, d = apport[start:start + self.chunk_days], demand[start:start + self.chunk_days]
 
-            def chunk(root, profile, a=a, d=d):
-                end, o = column.run(HillslopeState(root, profile), a, d, keep_depth=keep)
-                return end.root_water, end.profile_water, o
+            def chunk(root, profile, flux, a=a, d=d):
+                end, o = column.run(HillslopeState(root, profile, flux), a, d, keep_depth=keep)
+                return end.root_water, end.profile_water, end.profile_flux, o
 
             if torch.is_grad_enabled():
-                root, profile, o = checkpoint(chunk, state.root_water, state.profile_water, use_reentrant=False)
+                root, profile, flux, o = checkpoint(chunk, state.root_water, state.profile_water, state.profile_flux, use_reentrant=False)
             else:
-                root, profile, o = chunk(state.root_water, state.profile_water)
-            state = HillslopeState(root, profile)
+                root, profile, flux, o = chunk(state.root_water, state.profile_water, state.profile_flux)
+            state = HillslopeState(root, profile, flux)
             outs.append(o)
         out = {k: torch.cat([o[k] for o in outs]) for k in outs[0]}
         fw = self.a["f_water"] + self.a["impervious"]
@@ -244,6 +245,7 @@ def main():
     ap.add_argument("--train-start", default="2001-01-01")
     ap.add_argument("--train-end", default="2018-12-31")
     ap.add_argument("--score-start", default="2003-01-01")
+    ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
     torch.set_num_threads(1)
@@ -289,6 +291,7 @@ def main():
     torch.manual_seed(7)
     model = BasinHillslope(attrs, mlps, args.rock_thickness)
     model.chunk_days = args.chunk_days
+    model.kisch = args.kisch
     with torch.no_grad():
         model.log_decay.fill_(math.log(args.init_decay))
         model.log_anisotropy.fill_(math.log(args.init_anisotropy))

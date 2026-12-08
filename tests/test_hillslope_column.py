@@ -145,3 +145,45 @@ def test_incised_channel_drains_a_flat_hillslope_below_the_bank():
         q[name] = out["q_base"][:, 0]
     assert q["berge"][:5].sum() < 1e-9
     assert q["chenal"][:5].min() > 0.05
+
+
+KISCH = dataclasses.replace(HillslopeConfig(), steady_flux_profile=True)
+
+
+def test_kisch_zero_flux_table_is_hydrostatic():
+    """Au flux nul, la table du profil de Kisch égale celle de l'équilibre hydrostatique. Avec roc, l'écart atteint 2,3 % aux points ajoutés dans le roc : la table hydrostatique y est interpolée linéairement entre les points de la grille d'origine, celle de Kisch calculée en chaque point (mesuré 2026-12-08)."""
+    for rock, tolerance in (({}, 1e-3), (dict(rock_thickness_m=30.0, rock_porosity=0.01, rock_ks=0.05), 3e-2)):
+        hydro, _ = build(**rock)
+        kisch, _ = build(config=KISCH, **rock)
+        rel = (kisch.profile_eq_flux[:, 0] - hydro.profile_eq).abs() / hydro.profile_eq.clamp(min=1.0)
+        assert rel.max() < tolerance, rel.max()
+
+
+def test_kisch_balance_closes_and_bounds_hold():
+    column, state = build(config=KISCH, rock_thickness_m=30.0, rock_porosity=0.01, rock_ks=0.05)
+    rain, etp = forcing(730, 3, seed=3)
+    pumping = torch.full_like(rain, 0.1)
+    start = column.total_water(state)
+    end, out = column.run(state, rain, etp, pumping)
+    leaving = out["q_surface"] + out["q_base"] + out["etr"] + out["pumping_taken"]
+    error = rain.sum(0) - leaving.sum(0) - (column.total_water(end) - start)
+    assert error.abs().max() < 1e-6 * rain.sum(0).max()
+    assert (end.profile_flux >= 0).all() and torch.isfinite(end.profile_flux).all()
+
+
+def test_kisch_flux_rises_with_recharge_then_decays():
+    """Dix jours de pluie de 20 mm, puis deux cents jours secs : le flux du profil monte, puis décroît en plusieurs semaines, au rythme de l'onde cinématique dans la zone non saturée."""
+    column, state = build(n=1, config=KISCH)
+    rain = torch.zeros(210, 1, dtype=torch.float64)
+    rain[:10] = 20.0
+    etp = torch.zeros_like(rain)
+    flux = []
+    for t in range(210):
+        state, _ = column.step(state, rain[t], etp[t])
+        flux.append(state.profile_flux[0].clone())
+    flux = torch.stack(flux)
+    # Position du haut de versant, deux jours après la pluie : pendant la pluie, la nappe atteint les racines et le flux suit l'échange sans délai.
+    after = flux[12:, 1]
+    assert after[0] > 1.0
+    assert (after[1:] <= after[:-1] + 1e-9).all()
+    assert after[28] > 0.1 * after[0] and after[-1] < 0.1 * after[0]

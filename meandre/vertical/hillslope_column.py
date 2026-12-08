@@ -25,7 +25,7 @@ import torch
 from torch import Tensor
 
 from meandre.hydrotel.bv3c2 import gauss_legendre
-from meandre.vertical import hydrostatic
+from meandre.vertical import hydrostatic, steady_profile
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,8 @@ class HillslopeConfig:
     quadrature_points: int = 6  # points de Gauss-Legendre de l'eau d'équilibre de la zone racinaire
     root_zone_points: int = 8  # points de la grille des profondeurs de nappe dans la zone racinaire
     substeps: int = 1  # sous-pas par jour ; 1 en service, plus pour vérifier la convergence
+    steady_flux_profile: bool = False  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique ; faux, la colonne d'origine au bit près
+    flux_grid_mm: tuple[float, ...] = (0.0, 0.03, 0.1, 0.3, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0)  # flux de la table du profil de Kisch, mm/j ; interpolation en log(1 + q / q1), q1 le premier flux non nul
 
 
 @dataclass
@@ -65,6 +67,7 @@ class HillslopeParams:
 class HillslopeState:
     root_water: Tensor  # mm, (n, P)
     profile_water: Tensor  # mm, (n, P)
+    profile_flux: Tensor | None = None  # mm/j, (n, P) : flux qui fixe la forme du profil de Kisch ; absent sans `steady_flux_profile`
 
 
 def _flat(x: Tensor) -> Tensor:
@@ -135,6 +138,61 @@ class HillslopeColumn:
         self.root_eq_at_base = self.root_eq[:, config.root_zone_points].reshape(self.shape)
         if p.rock_thickness_m is not None:
             self._add_rock()
+        if config.steady_flux_profile:
+            self._add_flux_tables()
+
+    def _add_flux_tables(self) -> None:
+        """Tables du profil permanent de Kisch sur la grille des profondeurs, pour chaque flux de `flux_grid_mm` : eau du profil, (N, F, G), et teneur en eau au sommet de la zone non saturée, sous les racines. Conductivité de la matrice seule : l'eau des macropores contourne la matrice sans la mouiller."""
+        p = self.p
+        zr, base, thetas = _flat(p.root_depth_m), _flat(p.profile_depth_m), _flat(p.thetas)
+        d = self.depth_grid
+        g = d.shape[1]
+        top = torch.clamp(d - zr[:, None], min=0.0)
+        bottom = torch.clamp(d - base[:, None], min=0.0)
+        grid_mm = torch.tensor(self.c.flux_grid_mm, dtype=d.dtype, device=d.device)
+        self.flux_q1 = float(min(q for q in self.c.flux_grid_mm if q > 0.0))
+        self.flux_u = torch.log1p(grid_mm / self.flux_q1)
+        flux = (grid_mm / 1000.0)[None, :].expand(d.shape[0], -1)
+        water, suction = steady_profile.van_genuchten_profile(torch.cat([top, bottom], 1), flux, thetas, _flat(p.theta_r), _flat(p.alpha), _flat(p.n), _flat(p.ks_vertical))
+        saturated = thetas[:, None, None] * torch.clamp(base[:, None] - torch.maximum(d, zr[:, None]), min=0.0)[:, None, :]
+        eq = 1000.0 * (saturated + water[..., :g] - water[..., g:])
+        if p.rock_thickness_m is not None:
+            rock = torch.clamp(base[:, None] + _flat(p.rock_thickness_m)[:, None] - torch.maximum(d, base[:, None]), min=0.0)
+            eq = eq + 1000.0 * _flat(p.rock_porosity)[:, None, None] * rock[:, None, :]
+        e = lambda v: v[:, None, None]
+        self.profile_eq_flux = eq
+        self.top_theta_flux = hydrostatic._vg_theta(suction[..., :g], e(thetas), e(_flat(p.theta_r)), e(_flat(p.alpha)), e(_flat(p.n)))
+
+    def _pick_flux(self, table: Tensor, flux_mm: Tensor) -> Tensor:
+        """Table (N, F, G) interpolée au flux `flux_mm` (N,), en log(1 + q / q1), bornée à la grille."""
+        f = table.shape[1]
+        u = torch.log1p(torch.clamp(flux_mm, min=0.0) / self.flux_q1)
+        hi = torch.searchsorted(self.flux_u.contiguous(), u.detach().contiguous()).clamp(1, f - 1)
+        lo = hi - 1
+        a = torch.clamp((u - self.flux_u[lo]) / (self.flux_u[hi] - self.flux_u[lo]), 0.0, 1.0)
+        take = lambda i: table.gather(1, i[:, None, None].expand(-1, 1, table.shape[2])).squeeze(1)
+        return take(lo) * (1.0 - a[:, None]) + take(hi) * a[:, None]
+
+    def _use_flux(self, state: HillslopeState) -> None:
+        """Pose les tables du pas courant à la forme du profil de Kisch du flux de l'état."""
+        if not self.c.steady_flux_profile:
+            return
+        self.profile_eq = self._pick_flux(self.profile_eq_flux, _flat(state.profile_flux))
+        self.total_eq = self.profile_eq + self.root_eq
+        self.profile_dry = self.profile_eq[:, -1].reshape(self.shape)
+
+    def _relax_flux(self, profile_flux: Tensor, exchange: Tensor, depth: Tensor, dt: float) -> Tensor:
+        """Le flux du profil suit le flux d'échange de la matrice au rythme d'une onde cinématique qui traverse la zone non saturée : célérité de choc (q_e − q_p) / (θ(q_e) − θ(q_p)), θ au sommet de la zone non saturée pour la nappe courante, temps de parcours = épaisseur / célérité. Flux négatifs ramenés à zéro : la table ne porte pas encore la remontée."""
+        q_p, q_e = _flat(profile_flux), torch.clamp(_flat(exchange), min=0.0)
+        d = _flat(depth)
+        theta_p = _interp(d, self.depth_grid, self._pick_flux(self.top_theta_flux, q_p))
+        theta_e = _interp(d, self.depth_grid, self._pick_flux(self.top_theta_flux, q_e))
+        dq, dtheta = q_e - q_p, theta_e - theta_p
+        thickness = 1000.0 * torch.clamp(d - _flat(self.p.root_depth_m), min=0.0)
+        moving = (dtheta.abs() > 1e-9) & (thickness > 0.0)
+        celerity = torch.clamp(dq / torch.where(moving, dtheta, torch.ones_like(dtheta)), min=0.0)
+        rate = torch.where(moving, -torch.expm1(-dt * celerity / torch.where(moving, thickness, torch.ones_like(thickness))), torch.ones_like(dq))
+        return (q_p + rate * dq).reshape(self.shape)
 
     def _add_rock(self) -> None:
         """Ajoute le roc fracturé aux tables : points de grille dans le roc, eau et transmissivité du roc ajoutées à celles du dépôt."""
@@ -184,6 +242,7 @@ class HillslopeColumn:
         return torch.where(full, within, below).reshape(self.shape)
 
     def water_table_depth(self, state: HillslopeState) -> Tensor:
+        self._use_flux(state)
         return self._depth(state.root_water, state.profile_water)
 
     def _root_suction(self, root_water: Tensor) -> Tensor:
@@ -195,7 +254,10 @@ class HillslopeColumn:
     def initial_state(self, depth_m: Tensor) -> HillslopeState:
         """État à l'équilibre hydrostatique pour une nappe à la profondeur donnée, (n, P)."""
         d = _flat(depth_m)
-        return HillslopeState(root_water=_interp(d, self.depth_grid, self.root_eq).reshape(self.shape), profile_water=_interp(d, self.depth_grid, self.profile_eq).reshape(self.shape))
+        flux = torch.zeros_like(self.p.fraction) if self.c.steady_flux_profile else None
+        if flux is not None:
+            self._use_flux(HillslopeState(self.p.fraction, self.p.fraction, flux))
+        return HillslopeState(root_water=_interp(d, self.depth_grid, self.root_eq).reshape(self.shape), profile_water=_interp(d, self.depth_grid, self.profile_eq).reshape(self.shape), profile_flux=flux)
 
     def total_water(self, state: HillslopeState) -> Tensor:
         """Eau du sol du tronçon (mm), pondérée par la part de chaque position."""
@@ -252,6 +314,7 @@ class HillslopeColumn:
     def _substep(self, state: HillslopeState, apport: Tensor, etp: Tensor, pumping: Tensor | None, dt: float) -> tuple[HillslopeState, dict]:
         p = self.p
         root, profile = state.root_water, state.profile_water
+        self._use_flux(state)
         rain, demand = apport[:, None] * dt, etp[:, None] * dt
         depth = self._depth(root, profile)
         # Surface : la part saturée ruisselle et évapore au taux potentiel dans le profil.
@@ -278,6 +341,11 @@ class HillslopeColumn:
         up = torch.minimum(1000.0 * dt * k_up * torch.clamp(-gradient, min=0.0), torch.clamp(-target, min=0.0))
         root = root - down + up
         profile = profile + down - up
+        profile_flux = state.profile_flux
+        if self.c.steady_flux_profile:
+            k_matrix = hydrostatic._vg_k(suction, p.ks_vertical, p.alpha, p.n)
+            exchange = (down * k_matrix / torch.clamp(k_down, min=1e-30) - up) / dt
+            profile_flux = self._relax_flux(profile_flux, exchange, self._depth(root, profile), dt)
         # Écoulement latéral implicite.
         profile, baseflow = self._lateral_step(root, profile, dt)
         # Prélèvement souterrain, réparti selon l'eau disponible de chaque position.
@@ -294,7 +362,7 @@ class HillslopeColumn:
         root = root - spill
         w = p.fraction
         out = {"q_surface": ((runoff + spill) * w).sum(1), "q_base": baseflow, "etr": ((transpiration + evaporation) * w).sum(1), "recharge": ((down - up) * w).sum(1), "pumping_taken": taken, "saturated_fraction": (saturated * w).sum(1) * dt}
-        return HillslopeState(root_water=root, profile_water=profile), out
+        return HillslopeState(root_water=root, profile_water=profile, profile_flux=profile_flux), out
 
     def run(self, state: HillslopeState, apport: Tensor, etp: Tensor, pumping: Tensor | None = None, keep_depth: bool = False) -> tuple[HillslopeState, dict]:
         """Série de jours. `apport` et `etp` en (T, n). Rend les flux en (T, n) et, sur demande, la profondeur de nappe en (T, n, P)."""
