@@ -239,6 +239,7 @@ def main():
     ap.add_argument("--rock-thickness", type=float, default=30.0)
     ap.add_argument("--init-decay", type=float, default=1.0)  # multiplicateur de départ de la longueur de décroissance de K avec la profondeur (Fan et al. 2013)
     ap.add_argument("--init-anisotropy", type=float, default=100.0)
+    ap.add_argument("--init-macropore", type=float, default=1.0)
     ap.add_argument("--prefix", default="")  # sonde : ne garder que les stations dont l'identifiant commence ainsi (slso:)
     ap.add_argument("--train-start", default="2001-01-01")
     ap.add_argument("--train-end", default="2018-12-31")
@@ -291,6 +292,7 @@ def main():
     with torch.no_grad():
         model.log_decay.fill_(math.log(args.init_decay))
         model.log_anisotropy.fill_(math.log(args.init_anisotropy))
+        model.log_macropore.fill_(math.log(args.init_macropore))
     globals_ = [p for n, p in model.named_parameters() if "." not in n]
     nets = [p for n, p in model.named_parameters() if "." in n]
     opt = torch.optim.Adam([{"params": globals_, "lr": args.lr}] + ([{"params": nets, "lr": args.lr_mlp}] if nets else []))
