@@ -187,3 +187,51 @@ def test_kisch_flux_rises_with_recharge_then_decays():
     assert after[0] > 1.0
     assert (after[1:] <= after[:-1] + 1e-9).all()
     assert after[28] > 0.1 * after[0] and after[-1] < 0.1 * after[0]
+
+
+# Loam de surface sur till non compacté (banque de matériaux d'Essi, Geo-slope 2003) ; conductivités en m/j.
+TILL = dict(thetas=0.3168, theta_r=0.0, alpha=0.1416, n=2.0898, ks_vertical=0.432)
+LOAM = dict(root_thetas=0.43, root_theta_r=0.078, root_alpha=3.6, root_n=1.56, root_ks_vertical=0.25)
+
+
+def test_root_material_equal_to_profile_changes_nothing():
+    rain, etp = forcing(365, 3, seed=4)
+    same = {f"root_{k}": VALUES[k] for k in ("thetas", "theta_r", "alpha", "n", "ks_vertical")}
+    one, s1 = build()
+    two, s2 = build(**same)
+    _, o1 = one.run(s1, rain, etp)
+    _, o2 = two.run(s2, rain, etp)
+    for k in o1:
+        assert torch.equal(o1[k], o2[k]), k
+
+
+def test_surface_soil_on_till_closes_balance_and_bounds():
+    for config in (HillslopeConfig(), KISCH):
+        # `build` prend `n` pour le nombre de tronçons : les paramètres passent donc directement.
+        column = HillslopeColumn(uniform_params(3, (0.25, 0.75), **{**VALUES, **TILL, **LOAM, "rock_thickness_m": 30.0, "rock_porosity": 0.01, "rock_ks": 0.05}), config)
+        state = column.initial_state(torch.full((3, 2), 1.5, dtype=torch.float64))
+        rain, etp = forcing(730, 3, seed=5)
+        start = column.total_water(state)
+        for t in range(rain.shape[0]):
+            before = column.total_water(state)
+            state, out = column.step(state, rain[t], etp[t])
+            assert (out["etr"] <= etp[t] + 1e-9).all()
+            assert (state.root_water >= column.root_residual - 1e-9).all() and (state.root_water <= column.root_saturated + 1e-9).all()
+            error = rain[t] - out["q_surface"] - out["q_base"] - out["etr"] - (column.total_water(state) - before)
+            assert error.abs().max() < 1e-6 * max(float(rain[t].max()), 1.0)
+
+
+def test_boussinesq_aquifer_recession_exponent():
+    """Zone saturée de Boussinesq sur un versant horizontal drainé par une rivière au niveau de sa base, vidange sans pluie ni évaporation : en régime établi, -dQ/dt croît comme Q^1,5 (Brutsaert et Nieber 1977), et le bilan ferme. Porosité et conductivité tirées des récessions et des couples puits-station (0,01 ; 3,6e-4 m/s). La conductivité verticale est nulle en pratique, pour que la zone racinaire ne nourrisse pas la nappe."""
+    params = uniform_params(1, (0.125,) * 8, **{**VALUES, "drainable_porosity": 0.01, "ks_lateral": 3.6e-4 * 86400.0, "profile_depth_m": 3.0, "channel_depth_m": 3.0, "decay_length_m": None, "slope": 0.0, "ks_vertical": 1e-9})
+    column = HillslopeColumn(params)
+    state = column.initial_state(torch.full((1, 8), 1.0, dtype=torch.float64))
+    zero = torch.zeros(400, 1, dtype=torch.float64)
+    start = column.total_water(state)
+    end, out = column.run(state, zero, zero)
+    q = out["q_base"][:, 0]
+    assert abs(float(start - column.total_water(end) - q.sum())) < 1e-9 * float(q.sum())
+    dq = -(q[2:] - q[:-2])[150:390] / 2.0
+    x, y = torch.log(q[1:-1][150:390]), torch.log(dq)
+    b = float(((x - x.mean()) * (y - y.mean())).sum() / ((x - x.mean()) ** 2).sum())
+    assert 1.45 < b < 1.52, b

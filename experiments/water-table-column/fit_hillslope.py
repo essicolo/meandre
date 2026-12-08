@@ -56,6 +56,8 @@ class BasinHillslope(nn.Module):
     chunk_days = CHUNK_DAYS
     kisch = False
     retention = None  # (theta_s, alpha 1/m, n) imposés à tous les bassins ; absent, Cosby
+    retention_below_roots = False
+    aquifer = None  # (porosité de drainage, conductivité m/s, base "bedrock" ou "channel")
 
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
         super().__init__()
@@ -95,7 +97,10 @@ class BasinHillslope(nn.Module):
         b = 2.91 + 0.159 * clay
         ks = 0.0070556 * 10.0 ** (-0.884 + 0.0153 * sand) * 86.4  # m/j
         alpha, n_vg = 1.0 / psis_m, 1.0 + 1.0 / b
+        root_material = {}
         if self.retention is not None:  # courbe d'un matériau mesuré, la même pour tous les bassins (épreuve de la prémisse, pas un calage)
+            if self.retention_below_roots:  # la zone racinaire garde le sol de surface de Cosby
+                root_material = dict(root_thetas=thetas, root_theta_r=torch.zeros_like(thetas), root_alpha=alpha, root_n=n_vg, root_ks_vertical=ks)
             thetas, alpha, n_vg = (torch.full_like(thetas, v) for v in self.retention)
         ks_lat = ks * torch.exp(self.log_anisotropy)
         ks_mac = ks * torch.exp(self.log_macropore)
@@ -116,7 +121,17 @@ class BasinHillslope(nn.Module):
         if self.rock_thickness_m > 0:
             ones = torch.ones_like(thetas)
             rock = dict(rock_thickness_m=two(self.rock_thickness_m * ones), rock_porosity=two(torch.exp(self.log_rock_porosity).clamp(1e-3, 0.1) * ones), rock_ks=two(torch.exp(self.log_rock_k) * ones))
-        return HillslopeParams(fraction=torch.stack([lower, 1.0 - lower], 1), length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=two(decay), ks_macropore=two(ks_mac), channel_depth_m=a.get("channel_depth_m"), **rock)
+        if self.aquifer is not None:  # zone saturée de Boussinesq, porosité et conductivité effectives tirées des récessions et des couples puits-station
+            porosity, k_m_s, base_mode = self.aquifer
+            if base_mode == "channel":  # base de l'aquifère au niveau de la rivière : seule l'eau au-dessus du lit s'écoule
+                profile = root + a["channel_depth_m"].clamp(min=0.5)
+            rock = {}
+            extra = dict(drainable_porosity=two(torch.full_like(thetas, porosity)))
+            ks_lat = torch.full_like(thetas, k_m_s * 86400.0)
+            decay = None
+        else:
+            extra = {}
+        return HillslopeParams(fraction=torch.stack([lower, 1.0 - lower], 1), length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=a.get("channel_depth_m"), **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
 
     def saturated_fraction_law(self):
         if "saturation" not in self.mlps:
@@ -244,11 +259,14 @@ def main():
     ap.add_argument("--init-decay", type=float, default=1.0)  # multiplicateur de départ de la longueur de décroissance de K avec la profondeur (Fan et al. 2013)
     ap.add_argument("--init-anisotropy", type=float, default=100.0)
     ap.add_argument("--init-macropore", type=float, default=1.0)
+    ap.add_argument("--init-rock-k", type=float, default=1e-6)  # conductivité de départ du roc fracturé, m/s ; 1e-5 à l'interface till-roc de Forsmark (Johansson 2008)
     ap.add_argument("--prefix", default="")  # sonde : ne garder que les stations dont l'identifiant commence ainsi (slso:)
     ap.add_argument("--train-start", default="2001-01-01")
     ap.add_argument("--train-end", default="2018-12-31")
     ap.add_argument("--score-start", default="2003-01-01")
     ap.add_argument("--retention", default="")  # theta_s,alpha,n d'un matériau mesuré imposé à tous les bassins, par exemple 0.3168,0.1416,2.0898 (till non compacté, banque de matériaux d'Essi)
+    ap.add_argument("--below-roots", action="store_true")  # --retention sous la zone racinaire seulement, qui garde le sol de surface de Cosby
+    ap.add_argument("--aquifer", default="")  # porosité,conductivité m/s,base (bedrock ou channel) de la zone saturée de Boussinesq, par exemple 0.01,3.6e-4,channel
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
@@ -296,11 +314,16 @@ def main():
     model = BasinHillslope(attrs, mlps, args.rock_thickness)
     model.chunk_days = args.chunk_days
     model.kisch = args.kisch
+    model.retention_below_roots = args.below_roots
+    if args.aquifer:
+        phi_, k_, base_ = args.aquifer.split(",")
+        model.aquifer = (float(phi_), float(k_), base_)
     model.retention = tuple(float(v) for v in args.retention.split(",")) if args.retention else None
     with torch.no_grad():
         model.log_decay.fill_(math.log(args.init_decay))
         model.log_anisotropy.fill_(math.log(args.init_anisotropy))
         model.log_macropore.fill_(math.log(args.init_macropore))
+        model.log_rock_k.fill_(math.log(args.init_rock_k * 86400.0))
     globals_ = [p for n, p in model.named_parameters() if "." not in n]
     nets = [p for n, p in model.named_parameters() if "." in n]
     opt = torch.optim.Adam([{"params": globals_, "lr": args.lr}] + ([{"params": nets, "lr": args.lr_mlp}] if nets else []))

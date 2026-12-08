@@ -12,6 +12,8 @@ Flux, par jour :
 - prélèvement souterrain pris dans le profil ;
 - débordement : l'eau au-delà de la saturation du profil remonte dans les racines, au-delà de la saturation des racines elle ruisselle.
 
+Sol de surface, optionnel : la zone racinaire peut porter sa propre rétention et sa conductivité de matrice (`root_*`), distinctes de celles du profil sous elle, par exemple un loam sur un till dense. Absentes, la colonne n'a qu'un matériau.
+
 Roc fracturé, optionnel : sous la base du dépôt, une couche d'épaisseur `rock_thickness_m`, de porosité de fracture `rock_porosity` et de conductivité `rock_ks` uniformes. Les fractures se vident à succion quasi nulle : l'eau du roc est la porosité fois l'épaisseur saturée, sans frange, et sa transmissivité la conductivité fois cette épaisseur. Sans roc, la base du dépôt est imperméable et un sol mince se vide jusqu'au roc en été, ce qui arrête le débit de base (mesuré le 2026-12-07 sur 169 bassins : un tiers des étiages d'été simulés sous 5 % de l'observé). Les essais de puits des PACES donnent au roc des trente à soixante premiers mètres des conductivités médianes de 2e-7 à 1,5e-5 m/s.
 
 Résolution. Toutes les relations d'équilibre sont tabulées une fois par simulation sur une grille de profondeurs de nappe propre à chaque colonne : eau du profil, eau d'équilibre des racines, transmissivité. Le bilan implicite de l'écoulement latéral, S' + dt r(S') = S + apport amont, et l'équilibre commun de l'échange vertical se résolvent en évaluant la fonction sur toute la grille et en interpolant au changement de signe : pas d'itération, et la solution reste différentiable par l'interpolation. Les fonctions étant monotones, le changement de signe est unique ; le coude de la saturation, où la porosité de drainage de la frange tend vers zéro, ne fait plus osciller le pas d'un jour.
@@ -26,6 +28,10 @@ from torch import Tensor
 
 from meandre.hydrotel.bv3c2 import gauss_legendre
 from meandre.vertical import hydrostatic, steady_profile
+
+
+# Hauteurs au-dessus de la base du profil ajoutées à la grille de la zone saturée de Boussinesq, m (résolution numérique).
+AQUIFER_BASE_HEIGHTS_M = (0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35)
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,12 @@ class HillslopeParams:
     rock_thickness_m: Tensor | None = None  # épaisseur du roc fracturé sous la base du dépôt ; absent, base imperméable
     rock_porosity: Tensor | None = None  # porosité des fractures, qui se vident à succion quasi nulle
     rock_ks: Tensor | None = None  # conductivité du roc fracturé, m/j
+    drainable_porosity: Tensor | None = None  # zone saturée de Boussinesq sous les racines : porosité de drainage effective du versant ; la transmissivité est alors ks_lateral fois l'épaisseur saturée ; absente, tables de van Genuchten
+    root_thetas: Tensor | None = None  # rétention et conductivité propres à la zone racinaire (sol de surface) ; absentes, celles du profil
+    root_theta_r: Tensor | None = None
+    root_alpha: Tensor | None = None
+    root_n: Tensor | None = None
+    root_ks_vertical: Tensor | None = None
     channel_depth_m: Tensor | None = None  # (n,) profondeur du chenal à pleins bords : la surface de l'eau de la rivière est à cette profondeur sous le sol de la berge ; absent, au niveau du sol
 
 
@@ -102,6 +114,9 @@ class HillslopeColumn:
         self.saturated_fraction_law = saturated_fraction_law or self._saturated_fraction
         self.stress_law = stress_law or self._stress
         p = params
+        # Matériau de la zone racinaire : le sien s'il est donné, sinon celui du profil.
+        own = lambda v, default: default if v is None else v
+        self.root_material = (own(p.root_thetas, p.thetas), own(p.root_theta_r, p.theta_r), own(p.root_alpha, p.alpha), own(p.root_n, p.n), own(p.root_ks_vertical, p.ks_vertical))
         self.shape = p.fraction.shape
         dtype, device = p.fraction.dtype, p.fraction.device
         pairs = gauss_legendre(config.quadrature_points)
@@ -131,15 +146,40 @@ class HillslopeColumn:
         self.centre = torch.cumsum(extent, 1) - 0.5 * extent
         self.dx = torch.cat([self.centre[:, :1], self.centre[:, 1:] - self.centre[:, :-1]], 1)
         self.elevation = self.centre * p.slope[:, None]
-        self.root_saturated = 1000.0 * p.thetas * p.root_depth_m
-        self.root_residual = 1000.0 * p.theta_r * p.root_depth_m
+        self.root_saturated = 1000.0 * self.root_material[0] * p.root_depth_m
+        self.root_residual = 1000.0 * self.root_material[1] * p.root_depth_m
         self.profile_saturated = sat_profile.reshape(self.shape)
         self.profile_dry = self.profile_eq[:, -1].reshape(self.shape)
         self.root_eq_at_base = self.root_eq[:, config.root_zone_points].reshape(self.shape)
+        if p.drainable_porosity is not None:
+            assert not config.steady_flux_profile, "profil de Kisch et zone saturée de Boussinesq sont exclusifs"
+            self._effective_aquifer()
         if p.rock_thickness_m is not None:
             self._add_rock()
         if config.steady_flux_profile:
             self._add_flux_tables()
+
+    def _effective_aquifer(self) -> None:
+        """Zone saturée de Boussinesq sous les racines : l'eau du profil est la part retenue, (θ_s − φ) sur toute l'épaisseur, plus φ fois l'épaisseur saturée ; la transmissivité est K fois l'épaisseur saturée au-dessus de la base du profil, si bien que le débit d'un versant croît comme le carré de la charge (Dupuit-Boussinesq). Les deux grandeurs sont des propriétés effectives du versant, mesurables sur les récessions et dans les puits, et non des courbes de laboratoire."""
+        p = self.p
+        zr, base = _flat(p.root_depth_m), _flat(p.profile_depth_m)
+        phi, thetas = _flat(p.drainable_porosity), _flat(p.thetas)
+        # Points serrés juste au-dessus de la base : le débit y croît comme le carré de l'épaisseur saturée, qu'une grille lâche surestime et vide à zéro.
+        k = self.c.root_zone_points
+        heights = torch.tensor(AQUIFER_BASE_HEIGHTS_M, dtype=base.dtype, device=base.device)
+        extra = base[:, None] - heights[None, :]
+        assert bool((extra > zr[:, None]).all()), "points du fond de l'aquifère dans la zone racinaire"
+        d, order = torch.sort(torch.cat([self.depth_grid, extra], 1), dim=1)
+        assert bool((order[:, :k + 1] == torch.arange(k + 1, device=order.device)).all())
+        self.depth_grid = d
+        self.root_eq = self._root_equilibrium_flat(d)
+        self.root_eq_at_base = self.root_eq[:, k].reshape(self.shape)
+        saturated = torch.clamp(base[:, None] - torch.maximum(d, zr[:, None]), min=0.0)
+        self.profile_eq = 1000.0 * ((thetas - phi) * (base - zr))[:, None] + 1000.0 * phi[:, None] * saturated
+        self.total_eq = self.profile_eq + self.root_eq
+        self.t_grid = _flat(p.ks_lateral)[:, None] * torch.clamp(base[:, None] - d, min=0.0)
+        self.profile_saturated = self.profile_eq[:, k].reshape(self.shape)
+        self.profile_dry = self.profile_eq[:, -1].reshape(self.shape)
 
     def _add_flux_tables(self) -> None:
         """Tables du profil permanent de Kisch sur la grille des profondeurs, pour chaque flux de `flux_grid_mm` : eau du profil, (N, F, G), et teneur en eau au sommet de la zone non saturée, sous les racines. Conductivité de la matrice seule : l'eau des macropores contourne la matrice sans la mouiller."""
@@ -229,7 +269,8 @@ class HillslopeColumn:
         z = 0.5 * zr * (self.xq + 1.0)
         suction = torch.clamp(depth[..., None] - z, min=0.0)
         e = lambda v: _flat(v)[:, None, None]
-        theta = hydrostatic._vg_theta(suction, e(p.thetas), e(p.theta_r), e(p.alpha), e(p.n))
+        thetas, theta_r, alpha, n, _ = self.root_material
+        theta = hydrostatic._vg_theta(suction, e(thetas), e(theta_r), e(alpha), e(n))
         return 1000.0 * 0.5 * zr[..., 0] * (theta * self.wq).sum(-1)
 
     def _depth(self, root_water: Tensor, profile_water: Tensor) -> Tensor:
@@ -246,10 +287,10 @@ class HillslopeColumn:
         return self._depth(state.root_water, state.profile_water)
 
     def _root_suction(self, root_water: Tensor) -> Tensor:
-        p = self.p
+        _, _, alpha, n, _ = self.root_material
         se = torch.clamp((root_water - self.root_residual) / (self.root_saturated - self.root_residual), 1e-6, 1.0)
-        m = 1.0 - 1.0 / p.n
-        return torch.clamp(se ** (-1.0 / m) - 1.0, min=1e-12) ** (1.0 / p.n) / p.alpha
+        m = 1.0 - 1.0 / n
+        return torch.clamp(se ** (-1.0 / m) - 1.0, min=1e-12) ** (1.0 / n) / alpha
 
     def initial_state(self, depth_m: Tensor) -> HillslopeState:
         """État à l'équilibre hydrostatique pour une nappe à la profondeur donnée, (n, P)."""
@@ -311,6 +352,37 @@ class HillslopeColumn:
         del rate
         return torch.stack(cols, 1), volume0 / p.length_m
 
+    def _aquifer_lateral_step(self, profile: Tensor, dt: float) -> tuple[Tensor, Tensor]:
+        """Écoulement latéral implicite de la zone saturée de Boussinesq, résolu exactement. Pour l'épaisseur saturée h au-dessus de la base, l'eau mobile vaut 1000 φ h et la sortie vers l'aval dt r = a h (h + e), a = 1000 dt K / (dx L_k), e = z_k − base − H_aval la charge de la position au-dessus de la charge aval quand h = 0 ; le bilan 1000 φ h + a h (h + e) = A, A l'eau mobile disponible, est un trinôme dont la racine positive donne h. Sans écoulement possible (A / (1000 φ) ≤ −e), h = A / (1000 φ). Rend le profil de fin de pas et le débit vers la rivière (mm/j rapporté au tronçon)."""
+        p = self.p
+        n_pos = self.shape[1]
+        phi, base, k_lat = 1000.0 * p.drainable_porosity, p.profile_depth_m, p.ks_lateral
+        retained = self.profile_dry
+        head_start = self.elevation - self._depth(torch.zeros_like(profile), profile)
+        inflow = torch.zeros_like(profile[:, 0])
+        cols = [None] * n_pos
+        volume0 = None
+        for k in range(n_pos - 1, -1, -1):
+            down = head_start[:, k - 1] if k > 0 else (torch.zeros_like(inflow) if p.channel_depth_m is None else -p.channel_depth_m)
+            available = profile[:, k] + inflow
+            mobile = torch.clamp(available - retained[:, k], min=0.0)
+            a = 1000.0 * dt * k_lat[:, k] / (self.dx[:, k] * self.extent[:, k])
+            e = self.elevation[:, k] - base[:, k] - down
+            still = mobile / phi[:, k]
+            bq = phi[:, k] + a * e
+            h = (-bq + torch.sqrt(bq * bq + 4.0 * a * mobile)) / (2.0 * a)
+            flowing = still > -e
+            h = torch.where(flowing, h, still)
+            leaving = torch.clamp(torch.where(flowing, a * h * (h + e), torch.zeros_like(h)), min=0.0)
+            leaving = torch.minimum(leaving, mobile)
+            cols[k] = available - leaving
+            volume = leaving * self.extent[:, k]
+            if k > 0:
+                inflow = volume / self.extent[:, k - 1]
+            else:
+                volume0 = volume
+        return torch.stack(cols, 1), volume0 / p.length_m
+
     def _substep(self, state: HillslopeState, apport: Tensor, etp: Tensor, pumping: Tensor | None, dt: float) -> tuple[HillslopeState, dict]:
         p = self.p
         root, profile = state.root_water, state.profile_water
@@ -333,7 +405,8 @@ class HillslopeColumn:
         target = self._vertical_target(root, profile)
         gap = torch.clamp(depth - 0.5 * p.root_depth_m, min=0.05)
         gradient = 1.0 - suction / gap
-        k_down = hydrostatic._vg_k(suction, p.ks_vertical, p.alpha, p.n)
+        _, _, root_alpha, root_n, root_ks = self.root_material
+        k_down = hydrostatic._vg_k(suction, root_ks, root_alpha, root_n)
         if p.ks_macropore is not None:
             k_down = k_down + p.ks_macropore * torch.exp(-suction / self.c.macropore_suction_m)
         k_up = hydrostatic._vg_k(torch.clamp(depth - p.root_depth_m, min=0.0), p.ks_vertical, p.alpha, p.n)
@@ -343,11 +416,14 @@ class HillslopeColumn:
         profile = profile + down - up
         profile_flux = state.profile_flux
         if self.c.steady_flux_profile:
-            k_matrix = hydrostatic._vg_k(suction, p.ks_vertical, p.alpha, p.n)
+            k_matrix = hydrostatic._vg_k(suction, root_ks, root_alpha, root_n)
             exchange = (down * k_matrix / torch.clamp(k_down, min=1e-30) - up) / dt
             profile_flux = self._relax_flux(profile_flux, exchange, self._depth(root, profile), dt)
         # Écoulement latéral implicite.
-        profile, baseflow = self._lateral_step(root, profile, dt)
+        if p.drainable_porosity is None:
+            profile, baseflow = self._lateral_step(root, profile, dt)
+        else:
+            profile, baseflow = self._aquifer_lateral_step(profile, dt)
         # Prélèvement souterrain, réparti selon l'eau disponible de chaque position.
         taken = torch.zeros_like(baseflow)
         if pumping is not None:
@@ -402,7 +478,7 @@ def uniform_params(n_reaches: int, positions: tuple[float, ...], dtype=torch.flo
             args[field.name] = None if values.get(field.name) is None else torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
         elif field.name in ("length_m", "slope"):
             args[field.name] = torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
-        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks") and values.get(field.name) is None:
+        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks", "drainable_porosity", "root_thetas", "root_theta_r", "root_alpha", "root_n", "root_ks_vertical") and values.get(field.name) is None:
             args[field.name] = None
         else:
             args[field.name] = full(values[field.name])
