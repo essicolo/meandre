@@ -58,6 +58,7 @@ class BasinHillslope(nn.Module):
     kisch = False
     retention = None  # (theta_s, alpha 1/m, n) imposés à tous les bassins ; absent, Cosby
     retention_below_roots = False
+    root_kv_factor = 1.0  # facteur sur la conductivité verticale qui vide la zone racinaire vers le profil (matrice et macropores), voir --root-kv-factor
     shallow = False  # conductivité de l'aquifère qui décroît avec la profondeur, voir --shallow
     aquifer = None  # base de la zone saturée de Boussinesq, "bedrock" ou "channel" ; absent, tables de van Genuchten
     tranches = None  # (parts de surface, largeurs relatives) des positions tirées de l'indice topographique, voir --tranches ; absent, deux positions
@@ -162,6 +163,10 @@ class BasinHillslope(nn.Module):
                 extra["shallow_decay_m"] = two(torch.exp(self.log_shallow_decay).clamp(0.05, 3.0) * torch.ones_like(thetas))
         else:
             extra = {}
+        if self.root_kv_factor != 1.0:  # passage de la zone racinaire au profil limité par un till compacté sous les racines : l'eau se perche et déborde (remplissage-débordement sur till, Detty et McGuire 2010)
+            assert not root_material, "--root-kv-factor et --retention --below-roots ensemble : non prévu"
+            root_material = dict(root_thetas=thetas, root_theta_r=torch.zeros_like(thetas), root_alpha=alpha, root_n=n_vg, root_ks_vertical=ks * self.root_kv_factor)
+            ks_mac = ks_mac * self.root_kv_factor
         return HillslopeParams(fraction=fraction, width=width, elevation_m=elevation, length_m=length, slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=channel, **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
 
     def saturated_fraction_law(self, p=None):
@@ -390,6 +395,7 @@ def main():
     ap.add_argument("--aquifer", default="")  # porosité de départ,conductivité de départ m/s,base (bedrock ou channel) de la zone saturée de Boussinesq, par exemple 0.02,3.6e-4,bedrock ; porosité et conductivité sont ensuite apprises
     ap.add_argument("--w-signatures", type=float, default=0.0)  # poids des signatures auxiliaires dans la perte : temps de vidange aux bas et hauts débits des jours secs, baisse de nappe des puits libres par jour sec
     ap.add_argument("--w-sig-terms", default="1,1,1")  # poids relatifs des trois signatures (vidange aux bas débits, vidange aux hauts débits, puits), pour les éprouver une à une
+    ap.add_argument("--root-kv-factor", type=float, default=1.0)  # facteur sur la conductivité verticale (matrice et macropores) qui vide la zone racinaire vers le profil ; 1, sol de surface de Cosby ; sous 1, till compacté sous les racines (1e-8 à 1e-6 m/s contre environ 3e-6 pour Cosby)
     ap.add_argument("--well-reading", default="top", choices=["top", "mean"])  # nappe comparée aux puits : position de crête (dépend du nombre de positions) ou moyenne du versant pondérée par les parts de surface
     ap.add_argument("--w-flow", type=float, default=1.0)  # poids de la perte sur le débit ; 0 pour demander si la structure atteint les signatures seules
     ap.add_argument("--init-lag", type=float, default=1.0)  # délai de départ du noyau de routage, jours pour un bassin de 100 km²
@@ -467,6 +473,7 @@ def main():
     model.chunk_days = args.chunk_days
     model.kisch = args.kisch
     model.retention_below_roots = args.below_roots
+    model.root_kv_factor = args.root_kv_factor
     if args.aquifer:
         phi_, k_, base_ = args.aquifer.split(",")
         model.aquifer = base_
