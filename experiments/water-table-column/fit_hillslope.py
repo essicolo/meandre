@@ -380,6 +380,7 @@ def main():
     ap.add_argument("--grad-detail", action="store_true")  # norme du gradient de chaque paramètre au journal
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--topmodel", default="")  # "<twi-bassins.npz>,<n>" : part saturée de TOPMODEL généralisé (transmissivité en puissance n du déficit) au lieu de exp(-d / e) ; n = 1 / (2 - b), b l'exposant de récession
+    ap.add_argument("--tranche-shares", default="")  # parts d'aire des tranches de la rivière à la crête, par exemple fines près de la rivière ; défaut, parts égales
     ap.add_argument("--covered-by", default="")  # <twi-bassins.npz> : ne garder que les bassins couverts par l'indice topographique, pour comparer les variantes sur les mêmes stations
     ap.add_argument("--tranches", default="")  # "<twi-bassins.npz>,<N>" : N positions d'aires égales, de largeur tirée de la distribution de l'indice topographique du bassin (versant convergent) ; zone saturée de Boussinesq seulement
     ap.add_argument("--topmodel-min-fill", type=float, default=1e-4)  # remplissage sous lequel la part saturée est prise à ce remplissage (logarithme de zéro)
@@ -468,11 +469,14 @@ def main():
         sel = [row[s] for s in ids]
         assert bool((z["coverage"][sel] > 0.9).all()), f"indice topographique manquant : {[s for s, c in zip(ids, z['coverage'][sel]) if c <= 0.9]}"
         # Position k (0 à la rivière) : la bande des quantiles 1 - (k + 1) / N à 1 - k / N de l'indice, représentée par sa médiane ; largeur relative = part de l'aire en amont de sa face divisée par exp(TWI), qui porte à la fois la convergence et l'aplatissement du fond de vallée
-        mid = 1.0 - (np.arange(n_) + 0.5) / n_
+        shares = np.array([float(v) for v in args.tranche_shares.split(",")]) if args.tranche_shares else np.full(n_, 1.0 / n_)
+        assert len(shares) == n_ and abs(shares.sum() - 1.0) < 1e-9, "parts des tranches : N valeurs de somme 1"
+        top = np.concatenate([[0.0], np.cumsum(shares)])  # part de l'aire au-dessus de l'indice de la face aval de chaque tranche, de la rivière vers la crête
+        mid = 1.0 - 0.5 * (top[:-1] + top[1:])
         twi_k = np.stack([np.interp(mid, z["probs"], z["quantiles"][i]) for i in sel])
-        upslope = (n_ - np.arange(n_)) / n_
+        upslope = 1.0 - top[:-1]
         w = upslope[None, :] * np.exp(-(twi_k - twi_k.max(1, keepdims=True)))
-        model.tranches = (torch.full((len(sel), n_), 1.0 / n_, dtype=dtype), torch.tensor(w / w.max(1, keepdims=True), dtype=dtype))
+        model.tranches = (torch.tensor(np.broadcast_to(shares, (len(sel), n_)).copy(), dtype=dtype), torch.tensor(w / w.max(1, keepdims=True), dtype=dtype))
     if args.topmodel:
         assert not args.tranches, "TOPMODEL suppose deux positions"
         path_, n_ = args.topmodel.split(",")
