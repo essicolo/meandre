@@ -53,6 +53,8 @@ def smooth_ramp(x, knot, width=0.1):
 
 
 class BasinHillslope(nn.Module):
+    chunk_days = CHUNK_DAYS
+
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
         super().__init__()
         self.a = attributes
@@ -155,8 +157,8 @@ class BasinHillslope(nn.Module):
                         state, _ = column.run(state, spinup[0], spinup[1] * self.kc())
                 state = HillslopeState(state.root_water.detach(), state.profile_water.detach())
         outs = []
-        for start in range(0, apport.shape[0], CHUNK_DAYS):
-            a, d = apport[start:start + CHUNK_DAYS], demand[start:start + CHUNK_DAYS]
+        for start in range(0, apport.shape[0], self.chunk_days):
+            a, d = apport[start:start + self.chunk_days], demand[start:start + self.chunk_days]
 
             def chunk(root, profile, a=a, d=d):
                 end, o = column.run(HillslopeState(root, profile), a, d, keep_depth=keep)
@@ -215,6 +217,7 @@ def main():
     ap.add_argument("--every", type=int, default=25)
     ap.add_argument("--dtype", default="float64")  # en simple précision, le zéro sur la grille rend des gradients infinis une fois le roc ajouté ; la double est aussi plus rapide (mesuré le 2026-12-07)
     ap.add_argument("--rock-thickness", type=float, default=30.0)
+    ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
     torch.set_num_threads(1)
     dtype = getattr(torch, args.dtype)
@@ -252,6 +255,7 @@ def main():
     mlps = {m for m in args.mlp.split(",") if m}
     torch.manual_seed(7)
     model = BasinHillslope(attrs, mlps, args.rock_thickness)
+    model.chunk_days = args.chunk_days
     globals_ = [p for n, p in model.named_parameters() if "." not in n]
     nets = [p for n, p in model.named_parameters() if "." in n]
     opt = torch.optim.Adam([{"params": globals_, "lr": args.lr}] + ([{"params": nets, "lr": args.lr_mlp}] if nets else []))
