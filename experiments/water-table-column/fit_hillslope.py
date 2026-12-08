@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "learned-column"))
 from fit_basins import training_loss, validation_table
 from meandre.vertical.hillslope_column import HillslopeColumn, HillslopeConfig, HillslopeParams, HillslopeState
+from meandre.vertical.topmodel_saturation import TopmodelSaturation, TwiDistribution
 
 ROOT_DEPTH_M = {"f_forest": 1.0, "f_agriculture": 0.6, "f_wetland": 0.3, "f_urban": 0.3}  # profondeur effective des racines par couvert (Canadell et al. 1996, Jackson et al. 1996, ordre de grandeur)
 KERNEL_DAYS = 60
@@ -59,6 +60,7 @@ class BasinHillslope(nn.Module):
     retention_below_roots = False
     shallow = False  # conductivité de l'aquifère qui décroît avec la profondeur, voir --shallow
     aquifer = None  # base de la zone saturée de Boussinesq, "bedrock" ou "channel" ; absent, tables de van Genuchten
+    topmodel = None  # part saturée de TOPMODEL généralisé tirée de l'indice topographique du bassin, voir --topmodel
 
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
         super().__init__()
@@ -148,7 +150,18 @@ class BasinHillslope(nn.Module):
             extra = {}
         return HillslopeParams(fraction=torch.stack([lower, 1.0 - lower], 1), length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=a.get("channel_depth_m"), **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
 
-    def saturated_fraction_law(self):
+    def saturated_fraction_law(self, p=None):
+        if self.topmodel is not None:  # remplissage moyen de la zone saturée sur le versant, puis la part saturée du bassin occupe d'abord la position de la rivière, où l'indice est le plus fort
+            p = p if p is not None else self.params()
+            base, w = p.profile_depth_m, p.fraction
+
+            def law(depth):
+                fill = (torch.clamp(1.0 - depth / base, 0.0, 1.0) * w).sum(1)
+                f = self.topmodel.fraction(fill, self.topmodel_min_fill)
+                low = torch.clamp(f / w[:, 0], max=1.0)
+                high = torch.clamp(f - w[:, 0], min=0.0) / w[:, 1]
+                return torch.stack([low, high], 1)
+            return law
         if "saturation" not in self.mlps:
             scale = torch.exp(self.log_sat_scale)
             return lambda depth: torch.exp(-torch.clamp(depth, min=0.0) / scale)
@@ -184,7 +197,8 @@ class BasinHillslope(nn.Module):
         return torch.softmax(logpdf, 1)  # (S, K)
 
     def forward(self, apport, etp, state=None, spinup=None, keep=False):
-        column = HillslopeColumn(self.params(), HillslopeConfig(steady_flux_profile=self.kisch), saturated_fraction_law=self.saturated_fraction_law(), stress_law=self.stress_law())
+        p = self.params()
+        column = HillslopeColumn(p, HillslopeConfig(steady_flux_profile=self.kisch), saturated_fraction_law=self.saturated_fraction_law(p), stress_law=self.stress_law())
         demand = etp * self.kc()
         if state is None:
             state = column.initial_state(torch.full_like(column.p.fraction, 2.0))
@@ -359,6 +373,8 @@ def main():
     ap.add_argument("--freeze-sat-scale", action="store_true")  # garder cette échelle à sa valeur de départ
     ap.add_argument("--grad-detail", action="store_true")  # norme du gradient de chaque paramètre au journal
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
+    ap.add_argument("--topmodel", default="")  # "<twi-bassins.npz>,<n>" : part saturée de TOPMODEL généralisé (transmissivité en puissance n du déficit) au lieu de exp(-d / e) ; n = 1 / (2 - b), b l'exposant de récession
+    ap.add_argument("--topmodel-min-fill", type=float, default=1e-4)  # remplissage sous lequel la part saturée est prise à ce remplissage (logarithme de zéro)
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
     torch.set_num_threads(1)
@@ -426,8 +442,19 @@ def main():
             model.log_shallow_k.fill_(math.log(k0_ * 86400.0))
             model.log_shallow_decay.fill_(math.log(m0_))
         model.lake_lag.fill_(args.init_lake_lag)
-    if args.freeze_sat_scale:
+    if args.freeze_sat_scale or args.topmodel:
         model.log_sat_scale.requires_grad_(False)
+    if args.topmodel:
+        path_, n_ = args.topmodel.split(",")
+        z = np.load(path_, allow_pickle=True)
+        row = {str(s): i for i, s in enumerate(z["station_ids"])}
+        sel = [row[s] for s in ids]
+        cover = z["coverage"][sel]
+        assert float(n_) == float(z["exponent"]), "exposant différent de celui de E[exp(TWI / n)] du fichier"
+        assert bool((cover > 0.9).all()), f"indice topographique manquant : {[s for s, c in zip(ids, cover) if c <= 0.9]}"
+        cdf = torch.tensor(np.broadcast_to(z["probs"], (len(sel), len(z["probs"]))).copy(), dtype=dtype)
+        model.topmodel = TopmodelSaturation(TwiDistribution(torch.tensor(z["quantiles"][sel], dtype=dtype), cdf, min_tail_rate=1.0 / float(n_)), float(n_), mean_x=torch.tensor(z["mean_exp"][sel], dtype=dtype))
+        model.topmodel_min_fill = args.topmodel_min_fill
     if args.freeze_routing:
         for p_ in (model.log_lag, model.lag_exponent, model.lake_lag):
             p_.requires_grad_(False)
