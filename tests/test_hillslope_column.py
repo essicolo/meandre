@@ -1,5 +1,6 @@
 """Bancs de la colonne de sol à nappe déduite du profil (`meandre/vertical/hillslope_column.py`) : bilan d'eau, bornes physiques, continuité entre blocs, décrue sans pluie, convergence en sous-pas, gradients."""
 import dataclasses
+import math
 
 import torch
 
@@ -268,3 +269,33 @@ def test_shallow_conductivity_alone_gives_exponential_recession():
     x, y = torch.log(q[1:-1][120:390]), torch.log(dq)
     b = float(((x - x.mean()) * (y - y.mean())).sum() / ((x - x.mean()) ** 2).sum())
     assert 1.85 < b < 2.15, b
+
+
+def _convergent(width):
+    """Versant de Boussinesq en pente sous pluie constante puis sans pluie, avec ou sans largeur variable ; rend la colonne, l'état de départ, l'état de fin et les flux."""
+    params = uniform_params(1, (0.125,) * 8, **{**VALUES, "drainable_porosity": 0.03, "ks_lateral": 4e-6 * 86400.0, "profile_depth_m": 4.0, "channel_depth_m": 1.0, "decay_length_m": None, "slope": 0.05})
+    if width is not None:
+        params.width = torch.tensor([width], dtype=torch.float64)
+    column = HillslopeColumn(params)
+    state = column.initial_state(torch.full((1, 8), 1.5, dtype=torch.float64))
+    rain = torch.cat([torch.full((120, 1), 4.0, dtype=torch.float64), torch.zeros(120, 1, dtype=torch.float64)])
+    end, out = column.run(state, rain, torch.zeros_like(rain), keep_depth=True)
+    return column, state, end, out
+
+
+def test_uniform_width_is_the_planar_hillslope():
+    """Des largeurs toutes égales redonnent le versant plan."""
+    _, _, end0, out0 = _convergent(None)
+    _, _, end1, out1 = _convergent([2.0] * 8)
+    assert float((out0["q_base"] - out1["q_base"]).abs().max()) < 1e-9 * float(out0["q_base"].max())
+
+
+def test_convergent_hillslope_raises_the_near_stream_water_table_and_closes_balance():
+    """Largeur qui se rétrécit vers la rivière (largeur proportionnelle à l'aire amont divisée par exp(TWI), TWI croissant vers la rivière) : la nappe de la position de la rivière est plus haute que sur le versant plan, et le bilan ferme."""
+    width = [(8 - k) / 8.0 * math.exp(-(12.0 - k)) for k in range(8)]
+    column, start, end, out = _convergent(width)
+    _, _, _, flat = _convergent(None)
+    total_in = 120 * 4.0
+    out_sum = float((out["q_base"] + out["q_surface"] + out["etr"]).sum())
+    assert abs(float(column.total_water(end) - column.total_water(start)) - (total_in - out_sum)) < 1e-6 * total_in
+    assert float(out["water_table_depth"][:120, 0, 0].mean()) < float(flat["water_table_depth"][:120, 0, 0].mean())

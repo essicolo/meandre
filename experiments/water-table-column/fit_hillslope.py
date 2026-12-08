@@ -60,6 +60,7 @@ class BasinHillslope(nn.Module):
     retention_below_roots = False
     shallow = False  # conductivité de l'aquifère qui décroît avec la profondeur, voir --shallow
     aquifer = None  # base de la zone saturée de Boussinesq, "bedrock" ou "channel" ; absent, tables de van Genuchten
+    tranches = None  # (parts de surface, largeurs relatives) des positions tirées de l'indice topographique, voir --tranches ; absent, deux positions
     topmodel = None  # part saturée de TOPMODEL généralisé tirée de l'indice topographique du bassin, voir --topmodel
 
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
@@ -123,8 +124,13 @@ class BasinHillslope(nn.Module):
         root = sum(a[c] * d for c, d in ROOT_DEPTH_M.items()) / cover.clamp(min=1e-6)
         profile = torch.maximum(a["depth_to_bedrock_m"], root + 0.5)
         decay = 120.0 / (1.0 + 150.0 * a["slope"]) * torch.exp(self.log_decay)
-        lower = a["twi_part_sup_10"].clamp(0.05, 0.5)
-        two = lambda v: torch.stack([v, v], 1)
+        if self.tranches is None:
+            lower = a["twi_part_sup_10"].clamp(0.05, 0.5)
+            fraction, width = torch.stack([lower, 1.0 - lower], 1), None
+            two = lambda v: torch.stack([v, v], 1)
+        else:
+            fraction, width = self.tranches
+            two = lambda v: v[:, None].repeat(1, fraction.shape[1])
         rock = {}
         if self.rock_thickness_m > 0:
             ones = torch.ones_like(thetas)
@@ -148,7 +154,7 @@ class BasinHillslope(nn.Module):
                 extra["shallow_decay_m"] = two(torch.exp(self.log_shallow_decay).clamp(0.05, 3.0) * torch.ones_like(thetas))
         else:
             extra = {}
-        return HillslopeParams(fraction=torch.stack([lower, 1.0 - lower], 1), length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=a.get("channel_depth_m"), **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
+        return HillslopeParams(fraction=fraction, width=width, length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=a.get("channel_depth_m"), **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
 
     def saturated_fraction_law(self, p=None):
         if self.topmodel is not None:  # remplissage moyen de la zone saturée sur le versant, puis la part saturée du bassin occupe d'abord la position de la rivière, où l'indice est le plus fort
@@ -374,6 +380,7 @@ def main():
     ap.add_argument("--grad-detail", action="store_true")  # norme du gradient de chaque paramètre au journal
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--topmodel", default="")  # "<twi-bassins.npz>,<n>" : part saturée de TOPMODEL généralisé (transmissivité en puissance n du déficit) au lieu de exp(-d / e) ; n = 1 / (2 - b), b l'exposant de récession
+    ap.add_argument("--tranches", default="")  # "<twi-bassins.npz>,<N>" : N positions d'aires égales, de largeur tirée de la distribution de l'indice topographique du bassin (versant convergent) ; zone saturée de Boussinesq seulement
     ap.add_argument("--topmodel-min-fill", type=float, default=1e-4)  # remplissage sous lequel la part saturée est prise à ce remplissage (logarithme de zéro)
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
@@ -444,7 +451,21 @@ def main():
         model.lake_lag.fill_(args.init_lake_lag)
     if args.freeze_sat_scale or args.topmodel:
         model.log_sat_scale.requires_grad_(False)
+    if args.tranches:
+        path_, n_ = args.tranches.split(",")
+        n_ = int(n_)
+        z = np.load(path_, allow_pickle=True)
+        row = {str(s): i for i, s in enumerate(z["station_ids"])}
+        sel = [row[s] for s in ids]
+        assert bool((z["coverage"][sel] > 0.9).all()), f"indice topographique manquant : {[s for s, c in zip(ids, z['coverage'][sel]) if c <= 0.9]}"
+        # Position k (0 à la rivière) : la bande des quantiles 1 - (k + 1) / N à 1 - k / N de l'indice, représentée par sa médiane ; largeur relative = part de l'aire en amont de sa face divisée par exp(TWI), qui porte à la fois la convergence et l'aplatissement du fond de vallée
+        mid = 1.0 - (np.arange(n_) + 0.5) / n_
+        twi_k = np.stack([np.interp(mid, z["probs"], z["quantiles"][i]) for i in sel])
+        upslope = (n_ - np.arange(n_)) / n_
+        w = upslope[None, :] * np.exp(-(twi_k - twi_k.max(1, keepdims=True)))
+        model.tranches = (torch.full((len(sel), n_), 1.0 / n_, dtype=dtype), torch.tensor(w / w.max(1, keepdims=True), dtype=dtype))
     if args.topmodel:
+        assert not args.tranches, "TOPMODEL suppose deux positions"
         path_, n_ = args.topmodel.split(",")
         z = np.load(path_, allow_pickle=True)
         row = {str(s): i for i, s in enumerate(z["station_ids"])}

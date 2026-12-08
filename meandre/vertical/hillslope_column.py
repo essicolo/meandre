@@ -75,6 +75,7 @@ class HillslopeParams:
     root_alpha: Tensor | None = None
     root_n: Tensor | None = None
     root_ks_vertical: Tensor | None = None
+    width: Tensor | None = None  # zone saturée de Boussinesq : largeur relative de chaque position, sans unité ; la position k occupe la longueur L (f_k / w_k) / somme(f_j / w_j) et sa face aval a la largeur w_k, si bien qu'un bas de versant étroit reçoit l'eau de tout le versant (versant convergent, Troch et al. 2003). Absente, versant plan de largeur uniforme
     channel_depth_m: Tensor | None = None  # (n,) profondeur du chenal à pleins bords : la surface de l'eau de la rivière est à cette profondeur sous le sol de la berge ; absent, au niveau du sol
 
 
@@ -144,7 +145,14 @@ class HillslopeColumn:
         self.root_eq = self._root_equilibrium_flat(self.depth_grid)
         self.total_eq = self.profile_eq + self.root_eq
         self.t_grid = _interp_rows(_flat(p.profile_depth_m)[:, None] - self.depth_grid, heights_full, t_full)
-        extent = p.fraction * p.length_m[:, None]
+        if p.width is None:
+            extent = p.fraction * p.length_m[:, None]
+            self.face_area = extent
+        else:
+            assert p.drainable_porosity is not None, "largeur variable : zone saturée de Boussinesq seulement"
+            span = p.fraction / p.width
+            extent = p.length_m[:, None] * span / span.sum(1, keepdim=True)
+            self.face_area = p.width * extent  # surface de la position par unité de largeur de référence
         self.extent = extent
         self.centre = torch.cumsum(extent, 1) - 0.5 * extent
         self.dx = torch.cat([self.centre[:, :1], self.centre[:, 1:] - self.centre[:, :-1]], 1)
@@ -401,12 +409,12 @@ class HillslopeColumn:
                 leaving = torch.clamp(torch.where(flowing, c * transmissivity(h)[0] * (h + e), torch.zeros_like(h)), min=0.0)
             leaving = torch.minimum(leaving, mobile)
             cols[k] = available - leaving
-            volume = leaving * self.extent[:, k]
+            volume = leaving * self.face_area[:, k]
             if k > 0:
-                inflow = volume / self.extent[:, k - 1]
+                inflow = volume / self.face_area[:, k - 1]
             else:
                 volume0 = volume
-        return torch.stack(cols, 1), volume0 / p.length_m
+        return torch.stack(cols, 1), volume0 / (p.length_m if p.width is None else self.face_area.sum(1))
 
     def _substep(self, state: HillslopeState, apport: Tensor, etp: Tensor, pumping: Tensor | None, dt: float) -> tuple[HillslopeState, dict]:
         p = self.p
@@ -503,7 +511,7 @@ def uniform_params(n_reaches: int, positions: tuple[float, ...], dtype=torch.flo
             args[field.name] = None if values.get(field.name) is None else torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
         elif field.name in ("length_m", "slope"):
             args[field.name] = torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
-        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks", "drainable_porosity", "ks_shallow", "shallow_decay_m", "root_thetas", "root_theta_r", "root_alpha", "root_n", "root_ks_vertical") and values.get(field.name) is None:
+        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks", "drainable_porosity", "ks_shallow", "shallow_decay_m", "width", "root_thetas", "root_theta_r", "root_alpha", "root_n", "root_ks_vertical") and values.get(field.name) is None:
             args[field.name] = None
         else:
             args[field.name] = full(values[field.name])
