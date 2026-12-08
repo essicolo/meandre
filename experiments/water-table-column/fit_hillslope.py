@@ -237,6 +237,10 @@ def main():
     ap.add_argument("--every", type=int, default=25)
     ap.add_argument("--dtype", default="float64")  # en simple précision, le zéro sur la grille rend des gradients infinis une fois le roc ajouté ; la double est aussi plus rapide (mesuré le 2026-12-07)
     ap.add_argument("--rock-thickness", type=float, default=30.0)
+    ap.add_argument("--prefix", default="")  # sonde : ne garder que les stations dont l'identifiant commence ainsi (slso:)
+    ap.add_argument("--train-start", default="2001-01-01")
+    ap.add_argument("--train-end", default="2018-12-31")
+    ap.add_argument("--score-start", default="2003-01-01")
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
     torch.set_num_threads(1)
@@ -244,7 +248,13 @@ def main():
     torch.set_default_dtype(dtype)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    D = np.load(args.inputs, allow_pickle=True)
+    D = dict(np.load(args.inputs, allow_pickle=True))
+    if args.prefix:
+        sel = np.array([str(s).startswith(args.prefix) for s in D["station_ids"]])
+        for k in ("station_ids", "attributes", "area_km2"):
+            D[k] = D[k][sel]
+        for k in ("apport", "etp", "q_obs"):
+            D[k] = D[k][:, sel]
     dates = pd.DatetimeIndex(D["dates"])
     ids = [str(s) for s in D["station_ids"]]
     names = [str(c) for c in D["attribute_names"]]
@@ -256,8 +266,8 @@ def main():
     q_obs = torch.tensor(D["q_obs"], dtype=dtype)
     doy = torch.tensor(dates.dayofyear.to_numpy())
     spin = np.flatnonzero(dates.year == 2000)
-    train = np.flatnonzero((dates >= "2001-01-01") & (dates <= "2018-12-31"))
-    scored = np.asarray(dates[train] >= "2003-01-01")
+    train = np.flatnonzero((dates >= args.train_start) & (dates <= args.train_end))
+    scored = np.asarray(dates[train] >= args.score_start)
     val = np.asarray((dates >= "2019-01-01") & (dates <= "2021-12-31"))
     thresholds = []
     for s in range(len(ids)):
@@ -305,7 +315,11 @@ def main():
             opt.zero_grad()
             loss.backward()
             line["perte_entrainement"] = float(loss.detach())
+            raw = sorted(((float(p.grad.norm()), n) for n, p in model.named_parameters() if p.grad is not None), reverse=True)[:4]
             line["norme_gradient"] = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
+            if line["norme_gradient"] > 100.0:  # pic : quels paramètres le portent, avant écrêtage, et l'état qui l'a produit
+                print("pic de gradient : " + ", ".join(f"{n} {g:.3g}" for g, n in raw), flush=True)
+                torch.save(model.state_dict(), out_dir / f"pic-it{it:04d}.pt")
             opt.step()
         line["secondes"] = time.time() - t0
         line.update({"anisotropie": float(torch.exp(model.log_anisotropy)), "macropores": float(torch.exp(model.log_macropore)), "decroissance": float(torch.exp(model.log_decay)), "echelle_saturee_m": float(torch.exp(model.log_sat_scale)), "kc": float(model.kc()), "delai_j": float(torch.exp(model.log_lag)), "exposant_delai": float(model.lag_exponent), "roc_k_m_s": float(torch.exp(model.log_rock_k)) / 86400.0, "roc_porosite": float(torch.exp(model.log_rock_porosity)), "stress_psi50_m": float(torch.exp(model.log_stress_psi50)), "stress_forme": float(torch.exp(model.log_stress_shape))})
