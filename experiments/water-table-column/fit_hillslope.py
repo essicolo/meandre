@@ -382,6 +382,7 @@ def main():
     ap.add_argument("--topmodel", default="")  # "<twi-bassins.npz>,<n>" : part saturée de TOPMODEL généralisé (transmissivité en puissance n du déficit) au lieu de exp(-d / e) ; n = 1 / (2 - b), b l'exposant de récession
     ap.add_argument("--tranche-shares", default="")  # parts d'aire des tranches de la rivière à la crête, par exemple fines près de la rivière ; défaut, parts égales
     ap.add_argument("--resume", default="")  # modele-itNNNN.pt d'un entraînement de mêmes réglages
+    ap.add_argument("--tranche-exclude-wet", action="store_true")  # retirer de la distribution de l'indice la part du bassin en eau libre et milieux humides (queue haute)
     ap.add_argument("--covered-by", default="")  # <twi-bassins.npz> : ne garder que les bassins couverts par l'indice topographique, pour comparer les variantes sur les mêmes stations
     ap.add_argument("--tranches", default="")  # "<twi-bassins.npz>,<N>" : N positions d'aires égales, de largeur tirée de la distribution de l'indice topographique du bassin (versant convergent) ; zone saturée de Boussinesq seulement
     ap.add_argument("--topmodel-min-fill", type=float, default=1e-4)  # remplissage sous lequel la part saturée est prise à ce remplissage (logarithme de zéro)
@@ -474,7 +475,11 @@ def main():
         assert len(shares) == n_ and abs(shares.sum() - 1.0) < 1e-9, "parts des tranches : N valeurs de somme 1"
         top = np.concatenate([[0.0], np.cumsum(shares)])  # part de l'aire au-dessus de l'indice de la face aval de chaque tranche, de la rivière vers la crête
         mid = 1.0 - 0.5 * (top[:-1] + top[1:])
-        twi_k = np.stack([np.interp(mid, z["probs"], z["quantiles"][i]) for i in sel])
+        if args.tranche_exclude_wet:  # la queue haute de l'indice est le chenal, l'eau libre et les milieux humides, pas le versant : on la retire de la distribution, à hauteur de leur part du bassin
+            wet = np.clip((D["attributes"][:, names.index("f_water")] + D["attributes"][:, names.index("f_wetland")]), 0.0, 0.5)
+            twi_k = np.stack([np.interp(mid * (1.0 - wet[j]), z["probs"], z["quantiles"][i]) for j, i in enumerate(sel)])
+        else:
+            twi_k = np.stack([np.interp(mid, z["probs"], z["quantiles"][i]) for i in sel])
         upslope = 1.0 - top[:-1]
         w = upslope[None, :] * np.exp(-(twi_k - twi_k.max(1, keepdims=True)))
         model.tranches = (torch.tensor(np.broadcast_to(shares, (len(sel), n_)).copy(), dtype=dtype), torch.tensor(w / w.max(1, keepdims=True), dtype=dtype))
