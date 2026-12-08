@@ -29,7 +29,7 @@ from torch.utils.checkpoint import checkpoint
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "learned-column"))
 from fit_basins import training_loss, validation_table
-from meandre.vertical.hillslope_column import HillslopeColumn, HillslopeConfig, HillslopeParams, HillslopeState
+from meandre.vertical.hillslope_column import _interp, HillslopeColumn, HillslopeConfig, HillslopeParams, HillslopeState
 from meandre.vertical.topmodel_saturation import TopmodelSaturation, TwiDistribution
 
 ROOT_DEPTH_M = {"f_forest": 1.0, "f_agriculture": 0.6, "f_wetland": 0.3, "f_urban": 0.3}  # profondeur effective des racines par couvert (Canadell et al. 1996, Jackson et al. 1996, ordre de grandeur)
@@ -62,6 +62,8 @@ class BasinHillslope(nn.Module):
     aquifer = None  # base de la zone saturée de Boussinesq, "bedrock" ou "channel" ; absent, tables de van Genuchten
     tranches = None  # (parts de surface, largeurs relatives) des positions tirées de l'indice topographique, voir --tranches ; absent, deux positions
     topmodel = None  # part saturée de TOPMODEL généralisé tirée de l'indice topographique du bassin, voir --topmodel
+    hand = None  # géométrie mesurée du versant (classes de distance au cours d'eau, hauteur au-dessus du cours d'eau), voir --hand
+    lateral_scheme = "sweep"  # schéma de l'écoulement latéral de la zone saturée de Boussinesq, voir --lateral-scheme
 
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
         super().__init__()
@@ -124,7 +126,13 @@ class BasinHillslope(nn.Module):
         root = sum(a[c] * d for c, d in ROOT_DEPTH_M.items()) / cover.clamp(min=1e-6)
         profile = torch.maximum(a["depth_to_bedrock_m"], root + 0.5)
         decay = 120.0 / (1.0 + 150.0 * a["slope"]) * torch.exp(self.log_decay)
-        if self.tranches is None:
+        length, elevation, channel = a["hillslope_length_m"], None, a.get("channel_depth_m")
+        if self.hand is not None:  # positions = classes de distance au cours d'eau ; cote = hauteur moyenne au-dessus du cours d'eau, la rivière à la cote 0
+            fraction = self.hand["fraction"]
+            width = fraction / self.hand["span_m"]
+            length, elevation, channel = self.hand["span_m"].sum(1), self.hand["elevation_m"], None
+            two = lambda v: v[:, None].repeat(1, fraction.shape[1])
+        elif self.tranches is None:
             lower = a["twi_part_sup_10"].clamp(0.05, 0.5)
             fraction, width = torch.stack([lower, 1.0 - lower], 1), None
             two = lambda v: torch.stack([v, v], 1)
@@ -154,9 +162,17 @@ class BasinHillslope(nn.Module):
                 extra["shallow_decay_m"] = two(torch.exp(self.log_shallow_decay).clamp(0.05, 3.0) * torch.ones_like(thetas))
         else:
             extra = {}
-        return HillslopeParams(fraction=fraction, width=width, length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=a.get("channel_depth_m"), **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
+        return HillslopeParams(fraction=fraction, width=width, elevation_m=elevation, length_m=length, slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=channel, **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
 
     def saturated_fraction_law(self, p=None):
+        if self.hand is not None:  # part des cellules de la position dont la hauteur au-dessus du cours d'eau est sous la cote de la nappe : aucune loi, aucun paramètre
+            knots, cdf, ground = self.hand["hand_knots_m"], self.hand["cdf"], self.hand["elevation_m"]
+            xp = knots[None, :].expand(cdf.shape[0] * cdf.shape[1], -1)
+
+            def law(depth):
+                level = (ground - depth).reshape(-1)
+                return _interp(level, xp, cdf.reshape(-1, cdf.shape[2])).reshape(depth.shape)
+            return law
         if self.topmodel is not None:  # remplissage moyen de la zone saturée sur le versant, puis la part saturée du bassin occupe d'abord la position de la rivière, où l'indice est le plus fort
             p = p if p is not None else self.params()
             base, w = p.profile_depth_m, p.fraction
@@ -204,7 +220,7 @@ class BasinHillslope(nn.Module):
 
     def forward(self, apport, etp, state=None, spinup=None, keep=False):
         p = self.params()
-        column = HillslopeColumn(p, HillslopeConfig(steady_flux_profile=self.kisch), saturated_fraction_law=self.saturated_fraction_law(p), stress_law=self.stress_law())
+        column = HillslopeColumn(p, HillslopeConfig(steady_flux_profile=self.kisch, lateral_scheme=self.lateral_scheme), saturated_fraction_law=self.saturated_fraction_law(p), stress_law=self.stress_law())
         demand = etp * self.kc()
         if state is None:
             state = column.initial_state(torch.full_like(column.p.fraction, 2.0))
@@ -242,8 +258,9 @@ def law_summary(model):
     """Médiane sur les bassins de ce que valent les lois apprises, pour voir à chaque itération si un MLP bouge réellement."""
     out = {}
     depth = torch.tensor([0.5, 2.0], dtype=model.x.dtype)
-    sat = model.saturated_fraction_law()(depth[None, :].expand(model.x.shape[0], 2))
-    out["part_saturee_0_5m"], out["part_saturee_2m"] = float(sat[:, 0].median()), float(sat[:, 1].median())
+    if model.hand is None:
+        sat = model.saturated_fraction_law()(depth[None, :].expand(model.x.shape[0], 2))
+        out["part_saturee_0_5m"], out["part_saturee_2m"] = float(sat[:, 0].median()), float(sat[:, 1].median())
     suction = torch.tensor([10.0, 50.0], dtype=model.x.dtype)
     law = model.stress_law()
     st = law(suction[None, :].expand(model.x.shape[0], 2))
@@ -385,6 +402,10 @@ def main():
     ap.add_argument("--tranche-exclude-wet", action="store_true")  # retirer de la distribution de l'indice la part du bassin en eau libre et milieux humides (queue haute)
     ap.add_argument("--covered-by", default="")  # <twi-bassins.npz> : ne garder que les bassins couverts par l'indice topographique, pour comparer les variantes sur les mêmes stations
     ap.add_argument("--tranches", default="")  # "<twi-bassins.npz>,<N>" : N positions d'aires égales, de largeur tirée de la distribution de l'indice topographique du bassin (versant convergent) ; zone saturée de Boussinesq seulement
+    ap.add_argument("--hand", default="")  # <hand-bassins.npz> de hand_basins.py : positions = classes de distance au cours d'eau, cote = hauteur moyenne au-dessus du cours d'eau, part saturée = part des cellules sous la nappe ; zone saturée de Boussinesq, schéma implicite
+    ap.add_argument("--positions", type=int, default=0)  # N positions d'aires égales sur un versant plan de largeur uniforme, de la rivière à la crête ; 0, les deux positions d'origine
+    ap.add_argument("--position-ratio", type=float, default=1.0)  # raison géométrique des parts d'aire de --positions, de la rivière à la crête ; 1, parts égales
+    ap.add_argument("--lateral-scheme", default="sweep")  # "implicit" : toutes les positions de la zone saturée résolues ensemble (le balayage ne converge pas avec le nombre de positions au pas d'un jour)
     ap.add_argument("--topmodel-min-fill", type=float, default=1e-4)  # remplissage sous lequel la part saturée est prise à ce remplissage (logarithme de zéro)
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
@@ -463,6 +484,19 @@ def main():
         model.lake_lag.fill_(args.init_lake_lag)
     if args.freeze_sat_scale or args.topmodel:
         model.log_sat_scale.requires_grad_(False)
+    model.lateral_scheme = args.lateral_scheme
+    if args.hand:
+        assert not args.tranches and not args.topmodel and not args.positions and args.aquifer, "--hand : zone saturée de Boussinesq, sans indice topographique"
+        z = np.load(args.hand, allow_pickle=True)
+        row = {str(s_): i for i, s_ in enumerate(z["station_ids"])}
+        sel = [row[s_] for s_ in ids]
+        assert bool(np.isfinite(z["fraction"][sel]).all()), f"géométrie manquante : {[s_ for s_, i in zip(ids, sel) if not np.isfinite(z['fraction'][i]).all()]}"
+        fr = np.maximum(z["fraction"][sel], 1e-4)
+        model.hand = {"fraction": torch.tensor(fr / fr.sum(1, keepdims=True), dtype=dtype), "span_m": torch.tensor(np.maximum(z["span_m"][sel], 1.0), dtype=dtype), "elevation_m": torch.tensor(z["elevation_m"][sel], dtype=dtype), "cdf": torch.tensor(z["cdf"][sel], dtype=dtype), "hand_knots_m": torch.tensor(z["hand_knots_m"], dtype=dtype)}
+    if args.positions:
+        assert not args.tranches and not args.topmodel, "--positions : versant plan, sans indice topographique"
+        sh = args.position_ratio ** np.arange(args.positions)
+        model.tranches = (torch.tensor(np.broadcast_to(sh / sh.sum(), (len(ids), args.positions)).copy(), dtype=dtype), None)
     if args.tranches:
         path_, n_ = args.tranches.split(",")
         n_ = int(n_)
