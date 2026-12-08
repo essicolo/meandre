@@ -343,6 +343,8 @@ def main():
     ap.add_argument("--below-roots", action="store_true")  # --retention sous la zone racinaire seulement, qui garde le sol de surface de Cosby
     ap.add_argument("--aquifer", default="")  # porosité de départ,conductivité de départ m/s,base (bedrock ou channel) de la zone saturée de Boussinesq, par exemple 0.02,3.6e-4,bedrock ; porosité et conductivité sont ensuite apprises
     ap.add_argument("--w-signatures", type=float, default=0.0)  # poids des signatures auxiliaires dans la perte : temps de vidange aux bas et hauts débits des jours secs, baisse de nappe des puits libres par jour sec
+    ap.add_argument("--w-sig-terms", default="1,1,1")  # poids relatifs des trois signatures (vidange aux bas débits, vidange aux hauts débits, puits), pour les éprouver une à une
+    ap.add_argument("--w-flow", type=float, default=1.0)  # poids de la perte sur le débit ; 0 pour demander si la structure atteint les signatures seules
     ap.add_argument("--grad-detail", action="store_true")  # norme du gradient de chaque paramètre au journal
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
@@ -432,13 +434,15 @@ def main():
         if it < args.iterations:
             routed, out_tr, _ = model(apport[t_tr], etp[t_tr], spinup=(apport[t_spin], etp[t_spin]), keep=sig is not None)
             q_sim = routed * to_m3s
-            loss = training_loss(q_obs[t_tr][scored][:, fit].double(), q_sim[scored][:, fit].double(), doy[t_tr][scored], thresholds[fit].double())
-            line["perte_debit"] = float(loss.detach())
+            flow_loss = training_loss(q_obs[t_tr][scored][:, fit].double(), q_sim[scored][:, fit].double(), doy[t_tr][scored], thresholds[fit].double())
+            line["perte_debit"] = float(flow_loss.detach())
+            loss = args.w_flow * flow_loss
             if sig is not None:
                 terms = signature_terms(routed, out_tr["water_table_depth"], sig, fit)
                 for k_, v_ in terms.items():
                     line[k_] = float(v_.detach()) if torch.is_tensor(v_) else v_
-                loss = loss + args.w_signatures * (terms["sig_vidange_bas"] + terms["sig_vidange_haut"] + terms["sig_puits"])
+                w_low, w_high, w_wells = (float(v) for v in args.w_sig_terms.split(","))
+                loss = loss + args.w_signatures * (w_low * terms["sig_vidange_bas"] + w_high * terms["sig_vidange_haut"] + w_wells * terms["sig_puits"])
             opt.zero_grad()
             loss.backward()
             line["perte_entrainement"] = float(loss.detach())
