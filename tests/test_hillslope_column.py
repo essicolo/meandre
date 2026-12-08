@@ -345,3 +345,41 @@ def test_implicit_aquifer_step_gradients_are_finite():
         total = total + q.sum()
     total.backward()
     assert torch.isfinite(k.grad) and float(k.grad) > 0.0
+
+
+def surface_build(n=3, depth=0.05, exponent=8.0, water_table=1.5, **changes):
+    params = uniform_params(n, (0.25, 0.75), **{**VALUES, **changes})
+    params.surface_depth_m = torch.full_like(params.fraction, depth)
+    column = HillslopeColumn(params, HillslopeConfig(surface_runoff_exponent=exponent))
+    return column, column.initial_state(torch.full_like(params.fraction, water_table))
+
+
+def test_surface_horizon_closes_balance_and_bounds():
+    column, state = surface_build()
+    rain, etp = forcing(1095, 3, seed=4)
+    start = column.total_water(state)
+    s = state
+    for t in range(rain.shape[0]):
+        s, out = column.step(s, rain[t], etp[t])
+        assert (out["etr"] <= etp[t] + 1e-9).all()
+        assert (s.surface_water >= column.surface_residual - 1e-9).all() and (s.surface_water <= column.surface_saturated + 1e-9).all()
+    end, out = column.run(state, rain, etp)
+    leaving = out["q_surface"] + out["q_base"] + out["etr"]
+    error = rain.sum(0) - leaving.sum(0) - (column.total_water(end) - start)
+    assert error.abs().max() < 1e-6 * rain.sum(0).max()
+
+
+def test_surface_horizon_runoff_share_grows_with_storm_size():
+    """Sur un horizon de surface sec, nappe profonde (part saturée négligeable), la part ruisselée d'un orage de 60 mm dépasse de loin celle d'un orage de 10 mm ; sans horizon, les deux parts sont égales (aire saturée seule)."""
+    shares = {}
+    for depth in (0.05, None):
+        for storm in (10.0, 60.0):
+            if depth is None:
+                column, state = build(n=1)
+                state = column.initial_state(torch.full_like(column.p.fraction, 2.5))
+            else:
+                column, state = surface_build(n=1, depth=depth, water_table=2.5)
+            _, out = column.step(state, torch.tensor([storm], dtype=torch.float64), torch.tensor([0.0], dtype=torch.float64))
+            shares[(depth, storm)] = float(out["q_surface"][0]) / storm
+    assert shares[(0.05, 60.0)] > 3.0 * shares[(0.05, 10.0)]
+    assert abs(shares[(None, 60.0)] - shares[(None, 10.0)]) < 1e-6

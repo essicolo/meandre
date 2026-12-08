@@ -58,6 +58,8 @@ class BasinHillslope(nn.Module):
     kisch = False
     retention = None  # (theta_s, alpha 1/m, n) imposés à tous les bassins ; absent, Cosby
     retention_below_roots = False
+    surface_depth_m = 0.0  # épaisseur de l'horizon de surface mince, m ; 0, pas d'horizon, voir --surface
+    surface_exponent = 8.0  # exposant b de la part ruisselée (s / s_sat)^b de l'horizon de surface
     root_kv_factor = 1.0  # facteur sur la conductivité verticale qui vide la zone racinaire vers le profil (matrice et macropores), voir --root-kv-factor
     shallow = False  # conductivité de l'aquifère qui décroît avec la profondeur, voir --shallow
     aquifer = None  # base de la zone saturée de Boussinesq, "bedrock" ou "channel" ; absent, tables de van Genuchten
@@ -167,6 +169,8 @@ class BasinHillslope(nn.Module):
             assert not root_material, "--root-kv-factor et --retention --below-roots ensemble : non prévu"
             root_material = dict(root_thetas=thetas, root_theta_r=torch.zeros_like(thetas), root_alpha=alpha, root_n=n_vg, root_ks_vertical=ks * self.root_kv_factor)
             ks_mac = ks_mac * self.root_kv_factor
+        if self.surface_depth_m > 0.0:
+            extra = dict(extra, surface_depth_m=torch.full_like(fraction, self.surface_depth_m))
         return HillslopeParams(fraction=fraction, width=width, elevation_m=elevation, length_m=length, slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=channel, **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
 
     def saturated_fraction_law(self, p=None):
@@ -225,7 +229,7 @@ class BasinHillslope(nn.Module):
 
     def forward(self, apport, etp, state=None, spinup=None, keep=False):
         p = self.params()
-        column = HillslopeColumn(p, HillslopeConfig(steady_flux_profile=self.kisch, lateral_scheme=self.lateral_scheme), saturated_fraction_law=self.saturated_fraction_law(p), stress_law=self.stress_law())
+        column = HillslopeColumn(p, HillslopeConfig(steady_flux_profile=self.kisch, lateral_scheme=self.lateral_scheme, surface_runoff_exponent=self.surface_exponent), saturated_fraction_law=self.saturated_fraction_law(p), stress_law=self.stress_law())
         demand = etp * self.kc()
         if state is None:
             state = column.initial_state(torch.full_like(column.p.fraction, 2.0))
@@ -233,20 +237,20 @@ class BasinHillslope(nn.Module):
                 with torch.no_grad():
                     for _ in range(2):
                         state, _ = column.run(state, spinup[0], spinup[1] * self.kc())
-                state = HillslopeState(state.root_water.detach(), state.profile_water.detach(), None if state.profile_flux is None else state.profile_flux.detach())
+                state = HillslopeState(state.root_water.detach(), state.profile_water.detach(), None if state.profile_flux is None else state.profile_flux.detach(), None if state.surface_water is None else state.surface_water.detach())
         outs = []
         for start in range(0, apport.shape[0], self.chunk_days):
             a, d = apport[start:start + self.chunk_days], demand[start:start + self.chunk_days]
 
-            def chunk(root, profile, flux, a=a, d=d):
-                end, o = column.run(HillslopeState(root, profile, flux), a, d, keep_depth=keep)
-                return end.root_water, end.profile_water, end.profile_flux, o
+            def chunk(root, profile, flux, surface, a=a, d=d):
+                end, o = column.run(HillslopeState(root, profile, flux, surface), a, d, keep_depth=keep)
+                return end.root_water, end.profile_water, end.profile_flux, end.surface_water, o
 
             if torch.is_grad_enabled():
-                root, profile, flux, o = checkpoint(chunk, state.root_water, state.profile_water, state.profile_flux, use_reentrant=False)
+                root, profile, flux, surface, o = checkpoint(chunk, state.root_water, state.profile_water, state.profile_flux, state.surface_water, use_reentrant=False)
             else:
-                root, profile, flux, o = chunk(state.root_water, state.profile_water, state.profile_flux)
-            state = HillslopeState(root, profile, flux)
+                root, profile, flux, surface, o = chunk(state.root_water, state.profile_water, state.profile_flux, state.surface_water)
+            state = HillslopeState(root, profile, flux, surface)
             outs.append(o)
         out = {k: torch.cat([o[k] for o in outs]) for k in outs[0]}
         fw = self.a["f_water"] + self.a["impervious"]
@@ -396,6 +400,7 @@ def main():
     ap.add_argument("--w-signatures", type=float, default=0.0)  # poids des signatures auxiliaires dans la perte : temps de vidange aux bas et hauts débits des jours secs, baisse de nappe des puits libres par jour sec
     ap.add_argument("--w-sig-terms", default="1,1,1")  # poids relatifs des trois signatures (vidange aux bas débits, vidange aux hauts débits, puits), pour les éprouver une à une
     ap.add_argument("--root-kv-factor", type=float, default=1.0)  # facteur sur la conductivité verticale (matrice et macropores) qui vide la zone racinaire vers le profil ; 1, sol de surface de Cosby ; sous 1, till compacté sous les racines (1e-8 à 1e-6 m/s contre environ 3e-6 pour Cosby)
+    ap.add_argument("--surface", default="")  # "épaisseur m,exposant b" d'un horizon de surface mince au-dessus de la zone racinaire, par exemple 0.05,8 ; vide, pas d'horizon
     ap.add_argument("--well-reading", default="top", choices=["top", "mean"])  # nappe comparée aux puits : position de crête (dépend du nombre de positions) ou moyenne du versant pondérée par les parts de surface
     ap.add_argument("--w-flow", type=float, default=1.0)  # poids de la perte sur le débit ; 0 pour demander si la structure atteint les signatures seules
     ap.add_argument("--init-lag", type=float, default=1.0)  # délai de départ du noyau de routage, jours pour un bassin de 100 km²
@@ -474,6 +479,8 @@ def main():
     model.kisch = args.kisch
     model.retention_below_roots = args.below_roots
     model.root_kv_factor = args.root_kv_factor
+    if args.surface:
+        model.surface_depth_m, model.surface_exponent = (float(v) for v in args.surface.split(","))
     if args.aquifer:
         phi_, k_, base_ = args.aquifer.split(",")
         model.aquifer = base_

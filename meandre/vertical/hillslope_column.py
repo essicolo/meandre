@@ -50,6 +50,8 @@ class HillslopeConfig:
     implicit_tolerance_m: float = 1e-9  # arrêt de Newton quand la plus grande correction de l'épaisseur saturée passe sous ce seuil, m
     steady_flux_profile: bool = False  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique ; faux, la colonne d'origine au bit près
     flux_grid_mm: tuple[float, ...] = (0.0, 0.03, 0.1, 0.3, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0)  # flux de la table du profil de Kisch, mm/j ; interpolation en log(1 + q / q1), q1 le premier flux non nul
+    surface_runoff_exponent: float = 8.0  # horizon de surface mince : part (s / s_sat)^b de la pluie qui ruisselle, s l'eau de l'horizon (aire contributive variable de la colonne d'Hydrotel du modèle du 24 novembre, b = 8 dans sa recette)
+    surface_increments: int = 24  # incréments de la pluie du jour dans l'horizon de surface, qui se remplit pendant l'orage ; la pluie est répartie uniformément sur le jour
 
 
 @dataclass
@@ -82,6 +84,7 @@ class HillslopeParams:
     width: Tensor | None = None  # zone saturée de Boussinesq : largeur relative de chaque position, sans unité ; la position k occupe la longueur L (f_k / w_k) / somme(f_j / w_j) et sa face aval a la largeur w_k, si bien qu'un bas de versant étroit reçoit l'eau de tout le versant (versant convergent, Troch et al. 2003). Absente, versant plan de largeur uniforme
     elevation_m: Tensor | None = None  # (n, P) cote du sol de chaque position au-dessus du niveau de la rivière, par exemple la hauteur moyenne au-dessus du cours d'eau de sa classe de distance (HAND, Nobre et al. 2011) ; absente, plan incliné de pente `slope`
     channel_depth_m: Tensor | None = None  # (n,) profondeur du chenal à pleins bords : la surface de l'eau de la rivière est à cette profondeur sous le sol de la berge ; absent, au niveau du sol
+    surface_depth_m: Tensor | None = None  # (n, P) épaisseur d'un horizon de surface mince au-dessus de la zone racinaire, du matériau de la zone racinaire : la pluie hors part saturée y entre, une part (s / s_sat)^b ruisselle, le reste se draine vers les racines par gravité (Darcy, conductivité de van Genuchten) et s'évapore ; absente, toute la pluie entre dans les racines
 
 
 @dataclass
@@ -89,6 +92,7 @@ class HillslopeState:
     root_water: Tensor  # mm, (n, P)
     profile_water: Tensor  # mm, (n, P)
     profile_flux: Tensor | None = None  # mm/j, (n, P) : flux qui fixe la forme du profil de Kisch ; absent sans `steady_flux_profile`
+    surface_water: Tensor | None = None  # mm, (n, P) : eau de l'horizon de surface mince ; absent sans `surface_depth_m`
 
 
 def _flat(x: Tensor) -> Tensor:
@@ -167,6 +171,9 @@ class HillslopeColumn:
         self.profile_saturated = sat_profile.reshape(self.shape)
         self.profile_dry = self.profile_eq[:, -1].reshape(self.shape)
         self.root_eq_at_base = self.root_eq[:, config.root_zone_points].reshape(self.shape)
+        if p.surface_depth_m is not None:
+            self.surface_saturated = 1000.0 * self.root_material[0] * p.surface_depth_m
+            self.surface_residual = 1000.0 * self.root_material[1] * p.surface_depth_m
         if p.drainable_porosity is not None:
             assert not config.steady_flux_profile, "profil de Kisch et zone saturée de Boussinesq sont exclusifs"
             self._effective_aquifer()
@@ -319,11 +326,44 @@ class HillslopeColumn:
         flux = torch.zeros_like(self.p.fraction) if self.c.steady_flux_profile else None
         if flux is not None:
             self._use_flux(HillslopeState(self.p.fraction, self.p.fraction, flux))
-        return HillslopeState(root_water=_interp(d, self.depth_grid, self.root_eq).reshape(self.shape), profile_water=_interp(d, self.depth_grid, self.profile_eq).reshape(self.shape), profile_flux=flux)
+        surface = None
+        if self.p.surface_depth_m is not None:
+            thetas, theta_r, alpha, n, _ = self.root_material
+            surface = 1000.0 * self.p.surface_depth_m * hydrostatic._vg_theta(torch.clamp(depth_m, min=0.0), thetas, theta_r, alpha, n)
+        return HillslopeState(root_water=_interp(d, self.depth_grid, self.root_eq).reshape(self.shape), profile_water=_interp(d, self.depth_grid, self.profile_eq).reshape(self.shape), profile_flux=flux, surface_water=surface)
 
     def total_water(self, state: HillslopeState) -> Tensor:
         """Eau du sol du tronçon (mm), pondérée par la part de chaque position."""
-        return ((state.root_water + state.profile_water) * self.p.fraction).sum(1)
+        water = state.root_water + state.profile_water
+        if state.surface_water is not None:
+            water = water + state.surface_water
+        return (water * self.p.fraction).sum(1)
+
+    def _surface_suction(self, surface: Tensor) -> Tensor:
+        _, _, alpha, n, _ = self.root_material
+        se = torch.clamp((surface - self.surface_residual) / (self.surface_saturated - self.surface_residual), 1e-6, 1.0)
+        m = 1.0 - 1.0 / n
+        return torch.clamp(se ** (-1.0 / m) - 1.0, min=1e-12) ** (1.0 / n) / alpha
+
+    def _surface_step(self, surface: Tensor, rain: Tensor, dt: float) -> tuple[Tensor, Tensor, Tensor]:
+        """Horizon de surface mince sur un pas : la pluie `rain` (mm) entre par incréments égaux ; à chaque incrément une part (s / s_sat)^b ruisselle, l'excès au-delà de la saturation aussi, puis l'horizon se draine vers les racines par gravité au taux de la conductivité de van Genuchten de sa teneur en eau, borné par l'eau au-dessus de la teneur résiduelle. Rend l'eau de l'horizon, le ruissellement et le drainage, en mm."""
+        k = self.c.surface_increments
+        inc, h = rain / k, dt / k
+        top, low = self.surface_saturated, self.surface_residual
+        _, _, alpha, n, ks = self.root_material
+        runoff = torch.zeros_like(surface)
+        drain = torch.zeros_like(surface)
+        for _ in range(k):
+            share = torch.clamp((surface + 0.5 * inc) / top, 0.0, 1.0) ** self.c.surface_runoff_exponent
+            r = inc * share
+            surface = surface + inc - r
+            over = torch.clamp(surface - top, min=0.0)
+            surface = surface - over
+            q = torch.minimum(1000.0 * h * hydrostatic._vg_k(self._surface_suction(surface), ks, alpha, n), torch.clamp(surface - low, min=0.0))
+            surface = surface - q
+            runoff = runoff + r + over
+            drain = drain + q
+        return surface, runoff, drain
 
     def step(self, state: HillslopeState, apport: Tensor, etp: Tensor, pumping: Tensor | None = None) -> tuple[HillslopeState, dict]:
         """Un jour. `apport`, `etp`, `pumping` en mm/j par tronçon, (n,)."""
@@ -512,12 +552,26 @@ class HillslopeColumn:
         # Surface : la part saturée ruisselle et évapore au taux potentiel dans le profil.
         saturated = torch.clamp(self.saturated_fraction_law(depth), 0.0, 1.0)
         runoff = rain * saturated
-        root = root + rain - runoff
+        surface = state.surface_water
+        if p.surface_depth_m is None:
+            root = root + rain - runoff
+        else:
+            # Horizon de surface mince : il reçoit la pluie hors part saturée, en ruisselle une part qui croît avec son remplissage, draine le reste vers les racines.
+            surface, surface_runoff, drain = self._surface_step(surface, rain - runoff, dt)
+            runoff = runoff + surface_runoff
+            root = root + drain
         evaporation = torch.minimum(demand * saturated, torch.clamp(profile - self.profile_dry, min=0.0))
         profile = profile - evaporation
-        # Transpiration selon la succion des racines.
+        # Transpiration selon la succion des racines ; sous un horizon de surface, celui-ci évapore d'abord selon sa propre succion.
         suction = self._root_suction(root)
-        transpiration = torch.minimum(demand * (1.0 - saturated) * self.stress_law(suction), torch.clamp(root - self.root_residual, min=0.0))
+        if p.surface_depth_m is None:
+            transpiration = torch.minimum(demand * (1.0 - saturated) * self.stress_law(suction), torch.clamp(root - self.root_residual, min=0.0))
+        else:
+            open_demand = demand * (1.0 - saturated)
+            soil_evaporation = torch.minimum(open_demand * self.stress_law(self._surface_suction(surface)), torch.clamp(surface - self.surface_residual, min=0.0))
+            surface = surface - soil_evaporation
+            evaporation = evaporation + soil_evaporation
+            transpiration = torch.minimum((open_demand - soil_evaporation) * self.stress_law(suction), torch.clamp(root - self.root_residual, min=0.0))
         root = root - transpiration
         # Échange vertical de Darcy, arrêté à l'équilibre commun des deux stocks.
         depth = self._depth(root, profile)
@@ -558,7 +612,7 @@ class HillslopeColumn:
         root = root - spill
         w = p.fraction
         out = {"q_surface": ((runoff + spill) * w).sum(1), "q_base": baseflow, "etr": ((transpiration + evaporation) * w).sum(1), "recharge": ((down - up) * w).sum(1), "pumping_taken": taken, "saturated_fraction": (saturated * w).sum(1) * dt}
-        return HillslopeState(root_water=root, profile_water=profile, profile_flux=profile_flux), out
+        return HillslopeState(root_water=root, profile_water=profile, profile_flux=profile_flux, surface_water=surface), out
 
     def run(self, state: HillslopeState, apport: Tensor, etp: Tensor, pumping: Tensor | None = None, keep_depth: bool = False) -> tuple[HillslopeState, dict]:
         """Série de jours. `apport` et `etp` en (T, n). Rend les flux en (T, n) et, sur demande, la profondeur de nappe en (T, n, P)."""
@@ -615,7 +669,7 @@ def uniform_params(n_reaches: int, positions: tuple[float, ...], dtype=torch.flo
             args[field.name] = None if values.get(field.name) is None else torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
         elif field.name in ("length_m", "slope"):
             args[field.name] = torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
-        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks", "drainable_porosity", "ks_shallow", "shallow_decay_m", "width", "elevation_m", "root_thetas", "root_theta_r", "root_alpha", "root_n", "root_ks_vertical") and values.get(field.name) is None:
+        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks", "drainable_porosity", "ks_shallow", "shallow_decay_m", "width", "elevation_m", "root_thetas", "root_theta_r", "root_alpha", "root_n", "root_ks_vertical", "surface_depth_m") and values.get(field.name) is None:
             args[field.name] = None
         else:
             args[field.name] = full(values[field.name])
