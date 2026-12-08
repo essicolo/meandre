@@ -57,6 +57,7 @@ class BasinHillslope(nn.Module):
     kisch = False
     retention = None  # (theta_s, alpha 1/m, n) imposés à tous les bassins ; absent, Cosby
     retention_below_roots = False
+    shallow = False  # conductivité de l'aquifère qui décroît avec la profondeur, voir --shallow
     aquifer = None  # base de la zone saturée de Boussinesq, "bedrock" ou "channel" ; absent, tables de van Genuchten
 
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
@@ -80,6 +81,8 @@ class BasinHillslope(nn.Module):
         self.log_stress_shape = nn.Parameter(torch.tensor(math.log(3.0)))
         n_in = len(MLP_INPUTS)
         self.log_aquifer_porosity = nn.Parameter(torch.tensor(math.log(0.02)))  # porosité de drainage effective commune, sous les corrections du MLP ; 0,01 à 0,03 d'après les récessions, les couples et la baisse des puits
+        self.log_shallow_k = nn.Parameter(torch.tensor(math.log(3.6e-4 * 86400.0)))  # conductivité supplémentaire du sol perméable sous les racines (m/j), active avec --shallow
+        self.log_shallow_decay = nn.Parameter(torch.tensor(math.log(0.3)))  # longueur de décroissance de cette conductivité sous les racines (m)
         self.log_aquifer_k = nn.Parameter(torch.tensor(math.log(3.6e-4 * 86400.0)))  # conductivité effective commune (m/j) ; 3,6e-4 m/s d'après la loi de Brutsaert et Nieber
         if "hydraulic" in mlps:
             self.hydraulic = mlp(n_in, 7)
@@ -138,6 +141,9 @@ class BasinHillslope(nn.Module):
             extra = dict(drainable_porosity=two(torch.exp(log_phi).clamp(0.002, 0.3)))
             ks_lat = torch.exp(log_k).clamp(1e-7 * 86400.0, 1e-2 * 86400.0)
             decay = None
+            if self.shallow:  # sol perméable au-dessus du till : conductivité qui décroît avec la profondeur sous les racines ; plages 1e-6 à 1e-2 m/s et 0,05 à 3 m
+                extra["ks_shallow"] = two(torch.exp(self.log_shallow_k).clamp(1e-6 * 86400.0, 1e-2 * 86400.0) * torch.ones_like(thetas))
+                extra["shallow_decay_m"] = two(torch.exp(self.log_shallow_decay).clamp(0.05, 3.0) * torch.ones_like(thetas))
         else:
             extra = {}
         return HillslopeParams(fraction=torch.stack([lower, 1.0 - lower], 1), length_m=a["hillslope_length_m"], slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=a.get("channel_depth_m"), **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
@@ -348,6 +354,9 @@ def main():
     ap.add_argument("--init-lag", type=float, default=1.0)  # délai de départ du noyau de routage, jours pour un bassin de 100 km²
     ap.add_argument("--init-lake-lag", type=float, default=2.0)  # allongement de départ du délai par la fraction de lacs (avant softplus)
     ap.add_argument("--freeze-routing", action="store_true")  # délai, exposant et lacs gardés à leur valeur de départ
+    ap.add_argument("--shallow", default="")  # conductivité de départ m/s,longueur de décroissance de départ m du sol perméable au-dessus du till, ajoutée à l'aquifère de Boussinesq ; toutes deux apprises
+    ap.add_argument("--init-sat-scale", type=float, default=0.3)  # profondeur de nappe (m) à laquelle la part saturée tombe à 1/e
+    ap.add_argument("--freeze-sat-scale", action="store_true")  # garder cette échelle à sa valeur de départ
     ap.add_argument("--grad-detail", action="store_true")  # norme du gradient de chaque paramètre au journal
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
@@ -410,6 +419,14 @@ def main():
         model.log_macropore.fill_(math.log(args.init_macropore))
         model.log_rock_k.fill_(math.log(args.init_rock_k * 86400.0))
         model.log_lag.fill_(math.log(args.init_lag))
+        model.log_sat_scale.fill_(math.log(args.init_sat_scale))
+        if args.shallow:
+            k0_, m0_ = (float(v) for v in args.shallow.split(","))
+            model.shallow = True
+            model.log_shallow_k.fill_(math.log(k0_ * 86400.0))
+            model.log_shallow_decay.fill_(math.log(m0_))
+    if args.freeze_sat_scale:
+        model.log_sat_scale.requires_grad_(False)
         model.lake_lag.fill_(args.init_lake_lag)
     if args.freeze_routing:
         for p_ in (model.log_lag, model.lag_exponent, model.lake_lag):
@@ -478,6 +495,9 @@ def main():
                 pr = model.params()
                 line["porosite_drainage"] = float(pr.drainable_porosity.median())
                 line["k_aquifere_m_s"] = float(pr.ks_lateral.median()) / 86400.0
+                if pr.ks_shallow is not None:
+                    line["k_sol_permeable_m_s"] = float(pr.ks_shallow.median()) / 86400.0
+                    line["decroissance_sol_permeable_m"] = float(pr.shallow_decay_m.median())
         log.append(line)
         print(" | ".join(f"{k} {v:.4f}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()), flush=True)
         pd.DataFrame(log).to_csv(out_dir / "journal.csv", index=False)
