@@ -57,7 +57,7 @@ class BasinHillslope(nn.Module):
     kisch = False
     retention = None  # (theta_s, alpha 1/m, n) imposés à tous les bassins ; absent, Cosby
     retention_below_roots = False
-    aquifer = None  # (porosité de drainage, conductivité m/s, base "bedrock" ou "channel")
+    aquifer = None  # base de la zone saturée de Boussinesq, "bedrock" ou "channel" ; absent, tables de van Genuchten
 
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
         super().__init__()
@@ -79,8 +79,10 @@ class BasinHillslope(nn.Module):
         self.log_stress_psi50 = nn.Parameter(torch.tensor(math.log(150.0)))  # point de demi-stress commun (m de succion), que le MLP module d'un bassin à l'autre
         self.log_stress_shape = nn.Parameter(torch.tensor(math.log(3.0)))
         n_in = len(MLP_INPUTS)
+        self.log_aquifer_porosity = nn.Parameter(torch.tensor(math.log(0.02)))  # porosité de drainage effective commune, sous les corrections du MLP ; 0,01 à 0,03 d'après les récessions, les couples et la baisse des puits
+        self.log_aquifer_k = nn.Parameter(torch.tensor(math.log(3.6e-4 * 86400.0)))  # conductivité effective commune (m/j) ; 3,6e-4 m/s d'après la loi de Brutsaert et Nieber
         if "hydraulic" in mlps:
-            self.hydraulic = mlp(n_in, 5)
+            self.hydraulic = mlp(n_in, 7)
         if "saturation" in mlps:
             self.saturation = mlp(n_in, len(SAT_KNOTS_M))
         if "stress" in mlps:
@@ -104,6 +106,7 @@ class BasinHillslope(nn.Module):
             thetas, alpha, n_vg = (torch.full_like(thetas, v) for v in self.retention)
         ks_lat = ks * torch.exp(self.log_anisotropy)
         ks_mac = ks * torch.exp(self.log_macropore)
+        h = None
         if "hydraulic" in self.mlps:
             h = torch.tanh(self.hydraulic(self.x))
             alpha = alpha * torch.exp(h[:, 0] * math.log(50.0))  # jusqu'au till de la banque de matériaux d'Essi (α 0,14 m⁻¹, contre 4 à 21 pour Cosby)
@@ -122,12 +125,18 @@ class BasinHillslope(nn.Module):
             ones = torch.ones_like(thetas)
             rock = dict(rock_thickness_m=two(self.rock_thickness_m * ones), rock_porosity=two(torch.exp(self.log_rock_porosity).clamp(1e-3, 0.1) * ones), rock_ks=two(torch.exp(self.log_rock_k) * ones))
         if self.aquifer is not None:  # zone saturée de Boussinesq, porosité et conductivité effectives tirées des récessions et des couples puits-station
-            porosity, k_m_s, base_mode = self.aquifer
+            base_mode = self.aquifer
             if base_mode == "channel":  # base de l'aquifère au niveau de la rivière : seule l'eau au-dessus du lit s'écoule
                 profile = root + a["channel_depth_m"].clamp(min=0.5)
             rock = {}
-            extra = dict(drainable_porosity=two(torch.full_like(thetas, porosity)))
-            ks_lat = torch.full_like(thetas, k_m_s * 86400.0)
+            log_phi = self.log_aquifer_porosity * torch.ones_like(thetas)
+            log_k = self.log_aquifer_k * torch.ones_like(thetas)
+            if h is not None:  # corrections par tronçon selon les attributs, d'un facteur 10 au plus pour la porosité et 30 pour la conductivité
+                log_phi = log_phi + h[:, 5] * math.log(10.0)
+                log_k = log_k + h[:, 6] * math.log(30.0)
+            # Plages : porosité de drainage 0,002 à 0,3 (tills compacts de la banque de matériaux à sables) ; conductivité 1e-7 à 1e-2 m/s (till compact à gravier, Forsmark et Sleepers River pour le till)
+            extra = dict(drainable_porosity=two(torch.exp(log_phi).clamp(0.002, 0.3)))
+            ks_lat = torch.exp(log_k).clamp(1e-7 * 86400.0, 1e-2 * 86400.0)
             decay = None
         else:
             extra = {}
@@ -219,6 +228,72 @@ def law_summary(model):
     return out
 
 
+def signature_targets(D, train, to_m3s, folder, ids):
+    """Masques et cibles des signatures auxiliaires sur la période d'entraînement. Jours secs : juin à octobre, apport du bassin sous 1 mm la veille, le jour et le lendemain (comme observed_targets.py). Pour chaque station, les jours secs où le débit observé est valide se partagent en bas débits (20 % les plus bas) et hauts débits (20 % les plus hauts) ; le temps de vidange d'une classe est la moyenne de Q sur la moyenne de -dQ/dt, observé et simulé sur les MÊMES jours. Les puits libres des couples puits-station donnent la baisse de nappe médiane par jour sec (cibles-puits.csv), comparée à celle de la position du haut de versant."""
+    dates = pd.DatetimeIndex(D["dates"])[train]
+    p = D["apport"][train]
+    q = D["q_obs"][train] / to_m3s
+    n_t, n_s = q.shape
+    summer = np.isin(dates.month, [6, 7, 8, 9, 10])
+    dry = np.zeros((n_t, n_s), bool)
+    dry[1:-1] = (p[:-2] < 1) & (p[1:-1] < 1) & (p[2:] < 1) & summer[1:-1, None]
+    x = np.full_like(q, np.nan)
+    y = np.full_like(q, np.nan)
+    x[1:-1], y[1:-1] = q[1:-1], (q[:-2] - q[2:]) / 2.0
+    valid = dry & np.isfinite(x) & np.isfinite(y) & (x > 0)
+    low, high = np.zeros_like(valid), np.zeros_like(valid)
+    tau_low, tau_high, has_rec = np.full(n_s, np.nan), np.full(n_s, np.nan), np.zeros(n_s, bool)
+    for k in range(n_s):
+        v = valid[:, k]
+        if v.sum() < 50:
+            continue
+        lo, hi = np.quantile(x[v, k], [0.2, 0.8])
+        low[:, k], high[:, k] = v & (x[:, k] <= lo), v & (x[:, k] >= hi)
+        yl, yh = y[low[:, k], k].mean(), y[high[:, k], k].mean()
+        if yl > 0 and yh > 0:
+            tau_low[k], tau_high[k], has_rec[k] = x[low[:, k], k].mean() / yl, x[high[:, k], k].mean() / yh, True
+    wells = pd.read_csv(folder / "cibles-puits.csv", dtype={"puits": str}).merge(pd.read_csv(folder / "cibles-couples.csv", dtype={"puits": str})[["puits", "station"]], on="puits")
+    drop = wells.groupby("station").baisse_seche_mm_j.mean()
+    well_drop = np.array([drop.get(s, np.nan) for s in ids])
+    has_well = np.isfinite(well_drop) & (well_drop > 0)
+    t = lambda a: torch.tensor(a)
+    print(f"signatures observées (médianes) : vidange bas débits {np.nanmedian(tau_low):.1f} j, hauts débits {np.nanmedian(tau_high):.1f} j, baisse des puits {np.nanmedian(well_drop[has_well]):.1f} mm/j", flush=True)
+    return dict(to_m3s=t(to_m3s), low=t(low), high=t(high), dry=t(dry), tau_low=t(tau_low), tau_high=t(tau_high), has_rec=t(has_rec), well_drop=t(well_drop), has_well=t(has_well))
+
+
+def signature_terms(routed_mm, depth, sig, fit):
+    """Écarts absolus en logarithme, moyennés sur les stations entraînées : temps de vidange simulé contre observé aux bas et aux hauts débits, baisse de nappe simulée (haut de versant) contre observée aux puits. `routed_mm` (T, S) en mm/j, `depth` (T, S, P) en m."""
+    q = routed_mm
+    x = torch.zeros_like(q)
+    y = torch.zeros_like(q)
+    x[1:-1], y[1:-1] = q[1:-1], (q[:-2] - q[2:]) / 2.0
+    out = {}
+    rec = sig["has_rec"] & fit
+    for name, mask, target in (("bas", sig["low"], sig["tau_low"]), ("haut", sig["high"], sig["tau_high"])):
+        m = mask.to(q.dtype)
+        # Sommes sur les seules stations retenues : une station sans jour de classe donnerait 0 / 0, dont le gradient empoisonne tout, même écartée ensuite.
+        sx, sy = (x * m).sum(0)[rec], (y * m).sum(0)[rec]
+        sx = torch.clamp(sx, min=1e-9)
+        tau = sx / torch.clamp(sy, min=1e-3 * sx)  # plafond de 1 000 jours quand la récession simulée ne descend pas
+        out["sig_vidange_" + name] = (torch.log(tau) - torch.log(target[rec])).abs().mean()
+        out["tau_" + name + "_sim_j"] = float(tau.detach().median())
+    wells = sig["has_well"] & fit
+    if bool(wells.any()):
+        d = depth[:, :, -1]
+        dd = torch.zeros_like(d)
+        dd[1:-1] = (d[2:] - d[:-2]) / 2.0 * 1000.0
+        drops = []
+        for k in torch.nonzero(wells).flatten().tolist():
+            days = sig["dry"][:, k]
+            drops.append(torch.median(dd[days, k]) if bool(days.any()) else dd.new_tensor(float("nan")))
+        drops = torch.clamp(torch.stack(drops), min=0.01)
+        out["sig_puits"] = (torch.log(drops) - torch.log(sig["well_drop"][wells])).abs().mean()
+        out["baisse_puits_sim_mm_j"] = float(drops.detach().median())
+    else:
+        out["sig_puits"] = q.new_tensor(0.0)
+    return out
+
+
 def independent_folds(W, n_folds, seed=2026):
     share = (W > 0).float() @ (W > 0).float().T > 0
     n = W.shape[0]
@@ -266,7 +341,9 @@ def main():
     ap.add_argument("--score-start", default="2003-01-01")
     ap.add_argument("--retention", default="")  # theta_s,alpha,n d'un matériau mesuré imposé à tous les bassins, par exemple 0.3168,0.1416,2.0898 (till non compacté, banque de matériaux d'Essi)
     ap.add_argument("--below-roots", action="store_true")  # --retention sous la zone racinaire seulement, qui garde le sol de surface de Cosby
-    ap.add_argument("--aquifer", default="")  # porosité,conductivité m/s,base (bedrock ou channel) de la zone saturée de Boussinesq, par exemple 0.01,3.6e-4,channel
+    ap.add_argument("--aquifer", default="")  # porosité de départ,conductivité de départ m/s,base (bedrock ou channel) de la zone saturée de Boussinesq, par exemple 0.02,3.6e-4,bedrock ; porosité et conductivité sont ensuite apprises
+    ap.add_argument("--w-signatures", type=float, default=0.0)  # poids des signatures auxiliaires dans la perte : temps de vidange aux bas et hauts débits des jours secs, baisse de nappe des puits libres par jour sec
+    ap.add_argument("--grad-detail", action="store_true")  # norme du gradient de chaque paramètre au journal
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
@@ -317,7 +394,10 @@ def main():
     model.retention_below_roots = args.below_roots
     if args.aquifer:
         phi_, k_, base_ = args.aquifer.split(",")
-        model.aquifer = (float(phi_), float(k_), base_)
+        model.aquifer = base_
+        with torch.no_grad():
+            model.log_aquifer_porosity.fill_(math.log(float(phi_)))
+            model.log_aquifer_k.fill_(math.log(float(k_) * 86400.0))
     model.retention = tuple(float(v) for v in args.retention.split(",")) if args.retention else None
     with torch.no_grad():
         model.log_decay.fill_(math.log(args.init_decay))
@@ -329,6 +409,9 @@ def main():
     opt = torch.optim.Adam([{"params": globals_, "lr": args.lr}] + ([{"params": nets, "lr": args.lr_mlp}] if nets else []))
     print(f"{len(ids)} stations, {int(fit.sum())} à l'entraînement ; MLP : {sorted(mlps) or 'aucun'} ; {sum(p.numel() for p in model.parameters())} paramètres", flush=True)
     t_tr, t_spin = torch.tensor(train), torch.tensor(spin)
+    sig = signature_targets(D, train, to_m3s.numpy(), Path(args.inputs).parent, ids) if args.w_signatures > 0 else None
+    if sig is not None:
+        print(f"signatures : {int(sig['has_rec'].sum())} stations à récession, {int(sig['has_well'].sum())} stations à puits", flush=True)
     log = []
     for it in range(args.iterations + 1):
         t0 = time.time()
@@ -347,14 +430,30 @@ def main():
             np.savez_compressed(out_dir / f"series-it{it:04d}.npz", q_sim=q_all.numpy(), q_obs=D["q_obs"], dates=D["dates"], station_ids=np.array(ids, dtype=object), **{k: v.numpy() for k, v in out_all.items()})
             torch.save(model.state_dict(), out_dir / f"modele-it{it:04d}.pt")
         if it < args.iterations:
-            routed, _, _ = model(apport[t_tr], etp[t_tr], spinup=(apport[t_spin], etp[t_spin]))
+            routed, out_tr, _ = model(apport[t_tr], etp[t_tr], spinup=(apport[t_spin], etp[t_spin]), keep=sig is not None)
             q_sim = routed * to_m3s
             loss = training_loss(q_obs[t_tr][scored][:, fit].double(), q_sim[scored][:, fit].double(), doy[t_tr][scored], thresholds[fit].double())
+            line["perte_debit"] = float(loss.detach())
+            if sig is not None:
+                terms = signature_terms(routed, out_tr["water_table_depth"], sig, fit)
+                for k_, v_ in terms.items():
+                    line[k_] = float(v_.detach()) if torch.is_tensor(v_) else v_
+                loss = loss + args.w_signatures * (terms["sig_vidange_bas"] + terms["sig_vidange_haut"] + terms["sig_puits"])
             opt.zero_grad()
             loss.backward()
             line["perte_entrainement"] = float(loss.detach())
+            if args.grad_detail:
+                for n_, p_ in model.named_parameters():
+                    if p_.grad is not None and "." not in n_:
+                        line["grad_" + n_] = float(p_.grad.norm())
+                for net in model.mlps:
+                    line["grad_mlp_" + net] = float(torch.sqrt(sum((p_.grad ** 2).sum() for p_ in getattr(model, net).parameters() if p_.grad is not None)))
             raw = sorted(((float(p.grad.norm()), n) for n, p in model.named_parameters() if p.grad is not None), reverse=True)[:4]
             line["norme_gradient"] = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
+            if not math.isfinite(line["norme_gradient"]):  # un pas sur un gradient non fini détruit le modèle : arrêt, pas dix itérations de NaN
+                print("gradient non fini, arrêt : " + ", ".join(n_ for n_, p_ in model.named_parameters() if p_.grad is not None and not torch.isfinite(p_.grad).all()), flush=True)
+                pd.DataFrame(log + [line]).to_csv(out_dir / "journal.csv", index=False)
+                sys.exit(1)
             if line["norme_gradient"] > 100.0:  # pic : quels paramètres le portent, avant écrêtage, et l'état qui l'a produit
                 print("pic de gradient : " + ", ".join(f"{n} {g:.3g}" for g, n in raw), flush=True)
                 torch.save(model.state_dict(), out_dir / f"pic-it{it:04d}.pt")
@@ -362,6 +461,11 @@ def main():
         line["secondes"] = time.time() - t0
         line.update({"anisotropie": float(torch.exp(model.log_anisotropy)), "macropores": float(torch.exp(model.log_macropore)), "decroissance": float(torch.exp(model.log_decay)), "echelle_saturee_m": float(torch.exp(model.log_sat_scale)), "kc": float(model.kc()), "delai_j": float(torch.exp(model.log_lag)), "exposant_delai": float(model.lag_exponent), "roc_k_m_s": float(torch.exp(model.log_rock_k)) / 86400.0, "roc_porosite": float(torch.exp(model.log_rock_porosity)), "stress_psi50_m": float(torch.exp(model.log_stress_psi50)), "stress_forme": float(torch.exp(model.log_stress_shape))})
         line.update(law_summary(model))
+        if model.aquifer is not None:
+            with torch.no_grad():
+                pr = model.params()
+                line["porosite_drainage"] = float(pr.drainable_porosity.median())
+                line["k_aquifere_m_s"] = float(pr.ks_lateral.median()) / 86400.0
         log.append(line)
         print(" | ".join(f"{k} {v:.4f}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()), flush=True)
         pd.DataFrame(log).to_csv(out_dir / "journal.csv", index=False)
