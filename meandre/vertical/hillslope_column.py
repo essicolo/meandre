@@ -44,6 +44,10 @@ class HillslopeConfig:
     aquifer_newton_steps: int = 8  # itérations de Newton du pas latéral de la zone saturée quand la conductivité décroît avec la profondeur
     root_zone_points: int = 8  # points de la grille des profondeurs de nappe dans la zone racinaire
     substeps: int = 1  # sous-pas par jour ; 1 en service, plus pour vérifier la convergence
+    lateral_scheme: str = "sweep"  # zone saturée de Boussinesq : "sweep", balayage de la crête à la rivière, charge aval prise au début du pas (ne converge pas avec le nombre de positions au pas d'un jour, banc du 2026-12-08) ; "implicit", toutes les positions résolues ensemble
+    implicit_newton_steps: int = 20  # itérations de Newton du pas implicite
+    implicit_active_passes: int = 3  # passes de l'ensemble actif des positions pleines du pas implicite
+    implicit_tolerance_m: float = 1e-9  # arrêt de Newton quand la plus grande correction de l'épaisseur saturée passe sous ce seuil, m
     steady_flux_profile: bool = False  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique ; faux, la colonne d'origine au bit près
     flux_grid_mm: tuple[float, ...] = (0.0, 0.03, 0.1, 0.3, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0)  # flux de la table du profil de Kisch, mm/j ; interpolation en log(1 + q / q1), q1 le premier flux non nul
 
@@ -76,6 +80,7 @@ class HillslopeParams:
     root_n: Tensor | None = None
     root_ks_vertical: Tensor | None = None
     width: Tensor | None = None  # zone saturée de Boussinesq : largeur relative de chaque position, sans unité ; la position k occupe la longueur L (f_k / w_k) / somme(f_j / w_j) et sa face aval a la largeur w_k, si bien qu'un bas de versant étroit reçoit l'eau de tout le versant (versant convergent, Troch et al. 2003). Absente, versant plan de largeur uniforme
+    elevation_m: Tensor | None = None  # (n, P) cote du sol de chaque position au-dessus du niveau de la rivière, par exemple la hauteur moyenne au-dessus du cours d'eau de sa classe de distance (HAND, Nobre et al. 2011) ; absente, plan incliné de pente `slope`
     channel_depth_m: Tensor | None = None  # (n,) profondeur du chenal à pleins bords : la surface de l'eau de la rivière est à cette profondeur sous le sol de la berge ; absent, au niveau du sol
 
 
@@ -156,7 +161,7 @@ class HillslopeColumn:
         self.extent = extent
         self.centre = torch.cumsum(extent, 1) - 0.5 * extent
         self.dx = torch.cat([self.centre[:, :1], self.centre[:, 1:] - self.centre[:, :-1]], 1)
-        self.elevation = self.centre * p.slope[:, None]
+        self.elevation = self.centre * p.slope[:, None] if p.elevation_m is None else p.elevation_m
         self.root_saturated = 1000.0 * self.root_material[0] * p.root_depth_m
         self.root_residual = 1000.0 * self.root_material[1] * p.root_depth_m
         self.profile_saturated = sat_profile.reshape(self.shape)
@@ -416,6 +421,88 @@ class HillslopeColumn:
                 volume0 = volume
         return torch.stack(cols, 1), volume0 / (p.length_m if p.width is None else self.face_area.sum(1))
 
+    def _aquifer_transmissivity(self, h: Tensor) -> tuple[Tensor, Tensor]:
+        """Transmissivité (m²/j) de la zone saturée de Boussinesq pour l'épaisseur saturée h (n, P), et sa dérivée en h."""
+        p = self.p
+        t, dt_dh = p.ks_lateral * h, p.ks_lateral.expand_as(h)
+        if p.ks_shallow is not None:
+            m, ks = p.shallow_decay_m, p.ks_shallow
+            room = p.profile_depth_m - p.root_depth_m
+            top = torch.exp(-torch.clamp(room - h, min=0.0) / m)
+            t = t + ks * m * torch.clamp(top - torch.exp(-room / m), min=0.0)
+            dt_dh = dt_dh + ks * top * (h < room).to(h.dtype)
+        return t, dt_dh
+
+    def _aquifer_faces(self, h: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        """Débits à travers la face aval de chaque position, Q_k (m²/j par unité de largeur de référence, positif vers la rivière), et leurs dérivées en h_k et h_{k-1}. Transmissivité prise à l'amont du gradient ; la rivière ne réalimente pas le versant."""
+        p = self.p
+        width = torch.ones_like(h) if p.width is None else p.width
+        head = self.elevation - p.profile_depth_m + h
+        river = torch.zeros_like(h[:, :1]) if p.channel_depth_m is None else -p.channel_depth_m[:, None]
+        down = torch.cat([river, head[:, :-1]], 1)
+        grad = (head - down) / self.dx
+        t, dt_dh = self._aquifer_transmissivity(h)
+        t_down = torch.cat([torch.zeros_like(t[:, :1]), t[:, :-1]], 1)
+        dt_down = torch.cat([torch.zeros_like(t[:, :1]), dt_dh[:, :-1]], 1)
+        forward = grad >= 0.0
+        coef = width / self.dx
+        q = width * torch.where(forward, t, t_down) * grad
+        dq_self = torch.where(forward, coef * (dt_dh * (head - down) + t), coef * t_down)
+        dq_down = torch.where(forward, -coef * t, coef * (dt_down * (head - down) - t_down))
+        dq_down = torch.cat([torch.zeros_like(dq_down[:, :1]), dq_down[:, 1:]], 1)
+        return q, dq_self, dq_down
+
+    def _aquifer_residual(self, h: Tensor, h_start: Tensor, area: Tensor, phi: Tensor, dt: float, fixed: Tensor, cap: Tensor):
+        """Résidu du bilan implicite de chaque position, m² par unité de largeur, et les trois diagonales du jacobien. Positions fixées : h = plafond."""
+        q, dq_self, dq_down = self._aquifer_faces(h)
+        q_up = torch.cat([q[:, 1:], torch.zeros_like(q[:, :1])], 1)
+        dqup_self = torch.cat([dq_down[:, 1:], torch.zeros_like(q[:, :1])], 1)  # dQ_{k+1} / dh_k
+        dqup_up = torch.cat([dq_self[:, 1:], torch.zeros_like(q[:, :1])], 1)  # dQ_{k+1} / dh_{k+1}
+        res = phi * area * (h - h_start) + dt * (q - q_up)
+        lower = dt * dq_down
+        diag = phi * area + dt * (dq_self - dqup_self)
+        upper = -dt * dqup_up
+        res_fixed = torch.where(fixed, h - cap, res)
+        one, zero = torch.ones_like(diag), torch.zeros_like(diag)
+        return res_fixed, torch.where(fixed, zero, lower), torch.where(fixed, one, diag), torch.where(fixed, zero, upper), res, q
+
+    def _aquifer_implicit_step(self, profile: Tensor, dt: float) -> tuple[Tensor, Tensor]:
+        """Écoulement latéral implicite de la zone saturée de Boussinesq, toutes les positions résolues ensemble (Euler implicite, Newton sur le système tridiagonal). Les positions dont la nappe atteindrait la base des racines sont tenues pleines (ensemble actif) et rendent l'excès, que le débordement du sous-pas fait remonter. Gradient par la dernière itération de Newton à jacobien figé (fonctions implicites). Même interface que `_aquifer_lateral_step`."""
+        p = self.p
+        phi = p.drainable_porosity
+        area = self.face_area
+        retained = self.profile_dry
+        deficit = torch.clamp(profile - retained, max=0.0)
+        h_start = torch.clamp(profile - retained, min=0.0) / (1000.0 * phi)
+        cap = p.profile_depth_m - p.root_depth_m
+        fixed = torch.zeros_like(h_start, dtype=torch.bool)
+        with torch.no_grad():
+            h = h_start.detach().clone()
+            for _ in range(self.c.implicit_active_passes):
+                for _ in range(self.c.implicit_newton_steps):
+                    r, lo, di, up, _, _ = self._aquifer_residual(h, h_start.detach(), area.detach(), phi.detach(), dt, fixed, cap.detach())
+                    step = _thomas(lo, di, up, r)
+                    h = torch.clamp(h - step, min=0.0)
+                    if float(step.abs().max()) < self.c.implicit_tolerance_m:
+                        break
+                _, _, _, _, raw, _ = self._aquifer_residual(h, h_start.detach(), area.detach(), phi.detach(), dt, fixed, cap.detach())
+                over = (h > cap.detach()) & ~fixed
+                release = fixed & (raw > 0.0)  # excès négatif : la position ne déborde plus
+                if not bool(over.any()) and not bool(release.any()):
+                    break
+                fixed = (fixed | over) & ~release
+                h = torch.where(fixed, cap.detach(), h)
+            _, lo, di, up, _, _ = self._aquifer_residual(h, h_start.detach(), area.detach(), phi.detach(), dt, fixed, cap.detach())
+        r, _, _, _, _, _ = self._aquifer_residual(h, h_start, area, phi, dt, fixed, cap)
+        h = torch.clamp(h - _thomas(lo, di, up, r), min=0.0)
+        _, _, _, _, raw, q = self._aquifer_residual(h, h_start, area, phi, dt, fixed, cap)
+        spill = torch.where(fixed, torch.clamp(-raw, min=0.0), torch.zeros_like(raw))  # m² par unité de largeur
+        new = retained + deficit + 1000.0 * phi * h + 1000.0 * spill / area
+        # Sortie à la rivière tirée du bilan, pour qu'il ferme exactement : eau mobile perdue par le versant moins l'excès rendu aux positions pleines.
+        river = (phi * area * (h_start - h)).sum(1) - spill.sum(1)
+        total = p.length_m if p.width is None else area.sum(1)
+        return new, 1000.0 * river / total
+
     def _substep(self, state: HillslopeState, apport: Tensor, etp: Tensor, pumping: Tensor | None, dt: float) -> tuple[HillslopeState, dict]:
         p = self.p
         root, profile = state.root_water, state.profile_water
@@ -456,7 +543,7 @@ class HillslopeColumn:
         if p.drainable_porosity is None:
             profile, baseflow = self._lateral_step(root, profile, dt)
         else:
-            profile, baseflow = self._aquifer_lateral_step(profile, dt)
+            profile, baseflow = self._aquifer_lateral_step(profile, dt) if self.c.lateral_scheme == "sweep" else self._aquifer_implicit_step(profile, dt)
         # Prélèvement souterrain, réparti selon l'eau disponible de chaque position.
         taken = torch.zeros_like(baseflow)
         if pumping is not None:
@@ -489,6 +576,23 @@ class HillslopeColumn:
         return state, out
 
 
+def _thomas(lower: Tensor, diag: Tensor, upper: Tensor, rhs: Tensor) -> Tensor:
+    """Résout, ligne par ligne, le système tridiagonal (n, P) : lower[k] x[k-1] + diag[k] x[k] + upper[k] x[k+1] = rhs[k] (algorithme de Thomas)."""
+    n_pos = diag.shape[1]
+    c, d = [None] * n_pos, [None] * n_pos
+    c[0] = upper[:, 0] / diag[:, 0]
+    d[0] = rhs[:, 0] / diag[:, 0]
+    for k in range(1, n_pos):
+        m = diag[:, k] - lower[:, k] * c[k - 1]
+        c[k] = upper[:, k] / m
+        d[k] = (rhs[:, k] - lower[:, k] * d[k - 1]) / m
+    x = [None] * n_pos
+    x[-1] = d[-1]
+    for k in range(n_pos - 2, -1, -1):
+        x[k] = d[k] - c[k] * x[k + 1]
+    return torch.stack(x, 1)
+
+
 def _interp_rows(x: Tensor, xp: Tensor, fp: Tensor) -> Tensor:
     """Interpolation linéaire de plusieurs points par ligne : x (N, M) dans xp (N, G) croissant, valeurs fp (N, G)."""
     g = xp.shape[1]
@@ -511,7 +615,7 @@ def uniform_params(n_reaches: int, positions: tuple[float, ...], dtype=torch.flo
             args[field.name] = None if values.get(field.name) is None else torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
         elif field.name in ("length_m", "slope"):
             args[field.name] = torch.full((n_reaches,), float(values[field.name]), dtype=dtype)
-        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks", "drainable_porosity", "ks_shallow", "shallow_decay_m", "width", "root_thetas", "root_theta_r", "root_alpha", "root_n", "root_ks_vertical") and values.get(field.name) is None:
+        elif field.name in ("decay_length_m", "ks_macropore", "rock_thickness_m", "rock_porosity", "rock_ks", "drainable_porosity", "ks_shallow", "shallow_decay_m", "width", "elevation_m", "root_thetas", "root_theta_r", "root_alpha", "root_n", "root_ks_vertical") and values.get(field.name) is None:
             args[field.name] = None
         else:
             args[field.name] = full(values[field.name])

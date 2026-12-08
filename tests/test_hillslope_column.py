@@ -299,3 +299,49 @@ def test_convergent_hillslope_raises_the_near_stream_water_table_and_closes_bala
     out_sum = float((out["q_base"] + out["q_surface"] + out["etr"]).sum())
     assert abs(float(column.total_water(end) - column.total_water(start)) - (total_in - out_sum)) < 1e-6 * total_in
     assert float(out["water_table_depth"][:120, 0, 0].mean()) < float(flat["water_table_depth"][:120, 0, 0].mean())
+
+
+def _storm_peak(n_pos, scheme):
+    """Versant de Boussinesq en pente, recharge posée dans la zone saturée (20 jours à 4 mm/j, orage de 30 mm au jour 40), pas d'un jour : rend la pointe du débit souterrain après l'orage et l'écart de bilan."""
+    params = uniform_params(1, (1.0 / n_pos,) * n_pos, length_m=240.0, slope=0.05, root_depth_m=0.5, profile_depth_m=6.0, thetas=0.4, theta_r=0.05, alpha=1.0, n=1.5, ks_vertical=0.35, ks_lateral=4e-6 * 86400.0, drainable_porosity=0.03, channel_depth_m=0.9)
+    column = HillslopeColumn(params, HillslopeConfig(lateral_scheme=scheme))
+    profile = column.initial_state(torch.full((1, n_pos), 3.0, dtype=torch.float64)).profile_water
+    start = float((profile * params.fraction).sum())
+    rain = [4.0] * 20 + [0.0] * 20 + [30.0] + [0.0] * 9
+    q, gone = [], 0.0
+    for r in rain:
+        profile, out = column._aquifer_implicit_step(profile + r, 1.0) if scheme == "implicit" else column._aquifer_lateral_step(profile + r, 1.0)
+        excess = torch.clamp(profile - column.profile_saturated, min=0.0)
+        profile = profile - excess
+        gone += float((excess * params.fraction).sum()) + float(out[0])
+        q.append(float(out[0]))
+    balance = start + sum(rain) - gone - float((profile * params.fraction).sum())
+    return max(q[40:]), balance
+
+
+def test_implicit_aquifer_step_converges_with_positions_at_daily_step():
+    """Au pas d'un jour, le balayage de la crête à la rivière, charge aval prise au début du pas, fait croître la pointe d'orage sans borne avec le nombre de positions (banc du 2026-12-08, contre une référence de Boussinesq sur 240 mailles : 0,60, 0,98, 1,63, 2,44 pour 2, 8, 32, 64 positions) ; le pas implicite couplé converge, et son bilan ferme."""
+    p16, b16 = _storm_peak(16, "implicit")
+    p32, b32 = _storm_peak(32, "implicit")
+    p64, b64 = _storm_peak(64, "implicit")
+    assert abs(p64 / p32 - 1.0) < abs(p32 / p16 - 1.0) < 0.5, (p16, p32, p64)
+    assert abs(p64 / p32 - 1.0) < 0.15, (p32, p64)
+    assert max(abs(b16), abs(b32), abs(b64)) < 1e-8
+    s32, _ = _storm_peak(32, "sweep")
+    s64, _ = _storm_peak(64, "sweep")
+    assert s64 / s32 > 1.3, (s32, s64)  # l'ancien schéma diverge
+
+
+def test_implicit_aquifer_step_gradients_are_finite():
+    """Gradient du pas implicite par la dernière itération de Newton à jacobien figé : fini, et du signe attendu (plus de conductivité, plus de débit en décrue)."""
+    k = torch.tensor(4e-6 * 86400.0, dtype=torch.float64, requires_grad=True)
+    params = uniform_params(1, (0.25,) * 4, length_m=240.0, slope=0.05, root_depth_m=0.5, profile_depth_m=6.0, thetas=0.4, theta_r=0.05, alpha=1.0, n=1.5, ks_vertical=0.35, ks_lateral=1.0, drainable_porosity=0.03, channel_depth_m=0.9)
+    params.ks_lateral = k * torch.ones_like(params.fraction)
+    column = HillslopeColumn(params, HillslopeConfig(lateral_scheme="implicit"))
+    profile = column.initial_state(torch.full((1, 4), 2.0, dtype=torch.float64)).profile_water.detach()
+    total = 0.0
+    for _ in range(10):
+        profile, q = column._aquifer_implicit_step(profile, 1.0)
+        total = total + q.sum()
+    total.backward()
+    assert torch.isfinite(k.grad) and float(k.grad) > 0.0
