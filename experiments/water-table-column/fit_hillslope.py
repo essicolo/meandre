@@ -381,6 +381,7 @@ def main():
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--topmodel", default="")  # "<twi-bassins.npz>,<n>" : part saturée de TOPMODEL généralisé (transmissivité en puissance n du déficit) au lieu de exp(-d / e) ; n = 1 / (2 - b), b l'exposant de récession
     ap.add_argument("--tranche-shares", default="")  # parts d'aire des tranches de la rivière à la crête, par exemple fines près de la rivière ; défaut, parts égales
+    ap.add_argument("--resume", default="")  # modele-itNNNN.pt d'un entraînement de mêmes réglages
     ap.add_argument("--covered-by", default="")  # <twi-bassins.npz> : ne garder que les bassins couverts par l'indice topographique, pour comparer les variantes sur les mêmes stations
     ap.add_argument("--tranches", default="")  # "<twi-bassins.npz>,<N>" : N positions d'aires égales, de largeur tirée de la distribution de l'indice topographique du bassin (versant convergent) ; zone saturée de Boussinesq seulement
     ap.add_argument("--topmodel-min-fill", type=float, default=1e-4)  # remplissage sous lequel la part saturée est prise à ce remplissage (logarithme de zéro)
@@ -489,6 +490,8 @@ def main():
         cdf = torch.tensor(np.broadcast_to(z["probs"], (len(sel), len(z["probs"]))).copy(), dtype=dtype)
         model.topmodel = TopmodelSaturation(TwiDistribution(torch.tensor(z["quantiles"][sel], dtype=dtype), cdf, min_tail_rate=1.0 / float(n_)), float(n_), mean_x=torch.tensor(z["mean_exp"][sel], dtype=dtype))
         model.topmodel_min_fill = args.topmodel_min_fill
+    if args.resume:  # reprise d'un entraînement : paramètres d'un modèle enregistré, optimiseur repris à zéro
+        model.load_state_dict(torch.load(args.resume))
     if args.freeze_routing:
         for p_ in (model.log_lag, model.lag_exponent, model.lake_lag):
             p_.requires_grad_(False)
