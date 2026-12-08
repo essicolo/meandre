@@ -72,6 +72,8 @@ class BasinHillslope(nn.Module):
         self.log_lag = nn.Parameter(torch.tensor(math.log(1.0)))
         self.lag_exponent = nn.Parameter(torch.tensor(0.3))
         self.lake_lag = nn.Parameter(torch.tensor(2.0))
+        self.log_stress_psi50 = nn.Parameter(torch.tensor(math.log(150.0)))  # point de demi-stress commun (m de succion), que le MLP module d'un bassin à l'autre
+        self.log_stress_shape = nn.Parameter(torch.tensor(math.log(3.0)))
         n_in = len(MLP_INPUTS)
         if "hydraulic" in mlps:
             self.hydraulic = mlp(n_in, 5)
@@ -116,7 +118,8 @@ class BasinHillslope(nn.Module):
         if "saturation" not in self.mlps:
             scale = torch.exp(self.log_sat_scale)
             return lambda depth: torch.exp(-torch.clamp(depth, min=0.0) / scale)
-        w = nn.functional.softplus(self.saturation(self.x) + torch.tensor([math.log(math.expm1(1.0 / 0.3))] + [-8.0] * (len(SAT_KNOTS_M) - 1), dtype=self.x.dtype))
+        o = self.saturation(self.x)
+        w = torch.cat([torch.exp(o[:, :1] - self.log_sat_scale), nn.functional.softplus(o[:, 1:] - 8.0)], 1)  # pente de départ = inverse de l'échelle commune apprise, le MLP la module par bassin
 
         def law(depth):
             d = torch.clamp(depth, min=0.0)
@@ -126,10 +129,10 @@ class BasinHillslope(nn.Module):
 
     def stress_law(self):
         if "stress" not in self.mlps:
-            return None
+            return lambda suction: torch.sigmoid(-torch.exp(self.log_stress_shape) * (torch.log(torch.clamp(suction, min=1e-3)) - self.log_stress_psi50))
         o = self.stress(self.x)
-        shape = 3.0 * torch.exp(torch.tanh(o[:, 0]) * math.log(2.0))
-        log_psi50 = math.log(150.0) + torch.tanh(o[:, 1]) * math.log(10.0)
+        shape = torch.exp(self.log_stress_shape + torch.tanh(o[:, 0]) * math.log(2.0))
+        log_psi50 = self.log_stress_psi50 + torch.tanh(o[:, 1]) * math.log(10.0)
         extra = nn.functional.softplus(o[:, 2:] - 8.0)
 
         def law(suction):
@@ -288,7 +291,7 @@ def main():
             line["norme_gradient"] = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
             opt.step()
         line["secondes"] = time.time() - t0
-        line.update({"anisotropie": float(torch.exp(model.log_anisotropy)), "macropores": float(torch.exp(model.log_macropore)), "decroissance": float(torch.exp(model.log_decay)), "echelle_saturee_m": float(torch.exp(model.log_sat_scale)), "kc": float(model.kc()), "delai_j": float(torch.exp(model.log_lag)), "exposant_delai": float(model.lag_exponent), "roc_k_m_s": float(torch.exp(model.log_rock_k)) / 86400.0, "roc_porosite": float(torch.exp(model.log_rock_porosity))})
+        line.update({"anisotropie": float(torch.exp(model.log_anisotropy)), "macropores": float(torch.exp(model.log_macropore)), "decroissance": float(torch.exp(model.log_decay)), "echelle_saturee_m": float(torch.exp(model.log_sat_scale)), "kc": float(model.kc()), "delai_j": float(torch.exp(model.log_lag)), "exposant_delai": float(model.lag_exponent), "roc_k_m_s": float(torch.exp(model.log_rock_k)) / 86400.0, "roc_porosite": float(torch.exp(model.log_rock_porosity)), "stress_psi50_m": float(torch.exp(model.log_stress_psi50)), "stress_forme": float(torch.exp(model.log_stress_shape))})
         log.append(line)
         print(" | ".join(f"{k} {v:.4f}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()), flush=True)
         pd.DataFrame(log).to_csv(out_dir / "journal.csv", index=False)
