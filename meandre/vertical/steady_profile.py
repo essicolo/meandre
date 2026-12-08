@@ -4,7 +4,7 @@ Sous un flux q (m/j, positif vers le bas, négatif pour une remontée capillaire
 
     q = K(ψ) (1 − dψ/dy), soit dy/dψ = K(ψ) / (K(ψ) − q).
 
-C'est l'équation (4) de Kisch (1959), dz = (q/K − 1)⁻¹ dp, réécrite en succion et en hauteur. À flux nul, ψ = y : l'équilibre hydrostatique. Sous une recharge q > 0, la succion croît moins vite que la hauteur et tend vers ψ*, où K(ψ*) = q : au-dessus, le gradient est unitaire et la teneur en eau vaut θ(ψ*). Sous une remontée q < 0, la succion croît plus vite que la hauteur et devient infinie à la hauteur finie y_max = ∫ K / (K + |q|) dψ : une nappe plus profonde ne peut pas fournir ce flux.
+C'est l'équation (4) de Kisch (1959), dz = (q/K − 1)⁻¹ dp, réécrite en succion et en hauteur. À flux nul, ψ = y : l'équilibre hydrostatique. Sous une recharge q > 0, la succion croît moins vite que la hauteur et tend vers ψ*, où K(ψ*) = q : au-dessus, le gradient est unitaire et la teneur en eau vaut θ(ψ*). Sous un flux égal ou supérieur à la conductivité à saturation, le profil reste saturé. Sous une remontée q < 0, la succion croît plus vite que la hauteur et devient infinie à la hauteur finie y_max = ∫ K / (K + |q|) dψ : une nappe plus profonde ne peut pas fournir ce flux.
 
 Pour des hauteurs h au-dessus de la nappe, la fonction rend la succion ψ(h) et l'eau entre la nappe et h, ∫₀ʰ θ(ψ(y)) dy (m). La porosité de drainage sous flux, θ_s − ∂W/∂h, s'en déduit : elle tombe de θ_s − θ_r à flux nul vers θ_s − θ(ψ*) sous recharge.
 
@@ -54,6 +54,11 @@ def steady_profile(heights: Tensor, flux: Tensor, theta_of, k_of, points: int = 
     heights, flux = heights.double(), flux.double()
     n_col, n_flux = flux.shape
     c = SUCTION_STEP_M
+    zero = torch.zeros_like(flux)[..., None]
+    ks, theta_s = k_of(zero)[..., 0], theta_of(zero)[..., 0]
+    # Flux égal ou supérieur à la conductivité à saturation : le profil reste saturé de la nappe au sommet, ψ = 0.
+    saturated = flux >= ks
+    flux = torch.where(saturated, 0.5 * ks, flux)
     positive = flux > 0.0
     # ψ* des flux positifs ; ailleurs une valeur finie quelconque, la branche n'étant pas retenue.
     q_pos = torch.where(positive, flux, torch.ones_like(flux))
@@ -87,7 +92,11 @@ def steady_profile(heights: Tensor, flux: Tensor, theta_of, k_of, points: int = 
     beyond = torch.clamp(hf - yf[:, -1:], min=0.0)
     water = water + theta.reshape(n_col * n_flux, points)[:, -1:] * beyond
     shape = (n_col, n_flux, hf.shape[1])
-    return water.reshape(shape).to(out_dtype), suction.reshape(shape).to(out_dtype)
+    water, suction = water.reshape(shape), suction.reshape(shape)
+    full = saturated[..., None]
+    water = torch.where(full, theta_s[..., None] * heights[:, None, :], water)
+    suction = torch.where(full, torch.zeros_like(suction), suction)
+    return water.to(out_dtype), suction.to(out_dtype)
 
 
 def van_genuchten_profile(heights: Tensor, flux: Tensor, thetas: Tensor, theta_r: Tensor, alpha: Tensor, n: Tensor, ks: Tensor, points: int = PROFILE_POINTS) -> tuple[Tensor, Tensor]:

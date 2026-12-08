@@ -115,3 +115,12 @@ def test_gradient_matches_finite_difference():
     dn[0, 0] -= 1e-7
     fd = (f(ALPHA, KS, up) - f(ALPHA, KS, dn)).item() / 2e-7
     assert abs(flux.grad[0, 0].item() - fd) <= 1e-3 * abs(fd), (flux.grad[0, 0].item(), fd)
+
+
+def test_flux_above_saturated_conductivity_keeps_profile_saturated():
+    """Recharge supérieure à la conductivité à saturation (silt uniforme de la banque de matériaux, Ksat 1e-8 m/s, soit 0,86 mm/j, sous 1 mm/j) : profil saturé, sans valeur non définie."""
+    heights = T([[0.5, 2.0]])
+    water, suction = van_genuchten_profile(heights, T([[0.001, 0.0005]]), T([0.4895]), T([0.0538]), T([0.0694]), T([4.8133]), T([1e-8 * 86400.0]))
+    assert torch.isfinite(water).all() and torch.isfinite(suction).all()
+    assert torch.allclose(water[0, 0], 0.4895 * heights[0]) and (suction[0, 0] == 0).all()
+    assert (water[0, 1] < 0.4895 * heights[0]).all() and (suction[0, 1] > 0).all()

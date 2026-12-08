@@ -55,6 +55,7 @@ def smooth_ramp(x, knot, width=0.1):
 class BasinHillslope(nn.Module):
     chunk_days = CHUNK_DAYS
     kisch = False
+    retention = None  # (theta_s, alpha 1/m, n) imposés à tous les bassins ; absent, Cosby
 
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
         super().__init__()
@@ -94,12 +95,14 @@ class BasinHillslope(nn.Module):
         b = 2.91 + 0.159 * clay
         ks = 0.0070556 * 10.0 ** (-0.884 + 0.0153 * sand) * 86.4  # m/j
         alpha, n_vg = 1.0 / psis_m, 1.0 + 1.0 / b
+        if self.retention is not None:  # courbe d'un matériau mesuré, la même pour tous les bassins (épreuve de la prémisse, pas un calage)
+            thetas, alpha, n_vg = (torch.full_like(thetas, v) for v in self.retention)
         ks_lat = ks * torch.exp(self.log_anisotropy)
         ks_mac = ks * torch.exp(self.log_macropore)
         if "hydraulic" in self.mlps:
             h = torch.tanh(self.hydraulic(self.x))
-            alpha = alpha * torch.exp(h[:, 0] * math.log(5.0))
-            n_vg = 1.0 + (n_vg - 1.0) * torch.exp(h[:, 1] * math.log(3.0))
+            alpha = alpha * torch.exp(h[:, 0] * math.log(50.0))  # jusqu'au till de la banque de matériaux d'Essi (α 0,14 m⁻¹, contre 4 à 21 pour Cosby)
+            n_vg = 1.0 + (n_vg - 1.0) * torch.exp(h[:, 1] * math.log(10.0))  # jusqu'au till (n 2,1 à 2,2, contre 1,12 à 1,30 pour Cosby)
             thetas = (thetas + 0.1 * h[:, 2]).clamp(0.2, 0.6)
             ks_lat = ks_lat * torch.exp(h[:, 3] * math.log(30.0))
             ks_mac = ks_mac * torch.exp(h[:, 4] * math.log(30.0))
@@ -197,7 +200,7 @@ def law_summary(model):
     out["stress_10m"], out["stress_50m"] = float(st[:, 0].median()), float(st[:, 1].median())
     if "hydraulic" in model.mlps:
         h = torch.tanh(model.hydraulic(model.x))
-        out["mlp_ks_lateral_x"], out["mlp_alpha_x"] = float(torch.exp(h[:, 3] * math.log(30.0)).median()), float(torch.exp(h[:, 0] * math.log(5.0)).median())
+        out["mlp_ks_lateral_x"], out["mlp_alpha_x"] = float(torch.exp(h[:, 3] * math.log(30.0)).median()), float(torch.exp(h[:, 0] * math.log(50.0)).median())
     return out
 
 
@@ -245,6 +248,7 @@ def main():
     ap.add_argument("--train-start", default="2001-01-01")
     ap.add_argument("--train-end", default="2018-12-31")
     ap.add_argument("--score-start", default="2003-01-01")
+    ap.add_argument("--retention", default="")  # theta_s,alpha,n d'un matériau mesuré imposé à tous les bassins, par exemple 0.3168,0.1416,2.0898 (till non compacté, banque de matériaux d'Essi)
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
@@ -292,6 +296,7 @@ def main():
     model = BasinHillslope(attrs, mlps, args.rock_thickness)
     model.chunk_days = args.chunk_days
     model.kisch = args.kisch
+    model.retention = tuple(float(v) for v in args.retention.split(",")) if args.retention else None
     with torch.no_grad():
         model.log_decay.fill_(math.log(args.init_decay))
         model.log_anisotropy.fill_(math.log(args.init_anisotropy))
