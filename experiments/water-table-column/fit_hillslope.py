@@ -380,6 +380,7 @@ def main():
     ap.add_argument("--grad-detail", action="store_true")  # norme du gradient de chaque paramètre au journal
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--topmodel", default="")  # "<twi-bassins.npz>,<n>" : part saturée de TOPMODEL généralisé (transmissivité en puissance n du déficit) au lieu de exp(-d / e) ; n = 1 / (2 - b), b l'exposant de récession
+    ap.add_argument("--covered-by", default="")  # <twi-bassins.npz> : ne garder que les bassins couverts par l'indice topographique, pour comparer les variantes sur les mêmes stations
     ap.add_argument("--tranches", default="")  # "<twi-bassins.npz>,<N>" : N positions d'aires égales, de largeur tirée de la distribution de l'indice topographique du bassin (versant convergent) ; zone saturée de Boussinesq seulement
     ap.add_argument("--topmodel-min-fill", type=float, default=1e-4)  # remplissage sous lequel la part saturée est prise à ce remplissage (logarithme de zéro)
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
@@ -393,6 +394,14 @@ def main():
     if args.prefix:
         sel = np.array([str(s).startswith(args.prefix) for s in D["station_ids"]])
         for k in ("station_ids", "attributes", "area_km2"):
+            D[k] = D[k][sel]
+        for k in ("apport", "etp", "q_obs"):
+            D[k] = D[k][:, sel]
+    if args.covered_by:  # seulement les bassins dont l'indice topographique est connu sur plus de 90 % de l'aire
+        z = np.load(args.covered_by, allow_pickle=True)
+        cov = dict(zip((str(s) for s in z["station_ids"]), z["coverage"]))
+        sel = np.array([cov.get(str(s), 0.0) > 0.9 for s in D["station_ids"]])
+        for k in ("station_ids", "attributes", "area_km2", "basin_weights"):
             D[k] = D[k][sel]
         for k in ("apport", "etp", "q_obs"):
             D[k] = D[k][:, sel]
