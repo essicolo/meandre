@@ -425,9 +425,9 @@ def main():
             model.shallow = True
             model.log_shallow_k.fill_(math.log(k0_ * 86400.0))
             model.log_shallow_decay.fill_(math.log(m0_))
+        model.lake_lag.fill_(args.init_lake_lag)
     if args.freeze_sat_scale:
         model.log_sat_scale.requires_grad_(False)
-        model.lake_lag.fill_(args.init_lake_lag)
     if args.freeze_routing:
         for p_ in (model.log_lag, model.lag_exponent, model.lake_lag):
             p_.requires_grad_(False)
