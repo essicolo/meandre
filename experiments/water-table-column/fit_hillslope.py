@@ -407,6 +407,7 @@ def main():
     ap.add_argument("--position-ratio", type=float, default=1.0)  # raison géométrique des parts d'aire de --positions, de la rivière à la crête ; 1, parts égales
     ap.add_argument("--lateral-scheme", default="sweep")  # "implicit" : toutes les positions de la zone saturée résolues ensemble (le balayage ne converge pas avec le nombre de positions au pas d'un jour)
     ap.add_argument("--topmodel-min-fill", type=float, default=1e-4)  # remplissage sous lequel la part saturée est prise à ce remplissage (logarithme de zéro)
+    ap.add_argument("--train-only", default="")  # noms de paramètres communs séparés par des virgules, par exemple log_aquifer_k,log_aquifer_porosity : eux seuls apprennent (étape 3 du plan de nuit du 2026-12-08, aquifère calé sur ses seules cibles)
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
     args = ap.parse_args()
     torch.set_num_threads(1)
@@ -534,8 +535,14 @@ def main():
     if args.freeze_routing:
         for p_ in (model.log_lag, model.lag_exponent, model.lake_lag):
             p_.requires_grad_(False)
+    if args.train_only:  # seuls ces paramètres communs apprennent ; tout le reste, MLP compris, garde sa valeur de départ
+        trainable = set(args.train_only.split(","))
+        unknown = trainable - {n for n, _ in model.named_parameters()}
+        assert not unknown, f"paramètres inconnus : {sorted(unknown)}"
+        for n, p_ in model.named_parameters():
+            p_.requires_grad_(n in trainable)
     globals_ = [p for n, p in model.named_parameters() if "." not in n and p.requires_grad]
-    nets = [p for n, p in model.named_parameters() if "." in n]
+    nets = [p for n, p in model.named_parameters() if "." in n and p.requires_grad]
     opt = torch.optim.Adam([{"params": globals_, "lr": args.lr}] + ([{"params": nets, "lr": args.lr_mlp}] if nets else []))
     print(f"{len(ids)} stations, {int(fit.sum())} à l'entraînement ; MLP : {sorted(mlps) or 'aucun'} ; {sum(p.numel() for p in model.parameters())} paramètres", flush=True)
     t_tr, t_spin = torch.tensor(train), torch.tensor(spin)
@@ -602,7 +609,7 @@ def main():
                     line["k_sol_permeable_m_s"] = float(pr.ks_shallow.median()) / 86400.0
                     line["decroissance_sol_permeable_m"] = float(pr.shallow_decay_m.median())
         log.append(line)
-        print(" | ".join(f"{k} {v:.4f}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()), flush=True)
+        print(" | ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()), flush=True)
         pd.DataFrame(log).to_csv(out_dir / "journal.csv", index=False)
 
 
