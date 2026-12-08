@@ -304,8 +304,8 @@ def signature_targets(D, train, to_m3s, folder, ids):
     return dict(to_m3s=t(to_m3s), low=t(low), high=t(high), dry=t(dry), tau_low=t(tau_low), tau_high=t(tau_high), has_rec=t(has_rec), well_drop=t(well_drop), has_well=t(has_well))
 
 
-def signature_terms(routed_mm, depth, sig, fit, well_reading="top"):
-    """Écarts absolus en logarithme, moyennés sur les stations entraînées : temps de vidange simulé contre observé aux bas et aux hauts débits, baisse de nappe simulée contre observée aux puits. `routed_mm` (T, S) en mm/j, `depth` (T, S, P) en m. `well_reading` : "top", nappe de la position de crête, qui dépend du nombre de positions (un demi-versant à 2, un huitième à 8) ; "mean", moyenne des positions, soit la nappe moyenne du versant pour des positions d'aires égales (--positions), indépendante de leur nombre."""
+def signature_terms(routed_mm, depth, sig, fit, well_reading="top", share=None):
+    """Écarts absolus en logarithme, moyennés sur les stations entraînées : temps de vidange simulé contre observé aux bas et aux hauts débits, baisse de nappe simulée contre observée aux puits. `routed_mm` (T, S) en mm/j, `depth` (T, S, P) en m. `well_reading` : "top", nappe de la position de crête, qui dépend du nombre de positions (un demi-versant à 2, un huitième à 8) ; "mean", nappe moyenne du versant, moyenne des positions pondérée par leur part de surface `share` (S, P), parts égales si absente, indépendante de leur nombre."""
     q = routed_mm
     x = torch.zeros_like(q)
     y = torch.zeros_like(q)
@@ -322,7 +322,10 @@ def signature_terms(routed_mm, depth, sig, fit, well_reading="top"):
         out["tau_" + name + "_sim_j"] = float(tau.detach().median())
     wells = sig["has_well"] & fit
     if bool(wells.any()):
-        d = depth.mean(-1) if well_reading == "mean" else depth[:, :, -1]
+        if well_reading == "mean":
+            d = depth.mean(-1) if share is None else (depth * share[None]).sum(-1)
+        else:
+            d = depth[:, :, -1]
         dd = torch.zeros_like(d)
         dd[1:-1] = (d[2:] - d[:-2]) / 2.0 * 1000.0
         drops = []
@@ -387,7 +390,7 @@ def main():
     ap.add_argument("--aquifer", default="")  # porosité de départ,conductivité de départ m/s,base (bedrock ou channel) de la zone saturée de Boussinesq, par exemple 0.02,3.6e-4,bedrock ; porosité et conductivité sont ensuite apprises
     ap.add_argument("--w-signatures", type=float, default=0.0)  # poids des signatures auxiliaires dans la perte : temps de vidange aux bas et hauts débits des jours secs, baisse de nappe des puits libres par jour sec
     ap.add_argument("--w-sig-terms", default="1,1,1")  # poids relatifs des trois signatures (vidange aux bas débits, vidange aux hauts débits, puits), pour les éprouver une à une
-    ap.add_argument("--well-reading", default="top", choices=["top", "mean"])  # nappe comparée aux puits : position de crête (dépend du nombre de positions) ou moyenne du versant (positions d'aires égales seulement)
+    ap.add_argument("--well-reading", default="top", choices=["top", "mean"])  # nappe comparée aux puits : position de crête (dépend du nombre de positions) ou moyenne du versant pondérée par les parts de surface
     ap.add_argument("--w-flow", type=float, default=1.0)  # poids de la perte sur le débit ; 0 pour demander si la structure atteint les signatures seules
     ap.add_argument("--init-lag", type=float, default=1.0)  # délai de départ du noyau de routage, jours pour un bassin de 100 km²
     ap.add_argument("--init-lake-lag", type=float, default=2.0)  # allongement de départ du délai par la fraction de lacs (avant softplus)
@@ -547,7 +550,7 @@ def main():
     opt = torch.optim.Adam([{"params": globals_, "lr": args.lr}] + ([{"params": nets, "lr": args.lr_mlp}] if nets else []))
     print(f"{len(ids)} stations, {int(fit.sum())} à l'entraînement ; MLP : {sorted(mlps) or 'aucun'} ; {sum(p.numel() for p in model.parameters())} paramètres", flush=True)
     t_tr, t_spin = torch.tensor(train), torch.tensor(spin)
-    assert args.well_reading == "top" or (args.positions and args.position_ratio == 1.0 and not args.hand), "--well-reading mean : positions d'aires égales seulement"
+    assert args.well_reading == "top" or args.hand or (args.positions and args.position_ratio == 1.0), "--well-reading mean : positions d'aires égales (--positions) ou parts mesurées (--hand)"
     sig = signature_targets(D, train, to_m3s.numpy(), Path(args.inputs).parent, ids) if args.w_signatures > 0 else None
     if sig is not None:
         print(f"signatures : {int(sig['has_rec'].sum())} stations à récession, {int(sig['has_well'].sum())} stations à puits", flush=True)
@@ -575,7 +578,7 @@ def main():
             line["perte_debit"] = float(flow_loss.detach())
             loss = args.w_flow * flow_loss
             if sig is not None:
-                terms = signature_terms(routed, out_tr["water_table_depth"], sig, fit, args.well_reading)
+                terms = signature_terms(routed, out_tr["water_table_depth"], sig, fit, args.well_reading, None if model.hand is None else model.hand["fraction"])
                 for k_, v_ in terms.items():
                     line[k_] = float(v_.detach()) if torch.is_tensor(v_) else v_
                 w_low, w_high, w_wells = (float(v) for v in args.w_sig_terms.split(","))
