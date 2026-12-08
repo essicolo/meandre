@@ -345,6 +345,9 @@ def main():
     ap.add_argument("--w-signatures", type=float, default=0.0)  # poids des signatures auxiliaires dans la perte : temps de vidange aux bas et hauts débits des jours secs, baisse de nappe des puits libres par jour sec
     ap.add_argument("--w-sig-terms", default="1,1,1")  # poids relatifs des trois signatures (vidange aux bas débits, vidange aux hauts débits, puits), pour les éprouver une à une
     ap.add_argument("--w-flow", type=float, default=1.0)  # poids de la perte sur le débit ; 0 pour demander si la structure atteint les signatures seules
+    ap.add_argument("--init-lag", type=float, default=1.0)  # délai de départ du noyau de routage, jours pour un bassin de 100 km²
+    ap.add_argument("--init-lake-lag", type=float, default=2.0)  # allongement de départ du délai par la fraction de lacs (avant softplus)
+    ap.add_argument("--freeze-routing", action="store_true")  # délai, exposant et lacs gardés à leur valeur de départ
     ap.add_argument("--grad-detail", action="store_true")  # norme du gradient de chaque paramètre au journal
     ap.add_argument("--kisch", action="store_true")  # profil de Kisch sous le flux du profil au lieu de l'équilibre hydrostatique
     ap.add_argument("--chunk-days", type=int, default=CHUNK_DAYS)  # longueur des tronçons recalculés au retour du gradient : la mémoire en dépend, pas le gradient
@@ -406,7 +409,12 @@ def main():
         model.log_anisotropy.fill_(math.log(args.init_anisotropy))
         model.log_macropore.fill_(math.log(args.init_macropore))
         model.log_rock_k.fill_(math.log(args.init_rock_k * 86400.0))
-    globals_ = [p for n, p in model.named_parameters() if "." not in n]
+        model.log_lag.fill_(math.log(args.init_lag))
+        model.lake_lag.fill_(args.init_lake_lag)
+    if args.freeze_routing:
+        for p_ in (model.log_lag, model.lag_exponent, model.lake_lag):
+            p_.requires_grad_(False)
+    globals_ = [p for n, p in model.named_parameters() if "." not in n and p.requires_grad]
     nets = [p for n, p in model.named_parameters() if "." in n]
     opt = torch.optim.Adam([{"params": globals_, "lr": args.lr}] + ([{"params": nets, "lr": args.lr_mlp}] if nets else []))
     print(f"{len(ids)} stations, {int(fit.sum())} à l'entraînement ; MLP : {sorted(mlps) or 'aucun'} ; {sum(p.numel() for p in model.parameters())} paramètres", flush=True)
