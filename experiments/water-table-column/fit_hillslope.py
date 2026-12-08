@@ -183,6 +183,23 @@ class BasinHillslope(nn.Module):
         return routed, out, state
 
 
+@torch.no_grad()
+def law_summary(model):
+    """Médiane sur les bassins de ce que valent les lois apprises, pour voir à chaque itération si un MLP bouge réellement."""
+    out = {}
+    depth = torch.tensor([0.5, 2.0], dtype=model.x.dtype)
+    sat = model.saturated_fraction_law()(depth[None, :].expand(model.x.shape[0], 2))
+    out["part_saturee_0_5m"], out["part_saturee_2m"] = float(sat[:, 0].median()), float(sat[:, 1].median())
+    suction = torch.tensor([10.0, 50.0], dtype=model.x.dtype)
+    law = model.stress_law()
+    st = law(suction[None, :].expand(model.x.shape[0], 2))
+    out["stress_10m"], out["stress_50m"] = float(st[:, 0].median()), float(st[:, 1].median())
+    if "hydraulic" in model.mlps:
+        h = torch.tanh(model.hydraulic(model.x))
+        out["mlp_ks_lateral_x"], out["mlp_alpha_x"] = float(torch.exp(h[:, 3] * math.log(30.0)).median()), float(torch.exp(h[:, 0] * math.log(5.0)).median())
+    return out
+
+
 def independent_folds(W, n_folds, seed=2026):
     share = (W > 0).float() @ (W > 0).float().T > 0
     n = W.shape[0]
@@ -292,6 +309,7 @@ def main():
             opt.step()
         line["secondes"] = time.time() - t0
         line.update({"anisotropie": float(torch.exp(model.log_anisotropy)), "macropores": float(torch.exp(model.log_macropore)), "decroissance": float(torch.exp(model.log_decay)), "echelle_saturee_m": float(torch.exp(model.log_sat_scale)), "kc": float(model.kc()), "delai_j": float(torch.exp(model.log_lag)), "exposant_delai": float(model.lag_exponent), "roc_k_m_s": float(torch.exp(model.log_rock_k)) / 86400.0, "roc_porosite": float(torch.exp(model.log_rock_porosity)), "stress_psi50_m": float(torch.exp(model.log_stress_psi50)), "stress_forme": float(torch.exp(model.log_stress_shape))})
+        line.update(law_summary(model))
         log.append(line)
         print(" | ".join(f"{k} {v:.4f}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()), flush=True)
         pd.DataFrame(log).to_csv(out_dir / "journal.csv", index=False)
