@@ -349,6 +349,56 @@ def signature_terms(routed_mm, depth, sig, fit, well_reading="top", share=None):
     return out
 
 
+def storm_targets(D, train, to_m3s, ids, min_rain=10.0, dry_before=2.0, min_events=3):
+    """Orages d'été observés sur la période d'entraînement, définition de l'analyse de la réponse aux orages : jour d'apport d'au moins `min_rain` mm, de juin à octobre, les trois jours précédents totalisant au plus `dry_before` mm ; pluie de l'épisode = apport des 7 jours ; part ruisselée = somme sur 7 jours du débit au-dessus de celui de la veille, rapportée à cette pluie. Chaque épisode tombe dans une case : classe de pluie (10-20, 20-35, 35-55, plus de 55 mm) croisée avec l'humidité préalable (débit observé de la veille sous ou au-dessus de sa médiane sur les épisodes de la station). Une case n'est gardée qu'avec au moins `min_events` épisodes. Rend les indices des épisodes et la part ruisselée observée moyenne de chaque case."""
+    dates = pd.DatetimeIndex(D["dates"])[train]
+    p = D["apport"][train].astype(float)
+    q = D["q_obs"][train] / to_m3s
+    n_t, n_s = q.shape
+    month = dates.month.to_numpy()
+    rows = []
+    for k in range(n_s):
+        for t in range(3, n_t - 7):
+            if month[t] < 6 or month[t] > 10 or not (p[t, k] >= min_rain) or p[t - 3:t, k].sum() > dry_before:
+                continue
+            if not np.isfinite(q[t - 1:t + 7, k]).all() or q[t - 1, k] <= 0:
+                continue
+            pw = p[t:t + 7, k].sum()
+            rows.append((k, t, pw, np.clip(q[t:t + 7, k] - q[t - 1, k], 0, None).sum() / pw, q[t - 1, k]))
+    ev = pd.DataFrame(rows, columns=["station", "t", "pw", "co", "wo"])
+    ev["rain_class"] = np.digitize(ev.pw, [20.0, 35.0, 55.0])
+    ev["wet"] = (ev.wo > ev.groupby("station").wo.transform("median")).astype(int)
+    ev["cell"] = ev.station * 8 + ev.rain_class * 2 + ev.wet
+    count = ev.groupby("cell").co.transform("size")
+    ev = ev[count >= min_events].reset_index(drop=True)
+    cells = np.sort(ev.cell.unique())
+    ev["cell_index"] = np.searchsorted(cells, ev.cell)
+    obs = ev.groupby("cell_index").co.mean().to_numpy()
+    t = lambda a, dt=None: torch.tensor(np.asarray(a), dtype=dt)
+    print(f"orages d'entraînement : {len(ev)} épisodes, {len(cells)} cases, {ev.station.nunique()} stations ; part ruisselée observée moyenne par classe de pluie " + " ".join(f"{v:.3f}" for v in ev.groupby("rain_class").co.mean()), flush=True)
+    return dict(station=t(ev.station.to_numpy(), torch.long), t=t(ev.t.to_numpy(), torch.long), pw=t(ev.pw.to_numpy()), cell=t(ev.cell_index.to_numpy(), torch.long), cell_station=t(cells // 8, torch.long), cell_class=t((cells % 8) // 2, torch.long), obs=t(obs))
+
+
+def storm_term(routed_mm, st, fit):
+    """Écart absolu en logarithme entre part ruisselée simulée et observée, moyennes par case (classe de pluie croisée avec l'humidité préalable), moyenné sur les cases des stations entraînées. La part simulée se calcule aux mêmes jours que l'observée. `routed_mm` (T, S) en mm/j."""
+    q = routed_mm
+    lag = torch.arange(8)
+    window = q[(st["t"][:, None] - 1 + lag[None, :]), st["station"][:, None]]
+    cs = torch.clamp(window[:, 1:] - window[:, :1], min=0.0).sum(1) / st["pw"].to(q.dtype)
+    n_cells = st["obs"].numel()
+    total = torch.zeros(n_cells, dtype=q.dtype).index_add(0, st["cell"], cs)
+    count = torch.zeros(n_cells, dtype=q.dtype).index_add(0, st["cell"], torch.ones_like(cs))
+    sim = total / count
+    keep = fit[st["cell_station"]]
+    gap = (torch.log(torch.clamp(sim, min=1e-5)) - torch.log(torch.clamp(st["obs"].to(q.dtype), min=1e-5))).abs()
+    out = {"sig_orages": gap[keep].mean()}
+    for c in range(4):
+        m = keep & (st["cell_class"] == c)
+        if bool(m.any()):
+            out[f"orages_rapport_c{c}"] = float(torch.exp((torch.log(torch.clamp(sim[m], min=1e-5)) - torch.log(torch.clamp(st["obs"][m].to(q.dtype), min=1e-5))).median()).detach())
+    return out
+
+
 def independent_folds(W, n_folds, seed=2026):
     share = (W > 0).float() @ (W > 0).float().T > 0
     n = W.shape[0]
@@ -402,6 +452,7 @@ def main():
     ap.add_argument("--root-kv-factor", type=float, default=1.0)  # facteur sur la conductivité verticale (matrice et macropores) qui vide la zone racinaire vers le profil ; 1, sol de surface de Cosby ; sous 1, till compacté sous les racines (1e-8 à 1e-6 m/s contre environ 3e-6 pour Cosby)
     ap.add_argument("--surface", default="")  # "épaisseur m,exposant b" d'un horizon de surface mince au-dessus de la zone racinaire, par exemple 0.05,8 ; vide, pas d'horizon
     ap.add_argument("--well-reading", default="top", choices=["top", "mean"])  # nappe comparée aux puits : position de crête (dépend du nombre de positions) ou moyenne du versant pondérée par les parts de surface
+    ap.add_argument("--w-storms", type=float, default=0.0)  # poids de la réponse observée aux orages d'été (part ruisselée par classe de pluie et humidité préalable, écart absolu en logarithme) dans la perte
     ap.add_argument("--w-flow", type=float, default=1.0)  # poids de la perte sur le débit ; 0 pour demander si la structure atteint les signatures seules
     ap.add_argument("--init-lag", type=float, default=1.0)  # délai de départ du noyau de routage, jours pour un bassin de 100 km²
     ap.add_argument("--init-lake-lag", type=float, default=2.0)  # allongement de départ du délai par la fraction de lacs (avant softplus)
@@ -568,6 +619,7 @@ def main():
     sig = signature_targets(D, train, to_m3s.numpy(), Path(args.inputs).parent, ids) if args.w_signatures > 0 else None
     if sig is not None:
         print(f"signatures : {int(sig['has_rec'].sum())} stations à récession, {int(sig['has_well'].sum())} stations à puits", flush=True)
+    storms = storm_targets(D, train, to_m3s.numpy(), ids) if args.w_storms > 0 else None
     log = []
     for it in range(args.iterations + 1):
         t0 = time.time()
@@ -597,6 +649,11 @@ def main():
                     line[k_] = float(v_.detach()) if torch.is_tensor(v_) else v_
                 w_low, w_high, w_wells = (float(v) for v in args.w_sig_terms.split(","))
                 loss = loss + args.w_signatures * (w_low * terms["sig_vidange_bas"] + w_high * terms["sig_vidange_haut"] + w_wells * terms["sig_puits"])
+            if storms is not None:
+                st_terms = storm_term(routed, storms, fit)
+                for k_, v_ in st_terms.items():
+                    line[k_] = float(v_.detach()) if torch.is_tensor(v_) else v_
+                loss = loss + args.w_storms * st_terms["sig_orages"]
             opt.zero_grad()
             loss.backward()
             line["perte_entrainement"] = float(loss.detach())
