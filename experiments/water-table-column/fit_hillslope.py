@@ -368,13 +368,42 @@ def signature_terms(routed_mm, depth, sig, fit, well_reading="top", share=None):
     return out
 
 
-def wet_prior_term(saturated, sig, mapped, fit, floor=0.005):
-    """Prior sur la part saturée de temps sec d'été : écart absolu en logarithme entre la part saturée moyenne des jours secs de juin à octobre et la part du bassin cartographiée en milieux humides et en eau libre, sur les stations entraînées où cette part dépasse `floor`. `saturated` (T, S)."""
+def wet_prior_term(saturated, sig, mapped, fit, floor=0.005, mode="level"):
+    """Prior sur la part saturée de temps sec d'été, tirée de la part du bassin cartographiée en milieux humides et en eau libre, sur les stations entraînées où cette part dépasse `floor`. `mode` "level" : écart absolu en logarithme entre la part saturée moyenne des jours secs de juin à octobre et la part cartographiée. `mode` "contrast" : un moins la corrélation, entre bassins, des logarithmes des deux parts ; un bassin plus humide sur la carte doit avoir plus d'aire saturée, sans que la valeur soit imposée. `saturated` (T, S)."""
     dry = sig["dry"].to(saturated.dtype)
     ok = fit & (mapped > floor) & (dry.sum(0) > 0)
-    sat = (saturated * dry).sum(0)[ok] / dry.sum(0)[ok]
-    gap = torch.log(torch.clamp(sat, min=1e-4)) - torch.log(mapped[ok])
-    return {"prior_humide": gap.abs().mean(), "part_saturee_seche_sur_cartographiee": float(torch.exp(gap.detach().median()))}
+    sat = torch.log(torch.clamp((saturated * dry).sum(0)[ok] / dry.sum(0)[ok], min=1e-4))
+    ref = torch.log(mapped[ok]).to(saturated.dtype)
+    gap = sat - ref
+    a, b = sat - sat.mean(), ref - ref.mean()
+    r = (a * b).sum() / torch.sqrt(torch.clamp((a * a).sum() * (b * b).sum(), min=1e-12))
+    term = gap.abs().mean() if mode == "level" else 1.0 - r
+    return {"prior_humide": term, "part_saturee_seche_sur_cartographiee": float(torch.exp(gap.detach().median())), "correlation_sature_carte": float(r.detach())}
+
+
+def well_series_targets(path, dates, train, ids, min_days=365):
+    """Profondeurs journalières observées des puits libres couplés à une station (build_wells.py), sur la période d'entraînement ; un couple n'est gardé qu'avec au moins `min_days` jours mesurés sur la période."""
+    z = np.load(path, allow_pickle=True)
+    assert (pd.DatetimeIndex(z["dates"]) == dates).all(), "dates des puits différentes de celles des entrées"
+    row = {s_: i for i, s_ in enumerate(ids)}
+    depth = z["depth_m"][train]
+    keep = [j for j, s_ in enumerate(z["stations"]) if str(s_) in row and np.isfinite(depth[:, j]).sum() >= min_days]
+    obs = torch.tensor(depth[:, keep].astype(np.float64))
+    print(f"puits en série : {len(keep)} couples puits-station d'au moins {min_days} jours mesurés sur la période", flush=True)
+    return dict(obs=obs, valid=torch.isfinite(obs), station=torch.tensor([row[str(z["stations"][j])] for j in keep], dtype=torch.long))
+
+
+def well_series_term(depth, share, ws, fit):
+    """Fluctuations de la nappe : un moins la corrélation entre la profondeur simulée, moyenne du versant pondérée par les parts de surface des positions, et la profondeur observée au puits, sur les jours mesurés ; les deux séries sont centrées-réduites, si bien que ni le niveau ni l'amplitude en mètres n'entrent, seulement le calendrier et la forme des montées et des baisses (un puits est un point du versant). Moyenne sur les couples des stations entraînées. `depth` (T, S, P), `share` (S, P)."""
+    sim = (depth * share[None]).sum(-1)[:, ws["station"]]
+    m = ws["valid"].to(sim.dtype)
+    n = m.sum(0)
+    obs = torch.where(ws["valid"], ws["obs"].to(sim.dtype), torch.zeros_like(sim))
+    a = (sim - (sim * m).sum(0) / n) * m
+    b = (obs - (obs * m).sum(0) / n) * m
+    r = (a * b).sum(0) / torch.sqrt(torch.clamp((a * a).sum(0) * (b * b).sum(0), min=1e-12))
+    use = fit[ws["station"]]
+    return {"sig_puits_forme": (1.0 - r[use]).mean(), "correlation_puits": float(r[use].detach().median()), "n_puits_forme": int(use.sum())}
 
 
 def storm_targets(D, train, to_m3s, ids, min_rain=10.0, dry_before=2.0, min_station_events=8):
@@ -485,6 +514,9 @@ def main():
     ap.add_argument("--root-kv-factor", type=float, default=1.0)  # facteur sur la conductivité verticale (matrice et macropores) qui vide la zone racinaire vers le profil ; 1, sol de surface de Cosby ; sous 1, till compacté sous les racines (1e-8 à 1e-6 m/s contre environ 3e-6 pour Cosby)
     ap.add_argument("--surface", default="")  # "épaisseur m,exposant b" d'un horizon de surface mince au-dessus de la zone racinaire, par exemple 0.05,8 ; vide, pas d'horizon
     ap.add_argument("--well-reading", default="top", choices=["top", "mean"])  # nappe comparée aux puits : position de crête (dépend du nombre de positions) ou moyenne du versant pondérée par les parts de surface
+    ap.add_argument("--wet-prior-mode", default="level", choices=["level", "contrast"])  # prior des milieux humides : écart en valeur, ou contraste entre bassins (corrélation des logarithmes)
+    ap.add_argument("--w-wells-shape", type=float, default=0.0)  # poids des fluctuations de la nappe aux puits, séries centrées-réduites (un moins la corrélation)
+    ap.add_argument("--wells-series", default="")  # <puits-series.npz> de build_wells.py, requis par --w-wells-shape
     ap.add_argument("--w-wet-prior", type=float, default=0.0)  # poids du prior sur la part saturée de temps sec d'été, tirée de la part cartographiée en milieux humides et en eau libre
     ap.add_argument("--w-storms", type=float, default=0.0)  # poids de la réponse observée aux orages d'été (part ruisselée par classe de pluie et humidité préalable, écart absolu en logarithme) dans la perte
     ap.add_argument("--w-flow", type=float, default=1.0)  # poids de la perte sur le débit ; 0 pour demander si la structure atteint les signatures seules
@@ -650,7 +682,8 @@ def main():
     print(f"{len(ids)} stations, {int(fit.sum())} à l'entraînement ; MLP : {sorted(mlps) or 'aucun'} ; {sum(p.numel() for p in model.parameters())} paramètres", flush=True)
     t_tr, t_spin = torch.tensor(train), torch.tensor(spin)
     assert args.well_reading == "top" or args.hand or (args.positions and args.position_ratio == 1.0), "--well-reading mean : positions d'aires égales (--positions) ou parts mesurées (--hand)"
-    sig = signature_targets(D, train, to_m3s.numpy(), Path(args.inputs).parent, ids) if args.w_signatures > 0 or args.w_wet_prior > 0 else None
+    sig = signature_targets(D, train, to_m3s.numpy(), Path(args.inputs).parent, ids) if args.w_signatures > 0 or args.w_wet_prior > 0 or args.w_wells_shape > 0 else None
+    well_series = well_series_targets(args.wells_series, dates, train, ids) if args.w_wells_shape > 0 else None
     mapped_wet = attrs["f_wetland"] + attrs["f_water"]
     if sig is not None:
         print(f"signatures : {int(sig['has_rec'].sum())} stations à récession, {int(sig['has_well'].sum())} stations à puits", flush=True)
@@ -685,10 +718,15 @@ def main():
                 w_low, w_high, w_wells, w_amp = (list(float(v) for v in args.w_sig_terms.split(",")) + [0.0])[:4]
                 loss = loss + args.w_signatures * (w_low * terms["sig_vidange_bas"] + w_high * terms["sig_vidange_haut"] + w_wells * terms["sig_puits"] + w_amp * terms["sig_amplitude"])
                 if args.w_wet_prior > 0:
-                    wet_terms = wet_prior_term(out_tr["saturated_fraction"], sig, mapped_wet, fit)
+                    wet_terms = wet_prior_term(out_tr["saturated_fraction"], sig, mapped_wet, fit, mode=args.wet_prior_mode)
                     for k_, v_ in wet_terms.items():
                         line[k_] = float(v_.detach()) if torch.is_tensor(v_) else v_
                     loss = loss + args.w_wet_prior * wet_terms["prior_humide"]
+                if well_series is not None:
+                    ws_terms = well_series_term(out_tr["water_table_depth"], model.params().fraction.detach(), well_series, fit)
+                    for k_, v_ in ws_terms.items():
+                        line[k_] = float(v_.detach()) if torch.is_tensor(v_) else v_
+                    loss = loss + args.w_wells_shape * ws_terms["sig_puits_forme"]
             if storms is not None:
                 st_terms = storm_term(routed, storms, fit)
                 for k_, v_ in st_terms.items():
