@@ -189,9 +189,17 @@ class Router:
         r = cfg["routing"]
         self.topo = build_operator_topo(graph, lagged=True, max_block=r["operator_block"])
         K = torch.tensor(g["reach_length_m"][nodes] / r["celerity_m_s"], dtype=torch.float64)
-        mc = MuskingumCunge(n_substeps=r["substeps"])
-        c01, c2 = mc.precompute_coefficients(K, torch.full_like(K, r["muskingum_x"]))
-        op = build_operator_state(self.topo, c01, c2, r["substeps"])
+        if r["scheme"] == "travel_time":
+            # réservoir linéaire journalier par tronçon : Q(t) = (1 − g) entrée(t) + g Q(t−1), g = tau / (1 + tau), retard moyen exactement tau = longueur / célérité, en jours ; une impulsion arrive à l'exutoire, en centre de masse, à la somme des temps de parcours
+            tau = K / SECONDS_PER_DAY
+            c2 = tau / (1.0 + tau)
+            c01, substeps = 1.0 - c2, 1
+        else:
+            # Muskingum à sous-pas d'entrée constante : sous K de quelques heures, retard journalier nul (réservoir sans translation)
+            mc = MuskingumCunge(n_substeps=r["substeps"])
+            c01, c2 = mc.precompute_coefficients(K, torch.full_like(K, r["muskingum_x"]))
+            substeps = r["substeps"]
+        op = build_operator_state(self.topo, c01, c2, substeps)
         self.alpha, self.gamma, self.beta = op.alpha.to(device), op.gamma.to(device), op.beta.to(device)
         self.W = [w.to(device) for w in op.W]
         t = self.topo

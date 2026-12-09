@@ -43,7 +43,8 @@ initial_gate_bias = [0.0, -3.0, -3.0, 1.0, -2.0, -2.0, 0.0]
 
 [routing]
 compile_step = true # pas journalier du routage compilé par torch.compile
-celerity_m_s = 1.0 # K = longueur du tronçon / célérité
+scheme = "travel_time" # muskingum : sous-pas à entrée constante, sans translation journalière ; travel_time : réservoir journalier par tronçon de retard moyen longueur / célérité (meandre, routing.scheme)
+celerity_m_s = 0.7 # temps de parcours = longueur du tronçon / célérité ; 0,7 m/s, valeur déclarée par meandre pour un entraînement depuis zéro (perte indistincte entre 0,5 et 1 m/s en passe avant)
 muskingum_x = 0.2
 substeps = 24
 operator_block = 4096
