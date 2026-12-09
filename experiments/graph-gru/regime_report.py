@@ -108,3 +108,16 @@ for col in ["kge", "volume", "crue_max_annuel", "crue_ecart_date_j", "etiage_q7m
 print(f"{p['val_start']} à {p['val_end']}, stations jamais vues des deux modèles ; rapports simulé sur observé (1 = juste), écart de date en jours (positif = simulé en retard)")
 print(pd.DataFrame(lines).to_string(index=False))
 t.to_csv(Path(args.series).with_name(Path(args.series).stem.replace("series", "regimes") + ".csv"), index=False)
+
+# Volume par mois, simulé sur observé aux mêmes jours mesurés, médiane des mêmes stations, sur toute la série enregistrée (la saisonnalité demande plus que trois ans)
+full_obs, full_g = z["q_obs"].astype(np.float64), z["q_sim"].astype(np.float64)
+full_m = d.month.to_numpy()
+sel = [ids.index(s_) for s_ in g.index]
+month_rows = []
+for k in range(1, 13):
+    m = full_m == k
+    ok = np.isfinite(full_obs[m][:, sel]) & np.isfinite(full_g[m][:, sel])
+    r = np.where(ok, full_g[m][:, sel], 0.0).sum(0) / np.maximum(np.where(ok, full_obs[m][:, sel], 0.0).sum(0), 1e-9)
+    month_rows.append({"mois": k, "volume_graphe_sur_observe": round(float(np.median(r[ok.sum(0) > 30])), 2)})
+print(f"Volume par mois, graphe, {str(d[0])[:10]} à {str(d[-1])[:10]}, médiane des {len(sel)} stations ci-dessus")
+print(pd.DataFrame(month_rows).to_string(index=False))
