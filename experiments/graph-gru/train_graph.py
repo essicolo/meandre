@@ -20,6 +20,8 @@ import polars as pl
 import torch
 from torch.utils.checkpoint import checkpoint
 
+torch._dynamo.config.cache_size_limit = 64  # un graphe compilé par structure de lot (nombre d'étages du routage)
+
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO))
@@ -199,24 +201,30 @@ class Router:
         self.lake_k = torch.tensor(np.where(rated, coef / area_m2, r["lake_k_default"]), dtype=torch.float32, device=device)  # Q = c h^k, k_lake = c / A (pilote)
         self.lake_beta = torch.tensor(np.where(rated & np.isfinite(expo), expo, r["lake_beta_default"]), dtype=torch.float32, device=device)
         self.n = n
+        self._step = torch.compile(route_day, dynamic=False) if r["compile_step"] else route_day
 
     def step(self, q_lat, q_prev, net_w, lake_s):
         """Un jour. Débits en m³/s, stock des lacs en m³. Rend le débit sortant de chaque tronçon et le stock des lacs en fin de jour."""
-        q = q_lat.new_zeros(self.n)
-        if self.lake_idx.numel():
-            depth = torch.clamp(lake_s, min=0.0) / self.lake_area_m2
-            release = self.lake_k * (depth + 1e-12) ** self.lake_beta * self.lake_area_m2
-            q = q.index_put((self.lake_idx,), torch.minimum(release, torch.clamp(lake_s, min=0.0) / SECONDS_PER_DAY))
-        for (ri, ksrc, kdst, nk), w in zip(self.stages, self.W):
-            if nk == 0:
-                continue
-            known = q_lat.new_zeros(nk).index_add(0, kdst, q[ksrc]) if ksrc.numel() else q_lat.new_zeros(nk)
-            rhs = self.alpha[ri] * (known + net_w[ri]) + self.gamma[ri] * q_prev[ri] + self.beta[ri] * q_lat[ri]
-            q = q.index_put((ri,), torch.relu(w @ rhs))  # un tronçon asséché par les prélèvements sort 0 (le pilote résout l'ensemble actif ; ici l'écart reste local)
-        if self.lake_idx.numel():
-            inflow = q_lat.new_zeros(self.lake_idx.numel()).index_add(0, self.lake_in_dst, q[self.lake_in_src]) if self.lake_in_src.numel() else q_lat.new_zeros(self.lake_idx.numel())
-            lake_s = torch.clamp(lake_s + (inflow + q_lat[self.lake_idx] + net_w[self.lake_idx] - q[self.lake_idx]) * SECONDS_PER_DAY, min=0.0)
-        return q, lake_s
+        return self._step(q_lat, q_prev, net_w, lake_s, self.stages, self.W, self.alpha, self.gamma, self.beta, self.lake_idx, self.lake_in_src, self.lake_in_dst, self.lake_area_m2, self.lake_k, self.lake_beta)
+
+
+def route_day(q_lat, q_prev, net_w, lake_s, stages, W, alpha, gamma, beta, lake_idx, lake_in_src, lake_in_dst, lake_area_m2, lake_k, lake_beta):
+    """Un jour de routage : lacs d'abord (sortie tirée du stock de la veille), puis les étages de l'opérateur de Muskingum, puis le bilan des lacs."""
+    q = torch.zeros_like(q_lat)
+    if lake_idx.numel():
+        depth = torch.clamp(lake_s, min=0.0) / lake_area_m2
+        release = lake_k * (depth + 1e-12) ** lake_beta * lake_area_m2
+        q = q.index_put((lake_idx,), torch.minimum(release, torch.clamp(lake_s, min=0.0) / SECONDS_PER_DAY))
+    for (ri, ksrc, kdst, nk), w in zip(stages, W):
+        if nk == 0:
+            continue
+        known = q_lat.new_zeros(nk).index_add(0, kdst, q[ksrc]) if ksrc.numel() else q_lat.new_zeros(nk)
+        rhs = alpha[ri] * (known + net_w[ri]) + gamma[ri] * q_prev[ri] + beta[ri] * q_lat[ri]
+        q = q.index_put((ri,), torch.relu(w @ rhs))  # un tronçon asséché par les prélèvements sort 0 (le pilote résout l'ensemble actif ; ici l'écart reste local)
+    if lake_idx.numel():
+        inflow = q_lat.new_zeros(lake_idx.numel()).index_add(0, lake_in_dst, q[lake_in_src]) if lake_in_src.numel() else q_lat.new_zeros(lake_idx.numel())
+        lake_s = torch.clamp(lake_s + (inflow + q_lat[lake_idx] + net_w[lake_idx] - q[lake_idx]) * SECONDS_PER_DAY, min=0.0)
+    return q, lake_s
 
 
 # ── Modèle ───────────────────────────────────────────────────────────────────
@@ -225,7 +233,7 @@ class GraphModel(torch.nn.Module):
     def __init__(self, cfg, n_forcing, n_static):
         super().__init__()
         c = cfg["cell"]
-        self.cell = GatedStores(GatedStoresConfig(n_forcing=n_forcing, n_static=n_static, hidden=c["hidden"], latent_dim=c["latent_dim"], static_hidden=c["static_hidden"], n_monotone=c["n_monotone"], root_capacity_mm=c["root_capacity_mm"], hillslope_capacity_mm=c["hillslope_capacity_mm"], hillslope_max_residence_days=c["hillslope_max_residence_days"], groundwater_exponent=cfg["_groundwater_exponent"], groundwater_storage_ref_mm=c["groundwater_storage_ref_mm"], groundwater_baseflow_ref_mm_day=c["groundwater_baseflow_ref_mm_day"], groundwater_rate_log_range=c["groundwater_rate_log_range"], capacity_log_range=c["capacity_log_range"], temperature_scale_c=c["temperature_scale_c"], groundwater_floor_mm=c["groundwater_floor_mm"], gate_chunk_days=c["gate_chunk_days"]))
+        self.cell = GatedStores(GatedStoresConfig(n_forcing=n_forcing, n_static=n_static, hidden=c["hidden"], latent_dim=c["latent_dim"], static_hidden=c["static_hidden"], n_monotone=c["n_monotone"], root_capacity_mm=c["root_capacity_mm"], hillslope_capacity_mm=c["hillslope_capacity_mm"], hillslope_max_residence_days=c["hillslope_max_residence_days"], groundwater_exponent=cfg["_groundwater_exponent"], groundwater_storage_ref_mm=c["groundwater_storage_ref_mm"], groundwater_baseflow_ref_mm_day=c["groundwater_baseflow_ref_mm_day"], groundwater_rate_log_range=c["groundwater_rate_log_range"], capacity_log_range=c["capacity_log_range"], temperature_scale_c=c["temperature_scale_c"], groundwater_floor_mm=c["groundwater_floor_mm"], gate_chunk_days=c["gate_chunk_days"], compile_step=c["compile_step"]))
         with torch.no_grad():
             self.cell.gate_head.bias.copy_(torch.tensor(c["initial_gate_bias"]))
 
@@ -505,10 +513,12 @@ def main():
     batch_cache = {}
     history = []
     n_batches_done = 0
+    train_batches = make_batches(D, cfg["training"]["max_batch_nodes"], rng, train_only=True)  # lots fixes, ordre tiré à chaque époque : un graphe compilé par lot
     for epoch in range(epochs + 1):
         if epoch > 0:
             model.train()
-            for bi, group_ids in enumerate(make_batches(D, cfg["training"]["max_batch_nodes"], rng, train_only=True)):
+            for bi, bk in enumerate(rng.permutation(len(train_batches))):
+                group_ids = train_batches[bk]
                 t0 = time.time()
                 key = tuple(sorted(group_ids))
                 b = Batch(cfg, D, group_ids, dev, norm)

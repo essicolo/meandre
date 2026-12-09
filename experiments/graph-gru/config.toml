@@ -36,10 +36,12 @@ temperature_scale_c = 5.0
 min_land_share = 0.05 # part de terre minimale d'un tronçon pour ramener le pompage à la surface de terre
 groundwater_floor_mm = 1e-3 # plancher du stock dans la puissance n-1 de la loi de vidange, pour un gradient fini quand le pompage vide la nappe
 gate_chunk_days = 365 # jours par point de contrôle du gradient, pour la GRU et la boucle des stocks et du routage
+compile_step = true # pas journalier de la cellule compilé par torch.compile (opérations fusionnées, mêmes calculs)
 # Biais de départ des portes (neige, fonte, ruissellement, évapotranspiration, percolation, vidange du versant, part hypodermique)
 initial_gate_bias = [0.0, -3.0, -3.0, 1.0, -2.0, -2.0, 0.0]
 
 [routing]
+compile_step = true # pas journalier du routage compilé par torch.compile
 celerity_m_s = 1.0 # K = longueur du tronçon / célérité
 muskingum_x = 0.2
 substeps = 24

@@ -46,6 +46,7 @@ class GatedStoresConfig:
     temperature_scale_c: float  # échelle de la température dans les portes de neige
     groundwater_floor_mm: float = 1e-3  # plancher du stock dans la puissance de la loi de vidange, mm
     gate_chunk_days: int = 365  # la GRU se calcule par tranches de cette longueur, recalculées au retour du gradient
+    compile_step: bool = False  # pas journalier compilé par torch.compile : mêmes calculs, opérations fusionnées
 
 
 @dataclass
@@ -57,6 +58,43 @@ class StaticLaws:
     slope: torch.Tensor  # (N, 4, J) pentes positives
     knot: torch.Tensor  # (N, 4, J) seuils
     groundwater_rate: torch.Tensor  # (N,) c de dS/dt = −c S^n, mm^(1−n)/j
+
+
+def groundwater_step(storage, rate, n: float, floor_mm: float):
+    """Stock de la nappe après un jour de vidange dS/dt = −c S^n, solution exacte."""
+    if n == 1.0:
+        return storage * torch.exp(-rate)
+    s = torch.clamp(storage, min=0.0)
+    s_power = torch.clamp(s, min=floor_mm) ** (n - 1.0)  # S^(n-1) a une dérivée infinie en 0 quand n < 2 : plancher sous lequel le gradient de la puissance s'annule
+    return s * (1.0 + (n - 1.0) * rate * s_power) ** (-1.0 / (n - 1.0))
+
+
+def day_step(snow, root, hill, ground, f_snow, f_melt, split, g_store, precip, etp, pumping, gate_capacity, weight, slope, knot, rate, floor: float, n: float, floor_mm: float):
+    """Un jour de la cellule. Rend les quatre stocks en fin de jour et les flux (8, N) dans l'ordre de FLUXES."""
+    snowfall = f_snow * precip
+    snow = snow + snowfall
+    melt = f_melt * snow
+    snow = snow - melt
+    inflow = precip - snowfall + melt
+    fill = torch.stack([root, root, root, hill], dim=-1) / gate_capacity
+    f = torch.sigmoid(g_store + (weight * torch.sigmoid(slope * (fill[..., None] - knot))).sum(-1))
+    q_fast = f[:, 0] * inflow
+    root = root + inflow - q_fast
+    etr = torch.minimum(etp * f[:, 1], root)
+    root = root - etr
+    perc = f[:, 2] * root
+    root = root - perc
+    hill = hill + perc
+    drain = (floor + (1.0 - floor) * f[:, 3]) * hill
+    hill = hill - drain
+    interflow = split * drain
+    recharge = drain - interflow
+    ground = ground + recharge
+    taken = torch.minimum(pumping, ground)
+    ground = ground - taken
+    left = groundwater_step(ground, rate, n, floor_mm)
+    base = ground - left
+    return snow, root, hill, left, torch.stack([q_fast, interflow, base, etr, recharge, taken, melt, snowfall])
 
 
 class GatedStores(nn.Module):
@@ -71,6 +109,7 @@ class GatedStores(nn.Module):
         self.snowfall_slope_raw = nn.Parameter(torch.zeros(()))
         self.melt_slope_raw = nn.Parameter(torch.zeros(()))
         self.log_groundwater_rate = nn.Parameter(torch.zeros(()))
+        self._day = torch.compile(day_step, dynamic=True) if c.compile_step else day_step
 
     def static_laws(self, static: torch.Tensor) -> StaticLaws:
         c = self.config
@@ -112,12 +151,7 @@ class GatedStores(nn.Module):
 
     def groundwater_step(self, storage: torch.Tensor, rate: torch.Tensor) -> torch.Tensor:
         """Stock de la nappe après un jour de vidange dS/dt = −c S^n, solution exacte."""
-        n = self.config.groundwater_exponent
-        if n == 1.0:
-            return storage * torch.exp(-rate)
-        s = torch.clamp(storage, min=0.0)
-        s_power = torch.clamp(s, min=self.config.groundwater_floor_mm) ** (n - 1.0)  # S^(n-1) a une dérivée infinie en 0 quand n < 2 : plancher sous lequel le gradient de la puissance s'annule
-        return s * (1.0 + (n - 1.0) * rate * s_power) ** (-1.0 / (n - 1.0))
+        return groundwater_step(storage, rate, self.config.groundwater_exponent, self.config.groundwater_floor_mm)
 
     def run(self, state: torch.Tensor, precip: torch.Tensor, temp: torch.Tensor, etp: torch.Tensor, gates: torch.Tensor, laws: StaticLaws, pumping: torch.Tensor, keep_states: bool = False):
         """Simule les jours de `precip` (T, N), mm/j. `gates` (T, N, 7) de `gate_terms`, `pumping` (T, N) en mm/j. Rend les flux en mm/j, (T, N), et l'état final (N, 4)."""
@@ -130,38 +164,15 @@ class GatedStores(nn.Module):
         floor = 1.0 / c.hillslope_max_residence_days
         gate_capacity = laws.capacity[:, [0, 0, 0, 1]]  # ruissellement, évapotranspiration et percolation lisent la zone racinaire, la vidange le versant
         snow, root, hill, ground = state.unbind(-1)
-        series = {k: [] for k in FLUXES}
-        stores = []
+        rate = laws.groundwater_rate
+        fluxes, stores = [], []
         for day in range(precip.shape[0]):
-            snowfall = f_snow_all[day] * precip[day]
-            snow = snow + snowfall
-            melt = f_melt_all[day] * snow
-            snow = snow - melt
-            inflow = precip[day] - snowfall + melt
-            fill = torch.stack([root, root, root, hill], dim=-1) / gate_capacity
-            f = torch.sigmoid(g_store_all[day] + (laws.weight * torch.sigmoid(laws.slope * (fill[..., None] - laws.knot))).sum(-1))
-            q_fast = f[:, 0] * inflow
-            root = root + inflow - q_fast
-            etr = torch.minimum(etp[day] * f[:, 1], root)
-            root = root - etr
-            perc = f[:, 2] * root
-            root = root - perc
-            hill = hill + perc
-            drain = (floor + (1.0 - floor) * f[:, 3]) * hill
-            hill = hill - drain
-            interflow = split_all[day] * drain
-            recharge = drain - interflow
-            ground = ground + recharge
-            taken = torch.minimum(pumping[day], ground)
-            ground = ground - taken
-            left = self.groundwater_step(ground, laws.groundwater_rate)
-            base = ground - left
-            ground = left
-            for k, v in zip(FLUXES, (q_fast, interflow, base, etr, recharge, taken, melt, snowfall)):
-                series[k].append(v)
+            snow, root, hill, ground, flux = self._day(snow, root, hill, ground, f_snow_all[day], f_melt_all[day], split_all[day], g_store_all[day], precip[day], etp[day], pumping[day], gate_capacity, laws.weight, laws.slope, laws.knot, rate, floor, c.groundwater_exponent, c.groundwater_floor_mm)
+            fluxes.append(flux)
             if keep_states:
                 stores.append(torch.stack([snow, root, hill, ground], dim=-1))
-        out = {k: torch.stack(v) for k, v in series.items()}
+        stacked = torch.stack(fluxes)
+        out = {k: stacked[:, i] for i, k in enumerate(FLUXES)}
         if keep_states:
             out["storage"] = torch.stack(stores)
         return out, torch.stack([snow, root, hill, ground], dim=-1)
