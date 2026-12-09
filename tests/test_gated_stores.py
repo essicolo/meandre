@@ -150,3 +150,22 @@ def test_compiled_step_matches_eager():
         results.append((torch.cat([out[k].flatten() for k in out]).detach(), torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None])))
     for a, b in zip(results[0], results[1]):
         assert torch.allclose(a, b, rtol=1e-4, atol=1e-6)
+
+
+def test_split_reading_hillslope_closes_balance_and_rises_with_fill(case):
+    _, precip, temp, etp, gates, _ = case
+    torch.manual_seed(5)
+    model = GatedStores(dataclasses.replace(CONFIG, split_reads_hillslope=True)).double()
+    for p in model.parameters():
+        torch.nn.init.normal_(p, std=0.5)
+    static = torch.randn(NODES, CONFIG.n_static)
+    with torch.no_grad():
+        laws = model.static_laws(static)
+        out, end = model.run(model.initial_state(NODES, dtype=precip.dtype), precip, temp, etp, gates, laws, torch.zeros_like(precip), keep_states=True)
+    left = out["q_fast"] + out["q_interflow"] + out["q_base"] + out["etr"] + out["pumping_taken"]
+    residual = precip.sum(0) - left.sum(0) - end.sum(-1)
+    assert float(residual.abs().max()) < 1e-8 * float(precip.sum(0).max())
+    # la porte de partage croît avec le remplissage du versant : à terme récurrent égal, un versant plus plein envoie une plus grande part en écoulement hypodermique
+    fill = torch.linspace(0.0, 1.0, 11, dtype=torch.float64)
+    h = (laws.weight[:, 4, None, :] * torch.sigmoid(laws.slope[:, 4, None, :] * (fill[None, :, None] - laws.knot[:, 4, None, :]))).sum(-1)
+    assert bool((h.diff(dim=-1) >= 0.0).all())

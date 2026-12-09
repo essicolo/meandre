@@ -47,6 +47,7 @@ class GatedStoresConfig:
     groundwater_floor_mm: float = 1e-3  # plancher du stock dans la puissance de la loi de vidange, mm
     gate_chunk_days: int = 365  # la GRU se calcule par tranches de cette longueur, recalculées au retour du gradient
     compile_step: bool = False  # pas journalier compilé par torch.compile : mêmes calculs, opérations fusionnées
+    split_reads_hillslope: bool = False  # le partage entre écoulement hypodermique et recharge lit le remplissage du versant (porte croissante), au lieu du seul réseau récurrent
 
 
 @dataclass
@@ -76,7 +77,8 @@ def day_step(snow, root, hill, ground, f_snow, f_melt, split, g_store, precip, e
     melt = f_melt * snow
     snow = snow - melt
     inflow = precip - snowfall + melt
-    fill = torch.stack([root, root, root, hill], dim=-1) / gate_capacity
+    n_root = 3  # ruissellement, évapotranspiration et percolation lisent la zone racinaire ; les portes suivantes lisent le versant
+    fill = torch.cat([root[:, None].expand(-1, n_root), hill[:, None].expand(-1, g_store.shape[-1] - n_root)], dim=-1) / gate_capacity
     f = torch.sigmoid(g_store + (weight * torch.sigmoid(slope * (fill[..., None] - knot))).sum(-1))
     q_fast = f[:, 0] * inflow
     root = root + inflow - q_fast
@@ -87,7 +89,7 @@ def day_step(snow, root, hill, ground, f_snow, f_melt, split, g_store, precip, e
     hill = hill + perc
     drain = (floor + (1.0 - floor) * f[:, 3]) * hill
     hill = hill - drain
-    interflow = split * drain
+    interflow = (f[:, 4] if split is None else split) * drain  # avec la porte de partage à remplissage, un versant bas envoie son eau à la nappe
     recharge = drain - interflow
     ground = ground + recharge
     taken = torch.minimum(pumping, ground)
@@ -103,7 +105,8 @@ class GatedStores(nn.Module):
         self.config = config
         c = config
         self.encoder = nn.Sequential(nn.Linear(c.n_static, c.static_hidden), nn.SiLU(), nn.Linear(c.static_hidden, c.latent_dim))
-        self.static_head = nn.Linear(c.latent_dim, 3 + 3 * len(STORE_GATES) * c.n_monotone)
+        self.store_gates = STORE_GATES + ("split",) if c.split_reads_hillslope else STORE_GATES
+        self.static_head = nn.Linear(c.latent_dim, 3 + 3 * len(self.store_gates) * c.n_monotone)
         self.recurrent = nn.GRU(c.n_forcing + c.latent_dim, c.hidden)
         self.gate_head = nn.Linear(c.hidden, len(RECURRENT_GATES))
         self.snowfall_slope_raw = nn.Parameter(torch.zeros(()))
@@ -115,8 +118,8 @@ class GatedStores(nn.Module):
         c = self.config
         latent = self.encoder(static)
         raw = self.static_head(latent)
-        shape = (static.shape[0], len(STORE_GATES), c.n_monotone)
-        j = len(STORE_GATES) * c.n_monotone
+        shape = (static.shape[0], len(self.store_gates), c.n_monotone)
+        j = len(self.store_gates) * c.n_monotone
         reference = torch.tensor([c.root_capacity_mm, c.hillslope_capacity_mm], dtype=raw.dtype, device=raw.device)
         capacity = reference * torch.exp(c.capacity_log_range * torch.tanh(raw[:, :2]))
         rate_ref = c.groundwater_baseflow_ref_mm_day / c.groundwater_storage_ref_mm ** c.groundwater_exponent
@@ -159,10 +162,11 @@ class GatedStores(nn.Module):
         t_scaled = temp / c.temperature_scale_c
         f_snow_all = torch.sigmoid(gates[..., 0] - nn.functional.softplus(self.snowfall_slope_raw) * t_scaled)
         f_melt_all = torch.sigmoid(gates[..., 1] + nn.functional.softplus(self.melt_slope_raw) * t_scaled)
-        split_all = torch.sigmoid(gates[..., 6])
-        g_store_all = gates[..., 2:6]
+        n_store = len(self.store_gates)
+        split_all = [None] * gates.shape[0] if c.split_reads_hillslope else torch.sigmoid(gates[..., 6])
+        g_store_all = gates[..., 2:2 + n_store]
         floor = 1.0 / c.hillslope_max_residence_days
-        gate_capacity = laws.capacity[:, [0, 0, 0, 1]]  # ruissellement, évapotranspiration et percolation lisent la zone racinaire, la vidange le versant
+        gate_capacity = laws.capacity[:, [0, 0, 0] + [1] * (n_store - 3)]  # ruissellement, évapotranspiration et percolation lisent la zone racinaire ; la vidange et le partage du versant, le versant
         snow, root, hill, ground = state.unbind(-1)
         rate = laws.groundwater_rate
         fluxes, stores = [], []

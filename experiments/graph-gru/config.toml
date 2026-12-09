@@ -37,6 +37,7 @@ min_land_share = 0.05 # part de terre minimale d'un tronçon pour ramener le pom
 groundwater_floor_mm = 1e-3 # plancher du stock dans la puissance n-1 de la loi de vidange, pour un gradient fini quand le pompage vide la nappe
 gate_chunk_days = 365 # jours par point de contrôle du gradient, pour la GRU et la boucle des stocks et du routage
 compile_step = true # pas journalier de la cellule compilé par torch.compile (opérations fusionnées, mêmes calculs)
+split_reads_hillslope = false # le partage entre écoulement hypodermique et recharge lit le remplissage du versant : un versant bas envoie son eau à la nappe
 # Biais de départ des portes (neige, fonte, ruissellement, évapotranspiration, percolation, vidange du versant, part hypodermique)
 initial_gate_bias = [0.0, -3.0, -3.0, 1.0, -2.0, -2.0, 0.0]
 
