@@ -393,72 +393,27 @@ def well_series_targets(path, dates, train, ids, min_days=365):
     return dict(obs=obs, valid=torch.isfinite(obs), station=torch.tensor([row[str(z["stations"][j])] for j in keep], dtype=torch.long))
 
 
-def well_series_term(depth, share, ws, fit):
-    """Fluctuations de la nappe : un moins la corrélation entre la profondeur simulée, moyenne du versant pondérée par les parts de surface des positions, et la profondeur observée au puits, sur les jours mesurés ; les deux séries sont centrées-réduites, si bien que ni le niveau ni l'amplitude en mètres n'entrent, seulement le calendrier et la forme des montées et des baisses (un puits est un point du versant). Moyenne sur les couples des stations entraînées. `depth` (T, S, P), `share` (S, P)."""
+def well_series_term(depth, share, ws, fit, lag=7):
+    """Fluctuations de la nappe aux puits, séries centrées-réduites : la profondeur simulée, moyenne du versant pondérée par les parts de surface des positions, et la profondeur observée au puits sont chacune ramenées à moyenne nulle et écart-type un sur les jours mesurés, si bien que ni le niveau ni l'amplitude en mètres n'entrent (un puits est un point du versant). Le terme compare leurs variations sur `lag` jours : moyenne de l'écart absolu entre variation simulée et observée, rapportée à la variation observée absolue moyenne. La série entière est dominée par le cycle saisonnier, que tout calage rend (corrélation de 0,49 à 0,55 pour cinq calages très différents, mesuré le 2026-12-08) ; les variations sur une semaine portent les montées après recharge et les baisses de temps sec, à l'échelle de l'amplitude saisonnière. Moyenne sur les couples des stations entraînées. `depth` (T, S, P), `share` (S, P)."""
     sim = (depth * share[None]).sum(-1)[:, ws["station"]]
-    m = ws["valid"].to(sim.dtype)
+    valid = ws["valid"]
+    m = valid.to(sim.dtype)
     n = m.sum(0)
-    obs = torch.where(ws["valid"], ws["obs"].to(sim.dtype), torch.zeros_like(sim))
-    a = (sim - (sim * m).sum(0) / n) * m
-    b = (obs - (obs * m).sum(0) / n) * m
-    r = (a * b).sum(0) / torch.sqrt(torch.clamp((a * a).sum(0) * (b * b).sum(0), min=1e-12))
-    use = fit[ws["station"]]
-    return {"sig_puits_forme": (1.0 - r[use]).mean(), "correlation_puits": float(r[use].detach().median()), "n_puits_forme": int(use.sum())}
+    obs = torch.where(valid, ws["obs"].to(sim.dtype), torch.zeros_like(sim))
 
+    def standardize(x):
+        c = (x - (x * m).sum(0) / n) * m
+        return c / torch.sqrt(torch.clamp((c * c).sum(0) / n, min=1e-12))
 
-def storm_targets(D, train, to_m3s, ids, min_rain=10.0, dry_before=2.0, min_station_events=8):
-    """Orages d'été observés sur la période donnée, définition de l'analyse de la réponse aux orages : jour d'apport d'au moins `min_rain` mm, de juin à octobre, les trois jours précédents totalisant au plus `dry_before` mm ; pluie de l'épisode = apport des 7 jours ; part ruisselée = somme sur 7 jours du débit au-dessus de celui de la veille, rapportée à cette pluie. Chaque épisode porte sa classe de pluie (10-20, 20-35, 35-55, plus de 55 mm) et son humidité préalable (débit observé de la veille sous ou au-dessus de sa médiane sur les épisodes de la station). Une station entre dans le terme par station avec au moins `min_station_events` épisodes."""
-    dates = pd.DatetimeIndex(D["dates"])[train]
-    p = D["apport"][train].astype(float)
-    q = D["q_obs"][train] / to_m3s
-    n_t, n_s = q.shape
-    month = dates.month.to_numpy()
-    rows = []
-    for k in range(n_s):
-        for t in range(3, n_t - 7):
-            if month[t] < 6 or month[t] > 10 or not (p[t, k] >= min_rain) or p[t - 3:t, k].sum() > dry_before:
-                continue
-            if not np.isfinite(q[t - 1:t + 7, k]).all() or q[t - 1, k] <= 0:
-                continue
-            pw = p[t:t + 7, k].sum()
-            rows.append((k, t, pw, np.clip(q[t:t + 7, k] - q[t - 1, k], 0, None).sum() / pw, q[t - 1, k]))
-    ev = pd.DataFrame(rows, columns=["station", "t", "pw", "co", "wo"])
-    ev["rain_class"] = np.digitize(ev.pw, [20.0, 35.0, 55.0])
-    ev["wet"] = (ev.wo > ev.groupby("station").wo.transform("median")).astype(int)
-    count = ev.groupby("station").co.size()
-    by_station = torch.zeros(n_s, dtype=torch.bool)
-    by_station[torch.tensor(count[count >= min_station_events].index.to_numpy(), dtype=torch.long)] = True
-    t = lambda a, dt=None: torch.tensor(np.asarray(a), dtype=dt)
-    print(f"orages : {len(ev)} épisodes, {ev.station.nunique()} stations, dont {int(by_station.sum())} avec au moins {min_station_events} épisodes ; part ruisselée observée médiane par classe de pluie " + " ".join(f"{v:.3f}" for v in ev.groupby("rain_class").co.median()), flush=True)
-    return dict(station=t(ev.station.to_numpy(), torch.long), t=t(ev.t.to_numpy(), torch.long), pw=t(ev.pw.to_numpy()), co=t(ev.co.to_numpy()), pool=t((ev.rain_class * 2 + ev.wet).to_numpy(), torch.long), by_station=by_station, n_stations=n_s)
-
-
-def storm_term(routed_mm, st, fit, floor=1e-3):
-    """Réponse aux orages simulée contre observée, aux mêmes jours, sur les stations entraînées. Par épisode, écart des logarithmes des parts ruisselées simulée et observée, toutes deux relevées à `floor` (une réponse sous un millième de la pluie n'est pas mesurable). La moyenne de ces écarts est le logarithme du rapport des moyennes géométriques, que ne dominent pas les quelques épisodes où le débit observé dépasse la pluie du bassin (orage manqué par le forçage : part observée de 2,2 et 2,4 en 2002 et 2003). Deux termes, valeur absolue de cette moyenne, à parts égales : (1) sur chacune des huit cases régionales, classe de pluie croisée avec l'humidité préalable, qui portent la forme de la réponse ; (2) sur chaque station d'au moins huit épisodes, qui porte son niveau d'un bassin à l'autre. `routed_mm` (T, S) en mm/j."""
-    q = routed_mm
-    lag = torch.arange(8)
-    window = q[(st["t"][:, None] - 1 + lag[None, :]), st["station"][:, None]]
-    cs = torch.clamp(window[:, 1:] - window[:, :1], min=0.0).sum(1) / st["pw"].to(q.dtype)
-    gap = torch.log(torch.clamp(cs, min=floor)) - torch.log(torch.clamp(st["co"].to(q.dtype), min=floor))
-    use = fit[st["station"]].to(q.dtype)
-
-    def mean_gap(index, size):
-        total = torch.zeros(size, dtype=q.dtype).index_add(0, index, gap * use)
-        n = torch.zeros(size, dtype=q.dtype).index_add(0, index, use)
-        return total / torch.clamp(n, min=1.0), n
-
-    cell, n_cell = mean_gap(st["pool"], 8)
-    regional = cell[n_cell >= 8].abs()
-    by_station, _ = mean_gap(st["station"], st["n_stations"])
-    station = by_station[fit & st["by_station"]].abs()
-    out = {"sig_orages": 0.5 * (regional.mean() + station.mean()), "orages_ecart_regional": float(regional.mean().detach()), "orages_ecart_station": float(station.mean().detach())}
-    by_class, n_class = mean_gap(st["pool"] // 2, 4)
-    for c in range(4):
-        if float(n_class[c]) > 0:
-            out[f"orages_rapport_c{c}"] = float(torch.exp(by_class[c]).detach())
-    by_wet, _ = mean_gap(st["pool"] % 2, 2)
-    out["orages_rapport_sec"], out["orages_rapport_humide"] = float(torch.exp(by_wet[0]).detach()), float(torch.exp(by_wet[1]).detach())
-    return out
+    zs, zo = standardize(sim), standardize(obs)
+    r = (zs * zo).sum(0) / n
+    pair = (valid[lag:] & valid[:-lag]).to(sim.dtype)
+    ds, do = (zs[lag:] - zs[:-lag]) * pair, (zo[lag:] - zo[:-lag]) * pair
+    gap = (ds - do).abs().sum(0) / torch.clamp(do.abs().sum(0), min=1e-9)
+    flash = torch.sqrt(torch.clamp((ds * ds).sum(0), min=1e-12) / torch.clamp((do * do).sum(0), min=1e-12))
+    r_d = (ds * do).sum(0) / torch.sqrt(torch.clamp((ds * ds).sum(0) * (do * do).sum(0), min=1e-12))
+    use = fit[ws["station"]] & (pair.sum(0) > 100)
+    return {"sig_puits_forme": gap[use].mean(), "correlation_puits": float(r[use].detach().median()), "puits_variations_sim_sur_obs": float(flash[use].detach().median()), "correlation_variations_puits": float(r_d[use].detach().median()), "n_puits_forme": int(use.sum())}
 
 
 def independent_folds(W, n_folds, seed=2026):
@@ -515,7 +470,7 @@ def main():
     ap.add_argument("--surface", default="")  # "épaisseur m,exposant b" d'un horizon de surface mince au-dessus de la zone racinaire, par exemple 0.05,8 ; vide, pas d'horizon
     ap.add_argument("--well-reading", default="top", choices=["top", "mean"])  # nappe comparée aux puits : position de crête (dépend du nombre de positions) ou moyenne du versant pondérée par les parts de surface
     ap.add_argument("--wet-prior-mode", default="level", choices=["level", "contrast"])  # prior des milieux humides : écart en valeur, ou contraste entre bassins (corrélation des logarithmes)
-    ap.add_argument("--w-wells-shape", type=float, default=0.0)  # poids des fluctuations de la nappe aux puits, séries centrées-réduites (un moins la corrélation)
+    ap.add_argument("--w-wells-shape", type=float, default=0.0)  # poids des fluctuations de la nappe aux puits, séries centrées-réduites (écart des variations sur 7 jours)
     ap.add_argument("--wells-series", default="")  # <puits-series.npz> de build_wells.py, requis par --w-wells-shape
     ap.add_argument("--w-wet-prior", type=float, default=0.0)  # poids du prior sur la part saturée de temps sec d'été, tirée de la part cartographiée en milieux humides et en eau libre
     ap.add_argument("--w-storms", type=float, default=0.0)  # poids de la réponse observée aux orages d'été (part ruisselée par classe de pluie et humidité préalable, écart absolu en logarithme) dans la perte
