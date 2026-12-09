@@ -74,3 +74,4 @@ out = pd.DataFrame(rows)
 print(f"pli {args.fold}, époque {args.epoch}, {p['val_start']} à {p['val_end']} : {int(ok.sum())} stations jamais vues des deux modèles (écartées du pli : {int(tab_m['ecartee'].sum())}, dont écartées d'un pli du GRU : {int(held.sum())}) ; perte du banc, moyenne des stations, plus bas = meilleur")
 print(out.to_string(index=False))
 out.to_csv(Path(args.run) / f"temoin-e{args.epoch:02d}.csv", index=False)
+pd.concat([m.add_prefix("graphe_"), t.add_prefix("gru_")], axis=1).to_csv(Path(args.run) / f"temoin-stations-e{args.epoch:02d}.csv")  # par station, pour regrouper les plis
