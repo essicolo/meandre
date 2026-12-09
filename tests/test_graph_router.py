@@ -74,3 +74,20 @@ def test_open_water_store_closes_balance_and_delays_rain():
     _, first = tg.open_water_day(w0, torch.full((n,), 20.0, dtype=torch.float64), torch.zeros(n, dtype=torch.float64), keep, is_lake)
     assert float(first[0]) < 0.1 * 20.0
     assert abs(float(first[4]) - 20.0) < 1e-12
+
+
+def test_band_penalty_is_zero_inside_and_grows_outside():
+    """Contrainte de plage sur les temps de vidange : nulle quand le rapport simulé sur observé reste dans [1/1,5 ; 1,5], égale au logarithme de l'excès au-delà."""
+    t = torch.arange(200, dtype=torch.float64)
+    q_obs = 10.0 * torch.exp(-t / 20.0)
+    low = torch.ones(200, 1, dtype=torch.bool)
+    high = torch.ones(200, 1, dtype=torch.bool)
+    _, _, tau = tg.recession_masks(q_obs[:, None].numpy(), np.zeros((200, 1)), np.full(200, 7), {"months": [7], "dry_precip_mm": 1.0, "min_days": 10, "low_quantile": 1.0, "high_quantile": 0.0})
+    tau = torch.tensor(tau)
+    fit = torch.ones(1, dtype=torch.bool)
+    band = float(np.log(1.5))
+    for factor, expected in ((1.2, 0.0), (3.0, 2.0 * (np.log(3.0) - band))):
+        q_sim = 10.0 * torch.exp(-t / (20.0 * factor))
+        _, ratios, outside = tg.recession_term(q_sim[:, None], low, high, tau, fit, band=band)
+        assert ratios[0] == pytest.approx(factor, rel=0.05)
+        assert float(outside) == pytest.approx(expected, abs=0.05)

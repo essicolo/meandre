@@ -61,6 +61,7 @@ w_snow = 0.5 # NEISIM, équivalent en eau du stock de neige
 w_recession = 1.0 # temps de vidange des jours secs d'été, bas et hauts débits ; doublé le 9 décembre : aux hauts débits, la vidange ne convergeait pas à 0,5 (pli 0, époques 1 à 5)
 w_storms = 0.5 # part ruisselée des orages d'été par classe de pluie et humidité préalable
 band = 1.5 # plage admise des cibles auxiliaires, rapport simulé sur observé
+w_band = 0.0 # part des écarts des cibles auxiliaires (temps de vidange, cases régionales des orages) qui sort de la plage admise ; nul : la plage ne sert qu'au jugement
 peak_quantile = 0.75 # seuil des pointes de la perte de débit, quantile des débits observés d'entraînement
 min_valid_days = 100 # jours observés minimaux pour qu'une station entre dans la perte
 snow_months = [11, 12, 1, 2, 3, 4, 5] # mois où NEISIM entre dans la perte

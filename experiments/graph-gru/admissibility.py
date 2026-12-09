@@ -50,7 +50,7 @@ def main():
     rows = []
     for name, mask in (("ecartees", D["held"]), ("entrainement", ~D["held"])):
         fit = torch.tensor(mask)
-        _, ratios = tg.recession_term(sim_mm[period], torch.tensor(low), torch.tensor(high), torch.tensor(tau), fit)
+        _, ratios, _ = tg.recession_term(sim_mm[period], torch.tensor(low), torch.tensor(high), torch.tensor(tau), fit)
         s = tg.storm_term(sim_mm[period], storms, fit)  # les jours des épisodes sont comptés depuis le début de la période
         row = dict(stations=name, n=int(mask.sum()), vidange_bas=ratios[0], vidange_haut=ratios[1], **{k: v for k, v in s.items() if k.startswith("orages_rapport")})
         values = [v for k, v in row.items() if k not in ("stations", "n") and np.isfinite(v)]

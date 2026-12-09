@@ -432,16 +432,18 @@ def recession_masks(q_mm, p, months, rc):
     return low, high, tau
 
 
-def recession_term(q_mm, low, high, tau_obs, fit):
+def recession_term(q_mm, low, high, tau_obs, fit, band=math.inf):
+    """Temps de vidange simulés contre observés, bas et hauts débits. Rend le terme de perte (écart absolu moyen des logarithmes par station), les rapports médians, et la part de l'écart qui sort de la plage admise : pour chaque famille, logarithme du rapport des moyennes géométriques au-delà de `band` (logarithme de la plage)."""
     x = torch.zeros_like(q_mm)
     y = torch.zeros_like(q_mm)
     x[1:-1], y[1:-1] = q_mm[1:-1], (q_mm[:-2] - q_mm[2:]) / 2.0
-    out, ratios = [], []
+    out, ratios, outside = [], [], []
     for j, mask in enumerate((low, high)):
         ok = fit & torch.isfinite(tau_obs[j])
         if not bool(ok.any()):
             out.append(q_mm.new_tensor(0.0))
             ratios.append(float("nan"))
+            outside.append(q_mm.new_tensor(0.0))
             continue
         m = mask.to(q_mm.dtype)
         sx = torch.clamp((x * m).sum(0)[ok], min=1e-9)
@@ -449,7 +451,8 @@ def recession_term(q_mm, low, high, tau_obs, fit):
         gap = torch.log(tau) - torch.log(tau_obs[j][ok])
         out.append(gap.abs().mean())
         ratios.append(float(torch.exp(gap.detach().median())))
-    return out[0] + out[1], ratios
+        outside.append(torch.clamp(gap.mean().abs() - band, min=0.0))
+    return out[0] + out[1], ratios, outside[0] + outside[1]
 
 
 def neisim_targets(cfg, D):
@@ -548,6 +551,7 @@ def main():
     snow_obs, snow_nodes = neisim_targets(cfg, D)
     log(f"NEISIM : {snow_nodes.size} tronçons du domaine simulé")
     w = cfg["loss"]
+    log_band = math.log(w["band"])
     thresholds = []
     for s in range(len(D["ids"])):
         qq = q_obs[i_train:i_train_end, s]
@@ -592,13 +596,15 @@ def main():
                 if bool(fit.any()):
                     terms["debit"] = training_loss(q_obs_t[i_score:i_train_end][:, stations][:, fit], q_sim[score][:, fit], doy[i_score:i_train_end], thresholds[stations][fit])
                     sim_mm = q_sim / torch.tensor(to_m3s[stations])
-                    terms["vidange"], tau_ratio = recession_term(sim_mm, lowt[:, stations], hight[:, stations], taut[:, stations], fit)
+                    terms["vidange"], tau_ratio, terms["plage"] = recession_term(sim_mm, lowt[:, stations], hight[:, stations], taut[:, stations], fit, band=log_band)
                     full = torch.zeros(i_train_end - i_train, len(D["ids"]), dtype=torch.float64)
                     full[:, stations] = sim_mm
                     fit_full = torch.zeros(len(D["ids"]), dtype=torch.bool)
                     fit_full[stations] = fit
-                    st_terms = storm_term(full, storms, fit_full)
+                    st_terms = storm_term(full, storms, fit_full, band=log_band)
                     terms["orages"] = st_terms["sig_orages"] if torch.isfinite(st_terms["sig_orages"]) else q_sim.new_tensor(0.0)
+                    if torch.isfinite(st_terms["orages_hors_bande"]):
+                        terms["plage"] = terms["plage"] + st_terms["orages_hors_bande"]  # cases régionales des orages (classe de pluie et humidité préalable) hors de la plage admise
                 else:
                     tau_ratio = [float("nan")] * 2
                     st_terms = {}
@@ -606,7 +612,7 @@ def main():
                     obs = torch.tensor(snow_obs[i_train:i_train_end][:, snow_cols], device=dev)
                     ok = torch.isfinite(obs) & winter[i_train:i_train_end].to(dev)[:, None]
                     terms["neige"] = torch.where(ok, (snow - torch.nan_to_num(obs)).abs(), 0.0).sum() / torch.clamp(torch.where(ok, obs, 0.0).sum(), min=1.0)
-                loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow"}[k]] * v.to(dev) for k, v in terms.items())
+                loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band"}[k]] * v.to(dev) for k, v in terms.items())
                 opt.zero_grad()
                 loss.backward()
                 gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["training"]["clip_grad_norm"]))
