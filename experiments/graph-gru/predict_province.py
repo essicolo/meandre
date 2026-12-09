@@ -27,14 +27,19 @@ def main():
     ap.add_argument("model")
     ap.add_argument("out")
     ap.add_argument("--data-root", default="")  # jeu complet d'extract_domain.py ; par défaut [data] root
+    ap.add_argument("--aux-root", default="")  # dossier d'export_upstream.py dont lire les tables auxiliaires
     ap.add_argument("--no-withdrawals", action="store_true")
     ap.add_argument("--max-batch-nodes", type=int, default=None)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--max-batches", type=int, default=None)  # test de coût : arrêt après ce nombre de lots
     args = ap.parse_args()
     cfg = tomllib.loads(Path(args.config).read_text(encoding="utf-8"))
+    ap_aux = args.aux_root
     if args.data_root:
         cfg["data"]["root"] = args.data_root
+    if ap_aux:  # jeu réduit copié sur une autre machine : tables auxiliaires, cibles de récession et plis sous ce dossier
+        r_ = Path(ap_aux)
+        cfg["data"].update(auxiliary=str(r_ / "auxiliaires"), recession_targets=str(r_ / "cibles-rivieres.csv"), bench_folds=str(r_ / "bench-folds"))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     targets = Path(cfg["data"]["recession_targets"])
