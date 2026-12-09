@@ -111,7 +111,8 @@ def auxiliary_attributes(aux_dir, territory, local_id):
     return np.stack(cols, 1), names
 
 
-def load(cfg, fold):
+def load(cfg, fold, whole=False):
+    """Jeu d'entraînement : tronçons en amont des stations, jusqu'à la fin de la validation. Avec `whole`, tout le domaine (un groupe par arbre d'exutoire) et toute la série, pour la passe provinciale."""
     root = Path(cfg["data"]["root"])
     dates = np.load(root / "dates.npy")
     days = pd.DatetimeIndex(dates)
@@ -120,13 +121,25 @@ def load(cfg, fold):
     ids = [str(s) for s in st["station_ids"]]
     edge_index = g["edge_index"]
     n_all = g["topo_order"].shape[0]
-    sets = upstream_sets(edge_index, st["station_idx"], n_all)
-    groups = independent_groups(sets)
-    nodes = np.unique(np.concatenate([n_ for _, n_ in groups]))
-    log(f"{len(ids)} stations, {len(groups)} groupes indépendants, {nodes.size} tronçons en amont ; plus grand groupe {max(n_.size for _, n_ in groups)}")
-    end = int(np.searchsorted(dates, np.datetime64(cfg["period"]["val_end"]), side="right"))
+    if whole:
+        outlets = np.setdiff1d(np.arange(n_all), edge_index[0])
+        station_of = {int(n_): i for i, n_ in enumerate(st["station_idx"])}
+        groups = [([station_of[int(n_)] for n_ in tree if int(n_) in station_of], tree) for tree in upstream_sets(edge_index, outlets, n_all)]
+        nodes = np.arange(n_all)
+        assert sum(t.size for _, t in groups) == n_all, "les arbres d'exutoire ne partitionnent pas le domaine"
+        end = len(dates)
+        log(f"domaine entier : {n_all} tronçons, {len(groups)} arbres d'exutoire, plus grand {max(t.size for _, t in groups)}")
+    else:
+        sets = upstream_sets(edge_index, st["station_idx"], n_all)
+        groups = independent_groups(sets)
+        nodes = np.unique(np.concatenate([n_ for _, n_ in groups]))
+        log(f"{len(ids)} stations, {len(groups)} groupes indépendants, {nodes.size} tronçons en amont ; plus grand groupe {max(n_.size for _, n_ in groups)}")
+        end = int(np.searchsorted(dates, np.datetime64(cfg["period"]["val_end"]), side="right"))
     t0 = time.time()
-    if (root / "upstream_nodes.npy").exists():  # jeu réduit d'export_upstream.py
+    if whole:
+        forcing = np.load(root / "forcing.npy", mmap_mode="r")
+        etp = np.load(root / "etp.npy", mmap_mode="r")
+    elif (root / "upstream_nodes.npy").exists():  # jeu réduit d'export_upstream.py
         assert np.array_equal(np.load(root / "upstream_nodes.npy"), nodes), "jeu réduit fait pour d'autres tronçons"
         forcing = np.ascontiguousarray(np.load(root / "forcing_upstream.npy", mmap_mode="r")[:end])
         etp = np.ascontiguousarray(np.load(root / "etp_upstream.npy", mmap_mode="r")[:end])
@@ -287,8 +300,8 @@ class Batch:
         self.n = nodes.size
 
 
-def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None):
-    """Simule les jours [start, stop) du lot. Rend les débits aux stations (T, S) en m³/s, la neige aux tronçons demandés, l'état final, et les flux médians par tronçon pour le contrôle."""
+def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_nodes=False):
+    """Simule les jours [start, stop) du lot. Rend les débits (T, S) en m³/s aux stations, ou (T, N) à tous les tronçons du lot avec `all_nodes`, la neige aux tronçons demandés, l'état final, et les flux moyens par tronçon pour le contrôle."""
     laws = model.cell.static_laws(b.static)
     gates = model.cell.gate_terms(b.inputs[:stop], laws.latent)
     dev = b.inputs.device
@@ -308,7 +321,7 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None):
         qs = []
         for d in range(hi - lo):
             q_prev, lake_s = b.router.step(q_lat[d], q_prev, b.net_w[lo + d], lake_s)
-            qs.append(q_prev[b.station_node])
+            qs.append(q_prev if all_nodes else q_prev[b.station_node])
         snow = out["storage"][:, keep_snow, SNOW] if keep_snow is not None else torch.zeros(hi - lo, 0, device=dev)
         flux = torch.stack([out[k].mean(0) for k in ("q_fast", "q_interflow", "q_base", "etr", "pumping_taken")], 0)
         return stores, q_prev, lake_s, torch.stack(qs), snow, flux
