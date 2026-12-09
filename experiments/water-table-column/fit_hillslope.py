@@ -306,11 +306,16 @@ def signature_targets(D, train, to_m3s, folder, ids):
             tau_low[k], tau_high[k], has_rec[k] = x[low[:, k], k].mean() / yl, x[high[:, k], k].mean() / yh, True
     wells = pd.read_csv(folder / "cibles-puits.csv", dtype={"puits": str}).merge(pd.read_csv(folder / "cibles-couples.csv", dtype={"puits": str})[["puits", "station"]], on="puits")
     drop = wells.groupby("station").baisse_seche_mm_j.mean()
+    amplitude = wells.groupby("station").amplitude_m.mean()
+    well_amplitude = np.array([amplitude.get(s, np.nan) for s in ids])
+    month_index = (dates.year - dates.year[0]) * 12 + dates.month - 1
+    full_months = np.flatnonzero(np.bincount(month_index) >= 28)
+    full_years = [y for y in range(len(full_months) // 12 + 1) if all(12 * y + m in full_months for m in range(12))]
     well_drop = np.array([drop.get(s, np.nan) for s in ids])
     has_well = np.isfinite(well_drop) & (well_drop > 0)
     t = lambda a: torch.tensor(a)
     print(f"signatures observées (médianes) : vidange bas débits {np.nanmedian(tau_low):.1f} j, hauts débits {np.nanmedian(tau_high):.1f} j, baisse des puits {np.nanmedian(well_drop[has_well]):.1f} mm/j", flush=True)
-    return dict(to_m3s=t(to_m3s), low=t(low), high=t(high), dry=t(dry), tau_low=t(tau_low), tau_high=t(tau_high), has_rec=t(has_rec), well_drop=t(well_drop), has_well=t(has_well))
+    return dict(to_m3s=t(to_m3s), low=t(low), high=t(high), dry=t(dry), tau_low=t(tau_low), tau_high=t(tau_high), has_rec=t(has_rec), well_drop=t(well_drop), has_well=t(has_well), well_amplitude=t(well_amplitude), month_index=torch.tensor(np.asarray(month_index), dtype=torch.long), full_years=full_years)
 
 
 def signature_terms(routed_mm, depth, sig, fit, well_reading="top", share=None):
@@ -344,9 +349,32 @@ def signature_terms(routed_mm, depth, sig, fit, well_reading="top", share=None):
         drops = torch.clamp(torch.stack(drops), min=0.01)
         out["sig_puits"] = (torch.log(drops) - torch.log(sig["well_drop"][wells])).abs().mean()
         out["baisse_puits_sim_mm_j"] = float(drops.detach().median())
+        # Amplitude annuelle de la nappe, définie comme aux puits : écart entre le mois le plus haut et le plus bas, moyenne des années complètes.
+        amp_ok = wells & torch.isfinite(sig["well_amplitude"]) & (sig["well_amplitude"] > 0)
+        if bool(amp_ok.any()) and sig["full_years"]:
+            n_months = int(sig["month_index"].max()) + 1
+            total = torch.zeros(n_months, d.shape[1], dtype=d.dtype).index_add(0, sig["month_index"], d)
+            count = torch.zeros(n_months, dtype=d.dtype).index_add(0, sig["month_index"], torch.ones(d.shape[0], dtype=d.dtype))
+            monthly = total / count[:, None]
+            ranges = torch.stack([monthly[12 * y:12 * y + 12].max(0).values - monthly[12 * y:12 * y + 12].min(0).values for y in sig["full_years"]]).mean(0)
+            amp = torch.clamp(ranges[amp_ok], min=1e-3)
+            out["sig_amplitude"] = (torch.log(amp) - torch.log(sig["well_amplitude"][amp_ok].to(d.dtype))).abs().mean()
+            out["amplitude_nappe_sim_m"] = float(amp.detach().median())
+        else:
+            out["sig_amplitude"] = q.new_tensor(0.0)
     else:
         out["sig_puits"] = q.new_tensor(0.0)
+        out["sig_amplitude"] = q.new_tensor(0.0)
     return out
+
+
+def wet_prior_term(saturated, sig, mapped, fit, floor=0.005):
+    """Prior sur la part saturée de temps sec d'été : écart absolu en logarithme entre la part saturée moyenne des jours secs de juin à octobre et la part du bassin cartographiée en milieux humides et en eau libre, sur les stations entraînées où cette part dépasse `floor`. `saturated` (T, S)."""
+    dry = sig["dry"].to(saturated.dtype)
+    ok = fit & (mapped > floor) & (dry.sum(0) > 0)
+    sat = (saturated * dry).sum(0)[ok] / dry.sum(0)[ok]
+    gap = torch.log(torch.clamp(sat, min=1e-4)) - torch.log(mapped[ok])
+    return {"prior_humide": gap.abs().mean(), "part_saturee_seche_sur_cartographiee": float(torch.exp(gap.detach().median()))}
 
 
 def storm_targets(D, train, to_m3s, ids, min_rain=10.0, dry_before=2.0, min_events=3):
@@ -448,10 +476,11 @@ def main():
     ap.add_argument("--below-roots", action="store_true")  # --retention sous la zone racinaire seulement, qui garde le sol de surface de Cosby
     ap.add_argument("--aquifer", default="")  # porosité de départ,conductivité de départ m/s,base (bedrock ou channel) de la zone saturée de Boussinesq, par exemple 0.02,3.6e-4,bedrock ; porosité et conductivité sont ensuite apprises
     ap.add_argument("--w-signatures", type=float, default=0.0)  # poids des signatures auxiliaires dans la perte : temps de vidange aux bas et hauts débits des jours secs, baisse de nappe des puits libres par jour sec
-    ap.add_argument("--w-sig-terms", default="1,1,1")  # poids relatifs des trois signatures (vidange aux bas débits, vidange aux hauts débits, puits), pour les éprouver une à une
+    ap.add_argument("--w-sig-terms", default="1,1,1")  # poids relatifs des signatures (vidange aux bas débits, vidange aux hauts débits, baisse des puits par jour sec, puis en option amplitude annuelle de la nappe aux puits, 0 par défaut), pour les éprouver une à une
     ap.add_argument("--root-kv-factor", type=float, default=1.0)  # facteur sur la conductivité verticale (matrice et macropores) qui vide la zone racinaire vers le profil ; 1, sol de surface de Cosby ; sous 1, till compacté sous les racines (1e-8 à 1e-6 m/s contre environ 3e-6 pour Cosby)
     ap.add_argument("--surface", default="")  # "épaisseur m,exposant b" d'un horizon de surface mince au-dessus de la zone racinaire, par exemple 0.05,8 ; vide, pas d'horizon
     ap.add_argument("--well-reading", default="top", choices=["top", "mean"])  # nappe comparée aux puits : position de crête (dépend du nombre de positions) ou moyenne du versant pondérée par les parts de surface
+    ap.add_argument("--w-wet-prior", type=float, default=0.0)  # poids du prior sur la part saturée de temps sec d'été, tirée de la part cartographiée en milieux humides et en eau libre
     ap.add_argument("--w-storms", type=float, default=0.0)  # poids de la réponse observée aux orages d'été (part ruisselée par classe de pluie et humidité préalable, écart absolu en logarithme) dans la perte
     ap.add_argument("--w-flow", type=float, default=1.0)  # poids de la perte sur le débit ; 0 pour demander si la structure atteint les signatures seules
     ap.add_argument("--init-lag", type=float, default=1.0)  # délai de départ du noyau de routage, jours pour un bassin de 100 km²
@@ -616,7 +645,8 @@ def main():
     print(f"{len(ids)} stations, {int(fit.sum())} à l'entraînement ; MLP : {sorted(mlps) or 'aucun'} ; {sum(p.numel() for p in model.parameters())} paramètres", flush=True)
     t_tr, t_spin = torch.tensor(train), torch.tensor(spin)
     assert args.well_reading == "top" or args.hand or (args.positions and args.position_ratio == 1.0), "--well-reading mean : positions d'aires égales (--positions) ou parts mesurées (--hand)"
-    sig = signature_targets(D, train, to_m3s.numpy(), Path(args.inputs).parent, ids) if args.w_signatures > 0 else None
+    sig = signature_targets(D, train, to_m3s.numpy(), Path(args.inputs).parent, ids) if args.w_signatures > 0 or args.w_wet_prior > 0 else None
+    mapped_wet = attrs["f_wetland"] + attrs["f_water"]
     if sig is not None:
         print(f"signatures : {int(sig['has_rec'].sum())} stations à récession, {int(sig['has_well'].sum())} stations à puits", flush=True)
     storms = storm_targets(D, train, to_m3s.numpy(), ids) if args.w_storms > 0 else None
@@ -647,8 +677,13 @@ def main():
                 terms = signature_terms(routed, out_tr["water_table_depth"], sig, fit, args.well_reading, None if model.hand is None else model.hand["fraction"])
                 for k_, v_ in terms.items():
                     line[k_] = float(v_.detach()) if torch.is_tensor(v_) else v_
-                w_low, w_high, w_wells = (float(v) for v in args.w_sig_terms.split(","))
-                loss = loss + args.w_signatures * (w_low * terms["sig_vidange_bas"] + w_high * terms["sig_vidange_haut"] + w_wells * terms["sig_puits"])
+                w_low, w_high, w_wells, w_amp = (list(float(v) for v in args.w_sig_terms.split(",")) + [0.0])[:4]
+                loss = loss + args.w_signatures * (w_low * terms["sig_vidange_bas"] + w_high * terms["sig_vidange_haut"] + w_wells * terms["sig_puits"] + w_amp * terms["sig_amplitude"])
+                if args.w_wet_prior > 0:
+                    wet_terms = wet_prior_term(out_tr["saturated_fraction"], sig, mapped_wet, fit)
+                    for k_, v_ in wet_terms.items():
+                        line[k_] = float(v_.detach()) if torch.is_tensor(v_) else v_
+                    loss = loss + args.w_wet_prior * wet_terms["prior_humide"]
             if storms is not None:
                 st_terms = storm_term(routed, storms, fit)
                 for k_, v_ in st_terms.items():
