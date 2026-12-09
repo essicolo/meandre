@@ -412,8 +412,11 @@ def neisim_targets(cfg, D):
 
 # ── Entraînement ─────────────────────────────────────────────────────────────
 
-def make_batches(D, max_nodes, rng):
+def make_batches(D, max_nodes, rng, train_only=False):
+    """Lots de groupes entiers ; à l'entraînement, seuls les groupes qui portent une station d'entraînement sont simulés."""
     order = rng.permutation(len(D["groups"]))
+    if train_only:
+        order = [gi for gi in order if any(not D["held"][i] for i in D["groups"][gi][0])]
     batches, cur, size = [], [], 0
     for gi in order:
         n_ = D["groups"][gi][1].size
@@ -505,7 +508,7 @@ def main():
     for epoch in range(epochs + 1):
         if epoch > 0:
             model.train()
-            for bi, group_ids in enumerate(make_batches(D, cfg["training"]["max_batch_nodes"], rng)):
+            for bi, group_ids in enumerate(make_batches(D, cfg["training"]["max_batch_nodes"], rng, train_only=True)):
                 t0 = time.time()
                 key = tuple(sorted(group_ids))
                 b = Batch(cfg, D, group_ids, dev, norm)

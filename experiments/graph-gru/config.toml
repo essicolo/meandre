@@ -67,6 +67,6 @@ high_quantile = 0.8 # hauts débits : quantile inférieur
 [training]
 epochs = 20
 lr = 3e-3
-max_batch_nodes = 1500 # tronçons par lot de bassins entiers ; la GRU garde T x N x 4H valeurs pour le gradient
+max_batch_nodes = 1000 # tronçons par lot de bassins entiers ; la GRU garde T x N x 4H valeurs pour le gradient ; 1 000 tronçons tiennent dans 2,5 Go, trois entraînements partagent la carte de 8 Go
 seed = 7
 clip_grad_norm = 1.0
