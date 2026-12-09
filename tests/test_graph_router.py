@@ -50,3 +50,27 @@ def test_muskingum_substeps_do_not_translate():
     q = route_impulse("muskingum", 1.0)
     assert abs(q.sum() - 1.0) < 1e-3
     assert (q * np.arange(DAYS)).sum() / q.sum() < 0.2  # moins de 5 h de retard sur 100 km, là où l'onde à 1 m/s en met 28
+
+
+def test_open_water_store_closes_balance_and_delays_rain():
+    torch.manual_seed(0)
+    days, n = 3650, 5
+    precip = torch.clamp(torch.randn(days, n) * 8.0 - 3.0, min=0.0).double()
+    etp = (2.0 + 1.5 * torch.cos(torch.arange(days).double() / 365.0 * 6.283)[:, None]).expand(days, n).clone()
+    is_lake = torch.tensor([False, False, False, False, True])
+    keep = torch.exp(torch.tensor(-1.0 / 10.0, dtype=torch.float64))
+    water = torch.zeros(n, dtype=torch.float64)
+    flows = []
+    for d in range(days):
+        water, flow = tg.open_water_day(water, precip[d], etp[d], keep, is_lake)
+        flows.append(flow)
+    flows = torch.stack(flows)
+    # bilan : pluie = apport net au tronçon + évaporation totale (ETP entière, le déficit étant pris au tronçon) + stock final
+    residual = precip.sum(0) - flows.sum(0) - etp.sum(0) - water
+    assert float(residual.abs().max()) < 1e-8 * float(precip.sum())
+    assert bool((water >= 0.0).all())
+    # une averse sur un étang vide : rendue en dix jours de temps de séjour, pas le jour même ; le lac routé la rend le jour même
+    w0 = torch.zeros(n, dtype=torch.float64)
+    _, first = tg.open_water_day(w0, torch.full((n,), 20.0, dtype=torch.float64), torch.zeros(n, dtype=torch.float64), keep, is_lake)
+    assert float(first[0]) < 0.1 * 20.0
+    assert abs(float(first[4]) - 20.0) < 1e-12

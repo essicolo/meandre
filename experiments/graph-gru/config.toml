@@ -38,6 +38,9 @@ groundwater_floor_mm = 1e-3 # plancher du stock dans la puissance n-1 de la loi 
 gate_chunk_days = 365 # jours par point de contrôle du gradient, pour la GRU et la boucle des stocks et du routage
 compile_step = true # pas journalier de la cellule compilé par torch.compile (opérations fusionnées, mêmes calculs)
 split_reads_hillslope = false # le partage entre écoulement hypodermique et recharge lit le remplissage du versant : un versant bas envoie son eau à la nappe
+open_water_store = false # eau libre hors lacs routés : réservoir linéaire de temps de séjour appris (faux : la pluie sur l'eau libre va à la rivière le jour même)
+open_water_residence_days = 10.0 # temps de séjour de départ de l'eau libre hors lacs routés, en jours
+open_water_residence_log_range = 2.302585 # le temps de séjour appris reste entre la valeur de départ divisée et multipliée par 10
 # Biais de départ des portes (neige, fonte, ruissellement, évapotranspiration, percolation, vidange du versant, part hypodermique)
 initial_gate_bias = [0.0, -3.0, -3.0, 1.0, -2.0, -2.0, 0.0]
 

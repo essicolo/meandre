@@ -257,6 +257,14 @@ class GraphModel(torch.nn.Module):
         self.cell = GatedStores(GatedStoresConfig(n_forcing=n_forcing, n_static=n_static, hidden=c["hidden"], latent_dim=c["latent_dim"], static_hidden=c["static_hidden"], n_monotone=c["n_monotone"], root_capacity_mm=c["root_capacity_mm"], hillslope_capacity_mm=c["hillslope_capacity_mm"], hillslope_max_residence_days=c["hillslope_max_residence_days"], groundwater_exponent=cfg["_groundwater_exponent"], groundwater_storage_ref_mm=c["groundwater_storage_ref_mm"], groundwater_baseflow_ref_mm_day=c["groundwater_baseflow_ref_mm_day"], groundwater_rate_log_range=c["groundwater_rate_log_range"], capacity_log_range=c["capacity_log_range"], temperature_scale_c=c["temperature_scale_c"], groundwater_floor_mm=c["groundwater_floor_mm"], gate_chunk_days=c["gate_chunk_days"], compile_step=c["compile_step"], split_reads_hillslope=c["split_reads_hillslope"]))
         with torch.no_grad():
             self.cell.gate_head.bias.copy_(torch.tensor(c["initial_gate_bias"]))
+        self.open_water_store = c["open_water_store"]
+        if self.open_water_store:  # temps de séjour de l'eau libre hors lacs routés, appris, borné autour de la valeur déclarée
+            self.log_open_water = torch.nn.Parameter(torch.zeros(()))
+            self.open_water_ref_days = c["open_water_residence_days"]
+            self.open_water_log_range = c["open_water_residence_log_range"]
+
+    def open_water_residence_days(self):
+        return self.open_water_ref_days * torch.exp(self.open_water_log_range * torch.tanh(self.log_open_water))
 
 
 class Batch:
@@ -308,6 +316,17 @@ class Batch:
         self.n = nodes.size
 
 
+def open_water_day(water, precip, etp, keep, is_lake):
+    """Un jour d'eau libre hors lacs routés, en mm sur la surface d'eau libre : la pluie entre au réservoir, l'évaporation à l'ETP y est prise d'abord, le réservoir rend la part 1 − keep de son contenu, et le déficit d'évaporation est pris au débit du tronçon. Rend le nouveau stock et l'apport net au tronçon (négatif quand l'évaporation dépasse). Un lac routé garde le chemin direct, pluie moins ETP, son stock étant dans le routage."""
+    avail = water + precip
+    evap = torch.minimum(etp, avail)
+    left = avail - evap
+    release = left * (1.0 - keep)
+    new = torch.where(is_lake, water, left - release)
+    flow = torch.where(is_lake, precip - etp, release - (etp - evap))
+    return new, flow
+
+
 def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_nodes=False):
     """Simule les jours [start, stop) du lot. Rend les débits (T, S) en m³/s aux stations, ou (T, N) à tous les tronçons du lot avec `all_nodes`, la neige aux tronçons demandés, l'état final, et les flux moyens par tronçon pour le contrôle."""
     laws = model.cell.static_laws(b.static)
@@ -318,13 +337,25 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
         q_prev = torch.zeros(b.n, device=dev)
         lake_s = torch.zeros(b.router.lake_idx.numel(), device=dev)
     else:
-        stores, q_prev, lake_s = state
+        stores, q_prev, lake_s, water = state
+    if state is None:
+        water = torch.zeros(b.n, device=dev)
     land = 1.0 - b.f_water
     to_m3s = b.area_km2 / 86.4
+    keep = torch.exp(-1.0 / model.open_water_residence_days()) if model.open_water_store else None
 
-    def run(stores, q_prev, lake_s, lo, hi):
+    def run(stores, q_prev, lake_s, water, lo, hi):
         out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], gates[lo:hi], laws, b.pumping[lo:hi], keep_states=keep_snow is not None)
-        runoff = land * (out["q_fast"] + out["q_interflow"] + out["q_base"]) + b.f_water * (b.precip[lo:hi] - b.etp[lo:hi])
+        if keep is None:
+            open_water = b.precip[lo:hi] - b.etp[lo:hi]  # la pluie sur l'eau libre va à la rivière le jour même
+        else:
+            # eau libre hors lacs routés : réservoir linéaire journalier, évaporation à l'ETP prise d'abord au réservoir, le déficit pris au débit du tronçon (un étang évapore aussi par temps sec) ; les lacs routés gardent le chemin direct, leur stock est dans le routage
+            rows = []
+            for d in range(hi - lo):
+                water, flow = open_water_day(water, b.precip[lo + d], b.etp[lo + d], keep, b.is_lake)
+                rows.append(flow)
+            open_water = torch.stack(rows)
+        runoff = land * (out["q_fast"] + out["q_interflow"] + out["q_base"]) + b.f_water * open_water
         q_lat = torch.where(b.is_lake, runoff, torch.clamp(runoff, min=0.0)) * to_m3s  # un lac routé peut perdre par évaporation ; son stock est borné à zéro
         qs = []
         for d in range(hi - lo):
@@ -332,28 +363,28 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
             qs.append(q_prev if all_nodes else q_prev[b.station_node])
         snow = out["storage"][:, keep_snow, SNOW] if keep_snow is not None else torch.zeros(hi - lo, 0, device=dev)
         flux = torch.stack([out[k].mean(0) for k in ("q_fast", "q_interflow", "q_base", "etr", "pumping_taken")], 0)
-        return stores, q_prev, lake_s, torch.stack(qs), snow, flux
+        return stores, q_prev, lake_s, water, torch.stack(qs), snow, flux
 
     q_all, snow_all, flux_all = [], [], []
     chunk = model.cell.config.gate_chunk_days  # même découpage que la GRU : un point de contrôle par bloc
     for lo in range(start, stop, chunk):
         hi = min(lo + chunk, stop)
         if grad and torch.is_grad_enabled():
-            stores, q_prev, lake_s, q, s, fl = checkpoint(run, stores, q_prev, lake_s, lo, hi, use_reentrant=False)
+            stores, q_prev, lake_s, water, q, s, fl = checkpoint(run, stores, q_prev, lake_s, water, lo, hi, use_reentrant=False)
         else:
-            stores, q_prev, lake_s, q, s, fl = run(stores, q_prev, lake_s, lo, hi)
+            stores, q_prev, lake_s, water, q, s, fl = run(stores, q_prev, lake_s, water, lo, hi)
         q_all.append(q)
         snow_all.append(s)
         flux_all.append(fl * (hi - lo))
     flux = torch.stack(flux_all).sum(0) / (stop - start)
-    return torch.cat(q_all), torch.cat(snow_all), (stores, q_prev, lake_s), flux
+    return torch.cat(q_all), torch.cat(snow_all), (stores, q_prev, lake_s, water), flux
 
 
 def spinup(model, b, spin_days, passes):
     with torch.no_grad():
         state = None
         for _ in range(passes):
-            _, _, state, _ = simulate(model, b, 0, spin_days, state=None if state is None else (state[0], state[1], state[2]), grad=False)
+            _, _, state, _ = simulate(model, b, 0, spin_days, state=state, grad=False)
     return tuple(s.detach() for s in state)
 
 
@@ -525,7 +556,9 @@ def main():
     dev = torch.device(args.device)
     model = GraphModel(cfg, n_forcing=len(D["forcing_names"]) + 1 + 2, n_static=D["static"].shape[1]).to(dev)
     if args.resume:
-        log("reprise :", model.load_state_dict(torch.load(args.resume, map_location=dev)))
+        res = model.load_state_dict(torch.load(args.resume, map_location=dev), strict=False)
+        assert not res.unexpected_keys and set(res.missing_keys) <= {"log_open_water"}, res  # seul le temps de séjour de l'eau libre peut manquer, repris à sa valeur de départ
+        log("reprise :", res)
     opt = torch.optim.Adam(model.parameters(), lr=cfg["training"]["lr"])
     epochs = args.epochs if args.epochs is not None else cfg["training"]["epochs"]
     spin_days = i_train
