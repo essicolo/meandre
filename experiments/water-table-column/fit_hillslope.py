@@ -60,6 +60,7 @@ class BasinHillslope(nn.Module):
     retention_below_roots = False
     surface_depth_m = 0.0  # épaisseur de l'horizon de surface mince, m ; 0, pas d'horizon, voir --surface
     surface_exponent = 8.0  # exposant b de la part ruisselée (s / s_sat)^b de l'horizon de surface
+    learn_surface = False  # épaisseur de l'horizon apprise (commune, plage 2 à 30 cm), attachée à la réponse observée aux orages, voir --learn-surface
     root_kv_factor = 1.0  # facteur sur la conductivité verticale qui vide la zone racinaire vers le profil (matrice et macropores), voir --root-kv-factor
     shallow = False  # conductivité de l'aquifère qui décroît avec la profondeur, voir --shallow
     aquifer = None  # base de la zone saturée de Boussinesq, "bedrock" ou "channel" ; absent, tables de van Genuchten
@@ -91,6 +92,7 @@ class BasinHillslope(nn.Module):
         self.log_aquifer_porosity = nn.Parameter(torch.tensor(math.log(0.02)))  # porosité de drainage effective commune, sous les corrections du MLP ; 0,01 à 0,03 d'après les récessions, les couples et la baisse des puits
         self.log_shallow_k = nn.Parameter(torch.tensor(math.log(3.6e-4 * 86400.0)))  # conductivité supplémentaire du sol perméable sous les racines (m/j), active avec --shallow
         self.log_shallow_decay = nn.Parameter(torch.tensor(math.log(0.3)))  # longueur de décroissance de cette conductivité sous les racines (m)
+        self.log_surface_depth = nn.Parameter(torch.tensor(math.log(0.1)))  # épaisseur de l'horizon de surface (m), apprise avec --learn-surface
         self.log_aquifer_k = nn.Parameter(torch.tensor(math.log(3.6e-4 * 86400.0)))  # conductivité effective commune (m/j) ; 3,6e-4 m/s d'après la loi de Brutsaert et Nieber
         if "hydraulic" in mlps:
             self.hydraulic = mlp(n_in, 7)
@@ -170,7 +172,8 @@ class BasinHillslope(nn.Module):
             root_material = dict(root_thetas=thetas, root_theta_r=torch.zeros_like(thetas), root_alpha=alpha, root_n=n_vg, root_ks_vertical=ks * self.root_kv_factor)
             ks_mac = ks_mac * self.root_kv_factor
         if self.surface_depth_m > 0.0:
-            extra = dict(extra, surface_depth_m=torch.full_like(fraction, self.surface_depth_m))
+            depth_s = torch.exp(self.log_surface_depth).clamp(0.02, 0.3) if self.learn_surface else torch.tensor(self.surface_depth_m, dtype=fraction.dtype)
+            extra = dict(extra, surface_depth_m=depth_s * torch.ones_like(fraction))
         return HillslopeParams(fraction=fraction, width=width, elevation_m=elevation, length_m=length, slope=a["slope"], root_depth_m=two(root), profile_depth_m=two(profile), thetas=two(thetas), theta_r=two(torch.zeros_like(thetas)), alpha=two(alpha), n=two(n_vg), ks_vertical=two(ks), ks_lateral=two(ks_lat), decay_length_m=None if decay is None else two(decay), ks_macropore=two(ks_mac), channel_depth_m=channel, **{k: two(v) for k, v in root_material.items()}, **extra, **rock)
 
     def saturated_fraction_law(self, p=None):
@@ -530,6 +533,7 @@ def main():
     ap.add_argument("--w-wells-shape", type=float, default=0.0)  # poids des fluctuations de la nappe aux puits, séries centrées-réduites (écart des variations sur 7 jours)
     ap.add_argument("--wells-series", default="")  # <puits-series.npz> de build_wells.py, requis par --w-wells-shape
     ap.add_argument("--w-wet-prior", type=float, default=0.0)  # poids du prior sur la part saturée de temps sec d'été, tirée de la part cartographiée en milieux humides et en eau libre
+    ap.add_argument("--learn-surface", action="store_true")  # épaisseur de l'horizon de surface apprise, départ à la valeur de --surface
     ap.add_argument("--w-band", type=float, default=0.0)  # poids de la barrière d'admissibilité : part des écarts régionaux (cases d'orage, temps de vidange des bas et des hauts débits) qui dépasse la tolérance ; nulle dans la tolérance
     ap.add_argument("--band-tolerance", type=float, default=1.5)  # tolérance d'admissibilité, rapport simulé sur observé
     ap.add_argument("--w-storms", type=float, default=0.0)  # poids de la réponse observée aux orages d'été (part ruisselée par classe de pluie et humidité préalable, écart absolu en logarithme) dans la perte
@@ -612,6 +616,9 @@ def main():
     model.root_kv_factor = args.root_kv_factor
     if args.surface:
         model.surface_depth_m, model.surface_exponent = (float(v) for v in args.surface.split(","))
+        model.learn_surface = args.learn_surface
+        with torch.no_grad():
+            model.log_surface_depth.fill_(math.log(model.surface_depth_m))
     if args.aquifer:
         phi_, k_, base_ = args.aquifer.split(",")
         model.aquifer = base_
@@ -769,6 +776,8 @@ def main():
         line["secondes"] = time.time() - t0
         line.update({"anisotropie": float(torch.exp(model.log_anisotropy)), "macropores": float(torch.exp(model.log_macropore)), "decroissance": float(torch.exp(model.log_decay)), "echelle_saturee_m": float(torch.exp(model.log_sat_scale)), "kc": float(model.kc()), "delai_j": float(torch.exp(model.log_lag)), "exposant_delai": float(model.lag_exponent), "roc_k_m_s": float(torch.exp(model.log_rock_k)) / 86400.0, "roc_porosite": float(torch.exp(model.log_rock_porosity)), "stress_psi50_m": float(torch.exp(model.log_stress_psi50)), "stress_forme": float(torch.exp(model.log_stress_shape))})
         line.update(law_summary(model))
+        if model.surface_depth_m > 0.0:
+            line["epaisseur_horizon_m"] = float(torch.exp(model.log_surface_depth).clamp(0.02, 0.3)) if model.learn_surface else model.surface_depth_m
         if model.aquifer is not None:
             with torch.no_grad():
                 pr = model.params()
