@@ -27,10 +27,12 @@ def main():
     n_all = g["topo_order"].shape[0]
     sets = upstream_sets(g["edge_index"], st["station_idx"], n_all)
     taken = np.zeros((dates.size, n_all), np.float64)  # prélèvements nets en m³/s, positifs quand l'eau est retirée
-    taken[:, w["surface_nodes"]] -= w["surface_m3s"][i0:i0 + dates.size]  # surface : positif quand le tronçon reçoit
-    taken[:, w["gw_nodes"]] -= w["gw_m3s"][i0:i0 + dates.size]  # nappe : même convention
+    np.add.at(taken, (slice(None), w["surface_nodes"]), -np.asarray(w["surface_m3s"][i0:i0 + dates.size], np.float64))  # surface : la série est positive quand le tronçon reçoit ; add.at cumule les points d'un même tronçon
+    ground = np.zeros_like(taken)
+    np.add.at(ground, (slice(None), w["gw_nodes"]), -np.asarray(w["gw_m3s"][i0:i0 + dates.size], np.float64))
+    taken += np.clip(ground, 0.0, None)  # nappe : le modèle ne prend que le prélèvement net positif de chaque tronçon et ignore les apports à la nappe
     month = dates.astype("datetime64[M]").astype(int) % 12 + 1
-    seasons = {"hiver": [12, 1, 2], "printemps": [3, 4, 5], "ete": [6, 7, 8], "automne": [9, 10, 11]}
+    seasons = {"hiver": [12, 1, 2], "printemps": [3, 4, 5], "ete": [6, 7, 8], "automne": [9, 10, 11], "annee": list(range(1, 13))}  # la conservation se juge sur l'année : une saison peut puiser au stock
     rows = []
     for k, sid in enumerate(st["station_ids"]):
         node = int(st["station_idx"][k])
