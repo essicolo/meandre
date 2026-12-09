@@ -255,7 +255,7 @@ class GraphModel(torch.nn.Module):
     def __init__(self, cfg, n_forcing, n_static):
         super().__init__()
         c = cfg["cell"]
-        self.cell = GatedStores(GatedStoresConfig(n_forcing=n_forcing, n_static=n_static, hidden=c["hidden"], latent_dim=c["latent_dim"], static_hidden=c["static_hidden"], n_monotone=c["n_monotone"], root_capacity_mm=c["root_capacity_mm"], hillslope_capacity_mm=c["hillslope_capacity_mm"], hillslope_max_residence_days=c["hillslope_max_residence_days"], groundwater_exponent=cfg["_groundwater_exponent"], groundwater_storage_ref_mm=c["groundwater_storage_ref_mm"], groundwater_baseflow_ref_mm_day=c["groundwater_baseflow_ref_mm_day"], groundwater_rate_log_range=c["groundwater_rate_log_range"], capacity_log_range=c["capacity_log_range"], temperature_scale_c=c["temperature_scale_c"], groundwater_floor_mm=c["groundwater_floor_mm"], gate_chunk_days=c["gate_chunk_days"], compile_step=c["compile_step"], split_reads_hillslope=c["split_reads_hillslope"]))
+        self.cell = GatedStores(GatedStoresConfig(n_forcing=n_forcing, n_static=n_static, hidden=c["hidden"], latent_dim=c["latent_dim"], static_hidden=c["static_hidden"], n_monotone=c["n_monotone"], root_capacity_mm=c["root_capacity_mm"], hillslope_capacity_mm=c["hillslope_capacity_mm"], hillslope_max_residence_days=c["hillslope_max_residence_days"], groundwater_exponent=cfg["_groundwater_exponent"], groundwater_storage_ref_mm=c["groundwater_storage_ref_mm"], groundwater_baseflow_ref_mm_day=c["groundwater_baseflow_ref_mm_day"], groundwater_rate_log_range=c["groundwater_rate_log_range"], capacity_log_range=c["capacity_log_range"], temperature_scale_c=c["temperature_scale_c"], groundwater_floor_mm=c["groundwater_floor_mm"], gate_chunk_days=c["gate_chunk_days"], compile_step=c["compile_step"], split_reads_hillslope=c["split_reads_hillslope"], gru_reads_stores=c["gru_reads_stores"], snow_scale_mm=c["snow_scale_mm"]))
         with torch.no_grad():
             self.cell.gate_head.bias.copy_(torch.tensor(c["initial_gate_bias"]))
         self.open_water_store = c["open_water_store"]
@@ -333,7 +333,7 @@ def open_water_day(water, precip, etp, keep, is_lake):
 def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_nodes=False):
     """Simule les jours [start, stop) du lot. Rend les débits (T, S) en m³/s aux stations, ou (T, N) à tous les tronçons du lot avec `all_nodes`, la neige aux tronçons demandés, l'état final, et les flux moyens par tronçon pour le contrôle."""
     laws = model.cell.static_laws(b.static)
-    gates = model.cell.gate_terms(b.inputs[:stop], laws.latent)
+    gates = None if model.cell.config.gru_reads_stores else model.cell.gate_terms(b.inputs[:stop], laws.latent)  # la GRU qui lit les stocks avance dans la boucle des jours
     dev = b.inputs.device
     if state is None:
         stores = model.cell.initial_state(b.n, device=dev)
@@ -348,7 +348,7 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
     keep = torch.exp(-1.0 / model.open_water_residence_days()) if model.open_water_store else None
 
     def run(stores, q_prev, lake_s, water, lo, hi):
-        out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], gates[lo:hi], laws, b.pumping[lo:hi], keep_states=keep_snow is not None)
+        out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], None if gates is None else gates[lo:hi], laws, b.pumping[lo:hi], keep_states=keep_snow is not None, forcing=b.inputs[lo:hi])
         if keep is None:
             open_water = b.precip[lo:hi] - b.etp[lo:hi]  # la pluie sur l'eau libre va à la rivière le jour même
         else:
@@ -564,7 +564,14 @@ def main():
     dev = torch.device(args.device)
     model = GraphModel(cfg, n_forcing=len(D["forcing_names"]) + 1 + 2, n_static=D["static"].shape[1]).to(dev)
     if args.resume:
-        res = model.load_state_dict(torch.load(args.resume, map_location=dev), strict=False)
+        saved = torch.load(args.resume, map_location=dev)
+        if model.cell.config.gru_reads_stores and "cell.recurrent.weight_ih_l0" in saved:  # départ depuis une GRU qui ne lisait pas les stocks : mêmes poids, colonnes des niveaux des stocks à zéro
+            for k in ("weight_ih", "weight_hh", "bias_ih", "bias_hh"):
+                w = saved.pop(f"cell.recurrent.{k}_l0")
+                if k == "weight_ih":
+                    w = torch.cat([w, torch.zeros(w.shape[0], 4, dtype=w.dtype, device=w.device)], dim=1)
+                saved[f"cell.recurrent_cell.{k}"] = w
+        res = model.load_state_dict(saved, strict=False)
         assert not res.unexpected_keys and set(res.missing_keys) <= {"log_open_water"}, res  # seul le temps de séjour de l'eau libre peut manquer, repris à sa valeur de départ
         log("reprise :", res)
     opt = torch.optim.Adam(model.parameters(), lr=cfg["training"]["lr"])

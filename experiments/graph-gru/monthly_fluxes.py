@@ -76,11 +76,11 @@ def main():
             state = tg.spinup(model, b, spin_days, p["spinup_passes"])
             stores = state[0]
             laws = model.cell.static_laws(b.static)
-            gates = model.cell.gate_terms(b.inputs[:end], laws.latent)
+            gates = None if model.cell.config.gru_reads_stores else model.cell.gate_terms(b.inputs[:end], laws.latent)
             chunk = model.cell.config.gate_chunk_days
             for lo in range(i_train, end, chunk):
                 hi = min(lo + chunk, end)
-                out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], gates[lo:hi], laws, b.pumping[lo:hi], keep_states=True)
+                out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], None if gates is None else gates[lo:hi], laws, b.pumping[lo:hi], keep_states=True, forcing=b.inputs[lo:hi])
                 series = [b.precip[lo:hi], b.etp[lo:hi]] + [out[k] for k in FLUX_KEYS] + [out["storage"][..., i] for i in range(4)]
                 m = month_t[lo - i_train:hi - i_train]
                 for i, s in enumerate(series):

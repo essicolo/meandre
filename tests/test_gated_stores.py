@@ -169,3 +169,33 @@ def test_split_reading_hillslope_closes_balance_and_rises_with_fill(case):
     fill = torch.linspace(0.0, 1.0, 11, dtype=torch.float64)
     h = (laws.weight[:, 4, None, :] * torch.sigmoid(laws.slope[:, 4, None, :] * (fill[None, :, None] - laws.knot[:, 4, None, :]))).sum(-1)
     assert bool((h.diff(dim=-1) >= 0.0).all())
+
+
+def test_gru_reading_stores_closes_balance_and_reads_the_stores():
+    """GRU qui avance dans la boucle des stocks : bilan fermé sur 25 ans, état caché rendu avec les stocks, et des portes qui changent quand seul le stock de départ change."""
+    torch.manual_seed(5)
+    config = dataclasses.replace(CONFIG, gru_reads_stores=True)
+    model = GatedStores(config).double()
+    for p in model.parameters():
+        torch.nn.init.normal_(p, std=0.5)
+    days = 3 * 365
+    day = torch.arange(days, dtype=torch.float64)[:, None]
+    season = torch.cos(2.0 * math.pi * (day - 200.0) / 365.0)
+    temp = 5.0 + 15.0 * season + torch.randn(days, NODES, dtype=torch.float64) * 4.0
+    precip = torch.clamp(torch.randn(days, NODES, dtype=torch.float64) * 6.0 - 2.0, min=0.0)
+    etp = torch.clamp(2.0 + 2.5 * season, min=0.0).expand(days, NODES).clone()
+    forcing = torch.stack([precip / 5.0, temp / 10.0, etp / 3.0, season.expand(days, NODES)], dim=-1)
+    with torch.no_grad():
+        laws = model.static_laws(torch.randn(NODES, config.n_static, dtype=torch.float64))
+        start = model.initial_state(NODES, dtype=torch.float64)
+        assert start.shape == (NODES, 4 + config.hidden)
+        pumping = torch.full_like(precip, 0.2)
+        out, end = model.run(start, precip, temp, etp, None, laws, pumping, forcing=forcing)
+        left = out["q_fast"] + out["q_interflow"] + out["q_base"] + out["etr"] + out["pumping_taken"]
+        residual = precip.sum(0) - left.sum(0) - end[:, :4].sum(-1)
+        assert float(residual.abs().max()) < 1e-8 * float(precip.sum(0).max())
+        wet = start.clone()
+        wet[:, 1] = 100.0  # zone racinaire pleine au départ, rien d'autre ne change
+        out_wet, _ = model.run(wet, precip[:1], temp[:1], etp[:1], None, laws, pumping[:1], forcing=forcing[:1])
+        out_dry, _ = model.run(start, precip[:1], temp[:1], etp[:1], None, laws, pumping[:1], forcing=forcing[:1])
+        assert float((out_wet["snowfall"] - out_dry["snowfall"]).abs().max()) > 1e-6  # la part de neige ne lit aucun stock : seule la GRU la fait changer

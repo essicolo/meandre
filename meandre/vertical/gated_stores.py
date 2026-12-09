@@ -1,6 +1,6 @@
 """Stocks conservatifs commandés par un réseau récurrent (2026-12-09).
 
-Par tronçon, quatre stocks d'eau en mm rapportés à la surface de terre du tronçon : neige, zone racinaire, versant, nappe. Un réseau récurrent (GRU) à poids communs lit le forçage du jour et un vecteur tiré des attributs du tronçon. Il ne sort que des termes de porte : il ne porte jamais d'eau, ne lit ni les stocks ni les prélèvements. Chaque flux est une fraction, comprise entre 0 et 1, du stock d'où l'eau sort : aucun stock ne devient négatif et le bilan ferme par construction.
+Par tronçon, quatre stocks d'eau en mm rapportés à la surface de terre du tronçon : neige, zone racinaire, versant, nappe. Un réseau récurrent (GRU) à poids communs lit le forçage du jour et un vecteur tiré des attributs du tronçon. Il ne sort que des termes de porte : il ne porte jamais d'eau et ne lit pas les prélèvements. Avec `gru_reads_stores`, il avance jour par jour dans la boucle des stocks et lit leur niveau, si bien que son état caché et les stocks forment ensemble l'état du tronçon ; sinon il ne lit que le forçage et ses termes se calculent pour toute la série en un appel. Chaque flux est une fraction, comprise entre 0 et 1, du stock d'où l'eau sort : aucun stock ne devient négatif et le bilan ferme par construction.
 
 Flux du jour, dans l'ordre :
 - la précipitation se partage en neige et pluie, part de neige sigmoïde(g − k T), décroissante avec la température T ;
@@ -48,6 +48,8 @@ class GatedStoresConfig:
     gate_chunk_days: int = 365  # la GRU se calcule par tranches de cette longueur, recalculées au retour du gradient
     compile_step: bool = False  # pas journalier compilé par torch.compile : mêmes calculs, opérations fusionnées
     split_reads_hillslope: bool = False  # le partage entre écoulement hypodermique et recharge lit le remplissage du versant (porte croissante), au lieu du seul réseau récurrent
+    gru_reads_stores: bool = False  # vrai : la GRU avance jour par jour dans la boucle des stocks et lit leur niveau ; son état caché fait partie de l'état du tronçon
+    snow_scale_mm: float = 100.0  # échelle du stock de neige lu par la GRU, log(1 + S / échelle)
 
 
 @dataclass
@@ -107,7 +109,10 @@ class GatedStores(nn.Module):
         self.encoder = nn.Sequential(nn.Linear(c.n_static, c.static_hidden), nn.SiLU(), nn.Linear(c.static_hidden, c.latent_dim))
         self.store_gates = STORE_GATES + ("split",) if c.split_reads_hillslope else STORE_GATES
         self.static_head = nn.Linear(c.latent_dim, 3 + 3 * len(self.store_gates) * c.n_monotone)
-        self.recurrent = nn.GRU(c.n_forcing + c.latent_dim, c.hidden)
+        if c.gru_reads_stores:
+            self.recurrent_cell = nn.GRUCell(c.n_forcing + c.latent_dim + 4, c.hidden)  # forçage du jour, vecteur du tronçon, niveaux des quatre stocks
+        else:
+            self.recurrent = nn.GRU(c.n_forcing + c.latent_dim, c.hidden)
         self.gate_head = nn.Linear(c.hidden, len(RECURRENT_GATES))
         self.snowfall_slope_raw = nn.Parameter(torch.zeros(()))
         self.melt_slope_raw = nn.Parameter(torch.zeros(()))
@@ -149,29 +154,41 @@ class GatedStores(nn.Module):
         return self._gate_chunk(x, None)
 
     def initial_state(self, n_nodes: int, dtype=torch.float32, device=None) -> torch.Tensor:
-        """Stocks vides, (N, 4) : neige, zone racinaire, versant, nappe."""
-        return torch.zeros(n_nodes, 4, dtype=dtype, device=device)
+        """Stocks vides, (N, 4) : neige, zone racinaire, versant, nappe ; suivis de l'état caché de la GRU, (N, 4 + H), quand elle lit les stocks."""
+        width = 4 + (self.config.hidden if self.config.gru_reads_stores else 0)
+        return torch.zeros(n_nodes, width, dtype=dtype, device=device)
 
     def groundwater_step(self, storage: torch.Tensor, rate: torch.Tensor) -> torch.Tensor:
         """Stock de la nappe après un jour de vidange dS/dt = −c S^n, solution exacte."""
         return groundwater_step(storage, rate, self.config.groundwater_exponent, self.config.groundwater_floor_mm)
 
-    def run(self, state: torch.Tensor, precip: torch.Tensor, temp: torch.Tensor, etp: torch.Tensor, gates: torch.Tensor, laws: StaticLaws, pumping: torch.Tensor, keep_states: bool = False):
-        """Simule les jours de `precip` (T, N), mm/j. `gates` (T, N, 7) de `gate_terms`, `pumping` (T, N) en mm/j. Rend les flux en mm/j, (T, N), et l'état final (N, 4)."""
+    def run(self, state: torch.Tensor, precip: torch.Tensor, temp: torch.Tensor, etp: torch.Tensor, gates, laws: StaticLaws, pumping: torch.Tensor, keep_states: bool = False, forcing=None):
+        """Simule les jours de `precip` (T, N), mm/j. `gates` (T, N, 7) de `gate_terms` ; quand la GRU lit les stocks, `gates` vaut None et `forcing` (T, N, F) est l'entrée centrée-réduite de la GRU. `pumping` (T, N) en mm/j. Rend les flux en mm/j, (T, N), et l'état final (N, 4) ou (N, 4 + H)."""
         c = self.config
         t_scaled = temp / c.temperature_scale_c
-        f_snow_all = torch.sigmoid(gates[..., 0] - nn.functional.softplus(self.snowfall_slope_raw) * t_scaled)
-        f_melt_all = torch.sigmoid(gates[..., 1] + nn.functional.softplus(self.melt_slope_raw) * t_scaled)
+        k_snow = nn.functional.softplus(self.snowfall_slope_raw)
+        k_melt = nn.functional.softplus(self.melt_slope_raw)
         n_store = len(self.store_gates)
-        split_all = [None] * gates.shape[0] if c.split_reads_hillslope else torch.sigmoid(gates[..., 6])
-        g_store_all = gates[..., 2:2 + n_store]
         floor = 1.0 / c.hillslope_max_residence_days
         gate_capacity = laws.capacity[:, [0, 0, 0] + [1] * (n_store - 3)]  # ruissellement, évapotranspiration et percolation lisent la zone racinaire ; la vidange et le partage du versant, le versant
-        snow, root, hill, ground = state.unbind(-1)
+        snow, root, hill, ground = state[:, :4].unbind(-1)
+        hidden = state[:, 4:] if c.gru_reads_stores else None
+        if c.gru_reads_stores:
+            n = state.shape[0]
+            scale = torch.cat([torch.full((n, 1), c.snow_scale_mm, dtype=state.dtype, device=state.device), laws.capacity.to(state.dtype), torch.full((n, 1), c.groundwater_storage_ref_mm, dtype=state.dtype, device=state.device)], dim=1)
         rate = laws.groundwater_rate
         fluxes, stores = [], []
         for day in range(precip.shape[0]):
-            snow, root, hill, ground, flux = self._day(snow, root, hill, ground, f_snow_all[day], f_melt_all[day], split_all[day], g_store_all[day], precip[day], etp[day], pumping[day], gate_capacity, laws.weight, laws.slope, laws.knot, rate, floor, c.groundwater_exponent, c.groundwater_floor_mm)
+            if c.gru_reads_stores:
+                level = torch.log1p(torch.clamp(torch.stack([snow, root, hill, ground], dim=-1), min=0.0) / scale)
+                hidden = self.recurrent_cell(torch.cat([forcing[day], laws.latent, level], dim=-1), hidden)
+                g = self.gate_head(hidden)
+            else:
+                g = gates[day]
+            f_snow = torch.sigmoid(g[:, 0] - k_snow * t_scaled[day])
+            f_melt = torch.sigmoid(g[:, 1] + k_melt * t_scaled[day])
+            split = None if c.split_reads_hillslope else torch.sigmoid(g[:, 6])
+            snow, root, hill, ground, flux = self._day(snow, root, hill, ground, f_snow, f_melt, split, g[:, 2:2 + n_store], precip[day], etp[day], pumping[day], gate_capacity, laws.weight, laws.slope, laws.knot, rate, floor, c.groundwater_exponent, c.groundwater_floor_mm)
             fluxes.append(flux)
             if keep_states:
                 stores.append(torch.stack([snow, root, hill, ground], dim=-1))
@@ -179,4 +196,5 @@ class GatedStores(nn.Module):
         out = {k: stacked[:, i] for i, k in enumerate(FLUXES)}
         if keep_states:
             out["storage"] = torch.stack(stores)
-        return out, torch.stack([snow, root, hill, ground], dim=-1)
+        final = torch.stack([snow, root, hill, ground], dim=-1)
+        return out, (final if hidden is None else torch.cat([final, hidden], dim=-1))
