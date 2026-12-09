@@ -299,6 +299,8 @@ class Batch:
         lake_share = np.where(g["is_lake"][nodes], 0.0, 0.0)
         names_s = D["static_raw_names"]
         fw = D["static_raw"][nodes, names_s.index("f_water_raw")] if "f_water_raw" in names_s else lake_share
+        if cfg["cell"]["open_water_in_cell"]:  # eau libre hors lacs routés traitée par la cellule comme le reste du tronçon (la GRU lit la fraction de lacs et les attributs des milieux humides) ; seuls les lacs routés gardent la pluie directe
+            fw = np.where(g["is_lake"][nodes], fw, 0.0)
         self.f_water = torch.tensor(np.clip(np.nan_to_num(fw), 0.0, 1.0), dtype=torch.float32, device=device)
         T = precip.shape[0]
         pump = np.zeros((T, nodes.size), np.float32)
