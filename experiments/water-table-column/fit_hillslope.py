@@ -67,6 +67,7 @@ class BasinHillslope(nn.Module):
     tranches = None  # (parts de surface, largeurs relatives) des positions tirées de l'indice topographique, voir --tranches ; absent, deux positions
     topmodel = None  # part saturée de TOPMODEL généralisé tirée de l'indice topographique du bassin, voir --topmodel
     hand = None  # géométrie mesurée du versant (classes de distance au cours d'eau, hauteur au-dessus du cours d'eau), voir --hand
+    porosity_suction_m = 0.0  # succion (m) à laquelle la porosité de drainage de la zone saturée se lit sur la rétention du bassin ; 0, porosité apprise, voir --porosity-from-retention
     lateral_scheme = "sweep"  # schéma de l'écoulement latéral de la zone saturée de Boussinesq, voir --lateral-scheme
 
     def __init__(self, attributes: dict, mlps: set, rock_thickness_m: float):
@@ -159,7 +160,10 @@ class BasinHillslope(nn.Module):
                 log_phi = log_phi + h[:, 5] * math.log(10.0)
                 log_k = log_k + h[:, 6] * math.log(30.0)
             # Plages : porosité de drainage 0,002 à 0,3 (tills compacts de la banque de matériaux à sables) ; conductivité 1e-7 à 1e-2 m/s (till compact à gravier, Forsmark et Sleepers River pour le till)
-            extra = dict(drainable_porosity=two(torch.exp(log_phi).clamp(0.002, 0.3)))
+            phi = torch.exp(log_phi)
+            if self.porosity_suction_m > 0.0:  # même sol que la zone racinaire : l'eau libérée par une baisse de la nappe est la teneur à saturation moins la teneur à la succion donnée (van Genuchten, teneur résiduelle nulle)
+                phi = thetas - thetas * (1.0 + (alpha * self.porosity_suction_m) ** n_vg) ** (-(1.0 - 1.0 / n_vg))
+            extra = dict(drainable_porosity=two(phi.clamp(0.002, 0.3)))
             ks_lat = torch.exp(log_k).clamp(1e-7 * 86400.0, 1e-2 * 86400.0)
             decay = None
             if self.shallow:  # sol perméable au-dessus du till : conductivité qui décroît avec la profondeur sous les racines ; plages 1e-6 à 1e-2 m/s et 0,05 à 3 m
@@ -538,6 +542,7 @@ def main():
     ap.add_argument("--w-wells-shape", type=float, default=0.0)  # poids des fluctuations de la nappe aux puits, séries centrées-réduites (écart des variations sur 7 jours)
     ap.add_argument("--wells-series", default="")  # <puits-series.npz> de build_wells.py, requis par --w-wells-shape
     ap.add_argument("--w-wet-prior", type=float, default=0.0)  # poids du prior sur la part saturée de temps sec d'été, tirée de la part cartographiée en milieux humides et en eau libre
+    ap.add_argument("--porosity-from-retention", type=float, default=0.0)  # succion en m, par exemple 1 : porosité de drainage de la zone saturée lue sur la rétention apprise de chaque bassin au lieu d'un paramètre libre
     ap.add_argument("--learn-surface", action="store_true")  # épaisseur de l'horizon de surface apprise, départ à la valeur de --surface
     ap.add_argument("--withdrawals", default="")  # <prelevements-bassins.npz> : pompage souterrain retiré de la zone saturée et apport net de surface ajouté au débit, en mm/j par bassin
     ap.add_argument("--w-band", type=float, default=0.0)  # poids de la barrière d'admissibilité : part des écarts régionaux (cases d'orage, temps de vidange des bas et des hauts débits) qui dépasse la tolérance ; nulle dans la tolérance
@@ -625,6 +630,7 @@ def main():
         model.learn_surface = args.learn_surface
         with torch.no_grad():
             model.log_surface_depth.fill_(math.log(model.surface_depth_m))
+    model.porosity_suction_m = args.porosity_from_retention
     if args.aquifer:
         phi_, k_, base_ = args.aquifer.split(",")
         model.aquifer = base_
@@ -693,7 +699,7 @@ def main():
         model.topmodel = TopmodelSaturation(TwiDistribution(torch.tensor(z["quantiles"][sel], dtype=dtype), cdf, min_tail_rate=1.0 / float(n_)), float(n_), mean_x=torch.tensor(z["mean_exp"][sel], dtype=dtype))
         model.topmodel_min_fill = args.topmodel_min_fill
     if args.resume:  # reprise d'un entraînement : paramètres d'un modèle enregistré, optimiseur repris à zéro
-        model.load_state_dict(torch.load(args.resume))
+        print("reprise :", model.load_state_dict(torch.load(args.resume), strict=False))
     if args.freeze_routing:
         for p_ in (model.log_lag, model.lag_exponent, model.lake_lag):
             p_.requires_grad_(False)
