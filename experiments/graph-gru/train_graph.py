@@ -225,7 +225,7 @@ class GraphModel(torch.nn.Module):
     def __init__(self, cfg, n_forcing, n_static):
         super().__init__()
         c = cfg["cell"]
-        self.cell = GatedStores(GatedStoresConfig(n_forcing=n_forcing, n_static=n_static, hidden=c["hidden"], latent_dim=c["latent_dim"], static_hidden=c["static_hidden"], n_monotone=c["n_monotone"], root_capacity_mm=c["root_capacity_mm"], hillslope_capacity_mm=c["hillslope_capacity_mm"], hillslope_max_residence_days=c["hillslope_max_residence_days"], groundwater_exponent=cfg["_groundwater_exponent"], groundwater_storage_ref_mm=c["groundwater_storage_ref_mm"], groundwater_baseflow_ref_mm_day=c["groundwater_baseflow_ref_mm_day"], groundwater_rate_log_range=c["groundwater_rate_log_range"], capacity_log_range=c["capacity_log_range"], temperature_scale_c=c["temperature_scale_c"]))
+        self.cell = GatedStores(GatedStoresConfig(n_forcing=n_forcing, n_static=n_static, hidden=c["hidden"], latent_dim=c["latent_dim"], static_hidden=c["static_hidden"], n_monotone=c["n_monotone"], root_capacity_mm=c["root_capacity_mm"], hillslope_capacity_mm=c["hillslope_capacity_mm"], hillslope_max_residence_days=c["hillslope_max_residence_days"], groundwater_exponent=cfg["_groundwater_exponent"], groundwater_storage_ref_mm=c["groundwater_storage_ref_mm"], groundwater_baseflow_ref_mm_day=c["groundwater_baseflow_ref_mm_day"], groundwater_rate_log_range=c["groundwater_rate_log_range"], capacity_log_range=c["capacity_log_range"], temperature_scale_c=c["temperature_scale_c"], groundwater_floor_mm=c["groundwater_floor_mm"], gate_chunk_days=c["gate_chunk_days"]))
         with torch.no_grad():
             self.cell.gate_head.bias.copy_(torch.tensor(c["initial_gate_bias"]))
 
@@ -272,12 +272,14 @@ class Batch:
             ok = p >= 0
             if ok.any():
                 target[:, p[ok]] = sign * w[val_key][:T][:, ok]
-        self.pumping = torch.clamp(torch.tensor(pump), min=0.0).to(device)  # mm/j pris dans la nappe ; les rares apports à la nappe (moins de 0,1 mm/j) sont ignorés
+        land_share = torch.clamp(1.0 - self.f_water, min=cfg["cell"]["min_land_share"])
+        self.pumping = (torch.clamp(torch.tensor(pump), min=0.0).to(device) / land_share)  # mm/j de l'aire locale ramenés à la surface de terre, où vit la nappe ; les rares apports à la nappe (moins de 0,1 mm/j) sont ignorés
+        self.is_lake = torch.tensor(g["is_lake"][nodes], device=device)
         self.net_w = torch.tensor(surf).to(device)  # m³/s nets au tronçon, positifs quand le tronçon reçoit
         self.n = nodes.size
 
 
-def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, chunk=365):
+def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None):
     """Simule les jours [start, stop) du lot. Rend les débits aux stations (T, S) en m³/s, la neige aux tronçons demandés, l'état final, et les flux médians par tronçon pour le contrôle."""
     laws = model.cell.static_laws(b.static)
     gates = model.cell.gate_terms(b.inputs[:stop], laws.latent)
@@ -294,7 +296,7 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, chunk
     def run(stores, q_prev, lake_s, lo, hi):
         out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], gates[lo:hi], laws, b.pumping[lo:hi], keep_states=keep_snow is not None)
         runoff = land * (out["q_fast"] + out["q_interflow"] + out["q_base"]) + b.f_water * (b.precip[lo:hi] - b.etp[lo:hi])
-        q_lat = torch.clamp(runoff, min=0.0) * to_m3s
+        q_lat = torch.where(b.is_lake, runoff, torch.clamp(runoff, min=0.0)) * to_m3s  # un lac routé peut perdre par évaporation ; son stock est borné à zéro
         qs = []
         for d in range(hi - lo):
             q_prev, lake_s = b.router.step(q_lat[d], q_prev, b.net_w[lo + d], lake_s)
@@ -304,6 +306,7 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, chunk
         return stores, q_prev, lake_s, torch.stack(qs), snow, flux
 
     q_all, snow_all, flux_all = [], [], []
+    chunk = model.cell.config.gate_chunk_days  # même découpage que la GRU : un point de contrôle par bloc
     for lo in range(start, stop, chunk):
         hi = min(lo + chunk, stop)
         if grad and torch.is_grad_enabled():
@@ -341,12 +344,13 @@ def basin_precip(D):
     return out
 
 
-def recession_masks(q_mm, p, months):
-    """Jours secs d'été (pluie de bassin sous 1 mm la veille, le jour et le lendemain, mois donnés) ; par station, 20 % les plus bas et les plus hauts des débits observés valides."""
+def recession_masks(q_mm, p, months, rc):
+    """Jours secs d'été (pluie de bassin sous le seuil la veille, le jour et le lendemain, mois déclarés) ; par station, quantiles bas et hauts des débits observés valides."""
     T, S = q_mm.shape
     dry = np.zeros((T, S), bool)
-    summer = np.isin(months, [6, 7, 8, 9, 10])
-    dry[1:-1] = (p[:-2] < 1) & (p[1:-1] < 1) & (p[2:] < 1) & summer[1:-1, None]
+    summer = np.isin(months, rc["months"])
+    wet = rc["dry_precip_mm"]
+    dry[1:-1] = (p[:-2] < wet) & (p[1:-1] < wet) & (p[2:] < wet) & summer[1:-1, None]
     x = np.full_like(q_mm, np.nan)
     y = np.full_like(q_mm, np.nan)
     x[1:-1], y[1:-1] = q_mm[1:-1], (q_mm[:-2] - q_mm[2:]) / 2.0
@@ -355,9 +359,9 @@ def recession_masks(q_mm, p, months):
     tau = np.full((2, S), np.nan)
     for k in range(S):
         v = valid[:, k]
-        if v.sum() < 50:
+        if v.sum() < rc["min_days"]:
             continue
-        lo, hi = np.quantile(x[v, k], [0.2, 0.8])
+        lo, hi = np.quantile(x[v, k], [rc["low_quantile"], rc["high_quantile"]])
         low[:, k], high[:, k] = v & (x[:, k] <= lo), v & (x[:, k] >= hi)
         yl, yh = y[low[:, k], k].mean(), y[high[:, k], k].mean()
         if yl > 0 and yh > 0:
@@ -471,26 +475,26 @@ def main():
     p_basin = basin_precip(D)
     months = dates[:end].month.to_numpy()
     tr = slice(i_train, i_train_end)
-    low, high, tau = recession_masks(q_mm[tr], p_basin[tr], months[tr])
+    low, high, tau = recession_masks(q_mm[tr], p_basin[tr], months[tr], cfg["recession"])
     log(f"temps de vidange observés (médianes) : bas débits {np.nanmedian(tau[0]):.1f} j, hauts débits {np.nanmedian(tau[1]):.1f} j, {int(np.isfinite(tau[0]).sum())} stations")
     storms = storm_targets({"dates": D["dates"][:end], "apport": p_basin, "q_obs": q_obs}, np.arange(i_train, i_train_end), to_m3s, D["ids"])
     snow_obs, snow_nodes = neisim_targets(cfg, D)
     log(f"NEISIM : {snow_nodes.size} tronçons du domaine simulé")
+    w = cfg["loss"]
     thresholds = []
     for s in range(len(D["ids"])):
         qq = q_obs[i_train:i_train_end, s]
         qq = qq[np.isfinite(qq)]
-        thresholds.append(float(np.quantile(qq, 0.75)) if qq.size > 100 else float("inf"))
+        thresholds.append(float(np.quantile(qq, w["peak_quantile"])) if qq.size > w["min_valid_days"] else float("inf"))
     thresholds = torch.tensor(thresholds, dtype=torch.float64)
     fit_all = torch.tensor(~D["held"]) & torch.isfinite(thresholds)
     doy = torch.tensor(dates[:end].dayofyear.to_numpy())
-    winter = torch.tensor(np.isin(months, [11, 12, 1, 2, 3, 4, 5]))
+    winter = torch.tensor(np.isin(months, w["snow_months"]))
     dev = torch.device(args.device)
     model = GraphModel(cfg, n_forcing=len(D["forcing_names"]) + 1 + 2, n_static=D["static"].shape[1]).to(dev)
     if args.resume:
         log("reprise :", model.load_state_dict(torch.load(args.resume, map_location=dev)))
     opt = torch.optim.Adam(model.parameters(), lr=cfg["training"]["lr"])
-    w = cfg["loss"]
     epochs = args.epochs if args.epochs is not None else cfg["training"]["epochs"]
     spin_days = i_train
     q_obs_t = torch.tensor(q_obs)
@@ -534,9 +538,11 @@ def main():
                 loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow"}[k]] * v.to(dev) for k, v in terms.items())
                 opt.zero_grad()
                 loss.backward()
-                gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
-                if math.isfinite(gnorm):
-                    opt.step()
+                gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["training"]["clip_grad_norm"]))
+                if not math.isfinite(gnorm):
+                    bad = [n_ for n_, p_ in model.named_parameters() if p_.grad is not None and not torch.isfinite(p_.grad).all()]
+                    raise SystemExit(f"gradient non fini au lot {bi} de l'époque {epoch} : {bad}")
+                opt.step()
                 n_batches_done += 1
                 line = dict(epoch=epoch, batch=bi, nodes=b.n, stations=int(fit.sum()), perte=float(loss.detach()), **{k: float(v.detach()) for k, v in terms.items()}, vidange_bas_rapport=tau_ratio[0], vidange_haut_rapport=tau_ratio[1], norme_gradient=gnorm, secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, etr_mm_an=float(flux[3].mean()) * 365.0, base_mm_an=float(flux[2].mean()) * 365.0)
                 for k_ in ("orages_rapport_c0", "orages_rapport_c1", "orages_rapport_c2", "orages_rapport_c3", "orages_rapport_sec", "orages_rapport_humide"):

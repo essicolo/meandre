@@ -109,3 +109,22 @@ def test_two_blocks_equal_one_run(case):
         second, end2 = model.run(mid, precip[cut:], temp[cut:], etp[cut:], gates[cut:], laws, zero[cut:])
     assert torch.equal(end, end2)
     assert torch.equal(whole["q_base"], torch.cat([first["q_base"], second["q_base"]]))
+
+
+def test_gradient_finite_when_pumping_empties_the_store():
+    torch.set_default_dtype(torch.float32)
+    torch.manual_seed(0)
+    model = GatedStores(CONFIG)
+    days, nodes = 200, 4
+    precip = torch.zeros(days, nodes)
+    temp = torch.full((days, nodes), 15.0)
+    etp = torch.full((days, nodes), 3.0)
+    forcing = torch.randn(days, nodes, CONFIG.n_forcing)
+    laws = model.static_laws(torch.randn(nodes, CONFIG.n_static))
+    gates = model.gate_terms(forcing, laws.latent)
+    start = model.initial_state(nodes)
+    start[:, GROUNDWATER] = 5.0
+    out, end = model.run(start, precip, temp, etp, gates, laws, torch.full((days, nodes), 1.0))
+    assert float(end[:, GROUNDWATER].max()) == 0.0
+    (out["q_base"].sum() + out["etr"].sum()).backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)

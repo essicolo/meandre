@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 RECURRENT_GATES = ("snowfall", "melt", "runoff", "et", "root", "hillslope", "split")
 STORE_GATES = ("runoff", "et", "root", "hillslope")  # portes qui lisent un remplissage
@@ -43,6 +44,8 @@ class GatedStoresConfig:
     groundwater_rate_log_range: float  # le taux d'un tronçon s'écarte au plus de ce facteur (en logarithme) de la valeur commune
     capacity_log_range: float  # idem pour les capacités
     temperature_scale_c: float  # échelle de la température dans les portes de neige
+    groundwater_floor_mm: float = 1e-3  # plancher du stock dans la puissance de la loi de vidange, mm
+    gate_chunk_days: int = 365  # la GRU se calcule par tranches de cette longueur, recalculées au retour du gradient
 
 
 @dataclass
@@ -86,9 +89,22 @@ class GatedStores(nn.Module):
 
     def gate_terms(self, forcing: torch.Tensor, latent: torch.Tensor) -> torch.Tensor:
         """Termes g_t des portes, (T, N, 7), pour toute la série. `forcing` (T, N, F) centré-réduit. Ni stock ni prélèvement n'entrent ici."""
-        x = torch.cat([forcing, latent[None].expand(forcing.shape[0], -1, -1)], dim=-1)
-        hidden, _ = self.recurrent(x)
-        return self.gate_head(hidden)
+        chunks, h = [], None
+        for lo in range(0, forcing.shape[0], self.config.gate_chunk_days):
+            x = torch.cat([forcing[lo:lo + self.config.gate_chunk_days], latent[None].expand(min(self.config.gate_chunk_days, forcing.shape[0] - lo), -1, -1)], dim=-1)
+            if torch.is_grad_enabled():
+                g, h = checkpoint(self._gate_chunk, x, h, use_reentrant=False) if h is not None else checkpoint(self._gate_chunk_first, x, use_reentrant=False)
+            else:
+                g, h = self._gate_chunk(x, h)
+            chunks.append(g)
+        return torch.cat(chunks)
+
+    def _gate_chunk(self, x, h):
+        hidden, h = self.recurrent(x, h)
+        return self.gate_head(hidden), h
+
+    def _gate_chunk_first(self, x):
+        return self._gate_chunk(x, None)
 
     def initial_state(self, n_nodes: int, dtype=torch.float32, device=None) -> torch.Tensor:
         """Stocks vides, (N, 4) : neige, zone racinaire, versant, nappe."""
@@ -100,7 +116,8 @@ class GatedStores(nn.Module):
         if n == 1.0:
             return storage * torch.exp(-rate)
         s = torch.clamp(storage, min=0.0)
-        return s * (1.0 + (n - 1.0) * rate * s ** (n - 1.0)) ** (-1.0 / (n - 1.0))
+        s_power = torch.clamp(s, min=self.config.groundwater_floor_mm) ** (n - 1.0)  # S^(n-1) a une dérivée infinie en 0 quand n < 2 : plancher sous lequel le gradient de la puissance s'annule
+        return s * (1.0 + (n - 1.0) * rate * s_power) ** (-1.0 / (n - 1.0))
 
     def run(self, state: torch.Tensor, precip: torch.Tensor, temp: torch.Tensor, etp: torch.Tensor, gates: torch.Tensor, laws: StaticLaws, pumping: torch.Tensor, keep_states: bool = False):
         """Simule les jours de `precip` (T, N), mm/j. `gates` (T, N, 7) de `gate_terms`, `pumping` (T, N) en mm/j. Rend les flux en mm/j, (T, N), et l'état final (N, 4)."""

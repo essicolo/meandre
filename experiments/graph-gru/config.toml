@@ -33,6 +33,9 @@ groundwater_baseflow_ref_mm_day = 0.5
 groundwater_rate_log_range = 3.4 # facteur 30 au plus autour de la valeur commune
 capacity_log_range = 1.6 # facteur 5 au plus
 temperature_scale_c = 5.0
+min_land_share = 0.05 # part de terre minimale d'un tronçon pour ramener le pompage à la surface de terre
+groundwater_floor_mm = 1e-3 # plancher du stock dans la puissance n-1 de la loi de vidange, pour un gradient fini quand le pompage vide la nappe
+gate_chunk_days = 365 # jours par point de contrôle du gradient, pour la GRU et la boucle des stocks et du routage
 # Biais de départ des portes (neige, fonte, ruissellement, évapotranspiration, percolation, vidange du versant, part hypodermique)
 initial_gate_bias = [0.0, -3.0, -3.0, 1.0, -2.0, -2.0, 0.0]
 
@@ -50,9 +53,20 @@ w_snow = 0.5 # NEISIM, équivalent en eau du stock de neige
 w_recession = 0.5 # temps de vidange des jours secs d'été, bas et hauts débits
 w_storms = 0.5 # part ruisselée des orages d'été par classe de pluie et humidité préalable
 band = 1.5 # plage admise des cibles auxiliaires, rapport simulé sur observé
+peak_quantile = 0.75 # seuil des pointes de la perte de débit, quantile des débits observés d'entraînement
+min_valid_days = 100 # jours observés minimaux pour qu'une station entre dans la perte
+snow_months = [11, 12, 1, 2, 3, 4, 5] # mois où NEISIM entre dans la perte
+
+[recession]
+months = [6, 7, 8, 9, 10] # mois des récessions d'été
+dry_precip_mm = 1.0 # pluie de bassin maximale la veille, le jour et le lendemain d'un jour sec
+min_days = 50 # jours secs minimaux par station
+low_quantile = 0.2 # bas débits : quantile supérieur
+high_quantile = 0.8 # hauts débits : quantile inférieur
 
 [training]
 epochs = 20
 lr = 3e-3
 max_batch_nodes = 1500 # tronçons par lot de bassins entiers ; la GRU garde T x N x 4H valeurs pour le gradient
 seed = 7
+clip_grad_norm = 1.0
