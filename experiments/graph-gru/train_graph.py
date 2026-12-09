@@ -9,6 +9,7 @@ Usage : python train_graph.py <config.toml> <dossier de sortie> --fold k|all [--
 import argparse
 import math
 import sys
+import shutil
 import time
 import tomllib
 from pathlib import Path
@@ -510,6 +511,7 @@ def main():
         cfg["data"].update(root=str(r_), auxiliary=str(r_ / "auxiliaires"), recession_targets=str(r_ / "cibles-rivieres.csv"), bench_folds=str(r_ / "bench-folds"))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(args.config, out / "config.toml")  # la configuration voyage avec les poids : un modèle ne se rejoue qu'avec elle
     torch.manual_seed(cfg["training"]["seed"])
     rng = np.random.default_rng(cfg["training"]["seed"])
     targets = Path(cfg["data"]["recession_targets"])
