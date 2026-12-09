@@ -611,7 +611,10 @@ def main():
                 if window_days > 0:  # fenêtres successives, un pas d'optimisation par fenêtre, état transmis sans gradient ; 2001 et 2002 servent de mise en régime
                     with torch.no_grad():
                         _, _, state, _ = simulate(model, b, i_train, i_score, state=state, grad=False)
-                    spans = [(a_, min(a_ + window_days, i_train_end)) for a_ in range(i_score, i_train_end, window_days)]
+                    starts = list(range(i_score, i_train_end, window_days))
+                    if len(starts) > 1 and i_train_end - starts[-1] < window_days // 2:
+                        starts.pop()  # un reste de moins d'une demi-fenêtre rejoint la fenêtre précédente : la perte a besoin d'un été
+                    spans = list(zip(starts, starts[1:] + [i_train_end]))
                 else:
                     spans = [(i_train, i_train_end)]
                 for a_, z_ in spans:
