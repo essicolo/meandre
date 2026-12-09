@@ -1,0 +1,111 @@
+"""Banc des stocks conservatifs commandés par un réseau récurrent : bilan, bornes, loi de la nappe, pompage, continuité. Poids aléatoires, aucun entraînement."""
+import math
+
+import pytest
+import torch
+
+from meandre.vertical.gated_stores import GROUNDWATER, HILLSLOPE, GatedStores, GatedStoresConfig
+
+DAYS = 25 * 365
+NODES = 6
+CONFIG = GatedStoresConfig(n_forcing=4, n_static=5, hidden=8, latent_dim=4, static_hidden=8, n_monotone=3, root_capacity_mm=150.0, hillslope_capacity_mm=50.0, hillslope_max_residence_days=10.0, groundwater_exponent=2.0, groundwater_storage_ref_mm=100.0, groundwater_baseflow_ref_mm_day=0.5, groundwater_rate_log_range=math.log(30.0), capacity_log_range=math.log(5.0), temperature_scale_c=5.0)
+
+
+@pytest.fixture(scope="module")
+def case():
+    torch.manual_seed(3)
+    torch.set_default_dtype(torch.float64)
+    model = GatedStores(CONFIG).double()
+    for p in model.parameters():  # poids aléatoires assez grands pour que toutes les portes bougent
+        torch.nn.init.normal_(p, std=0.5)
+    day = torch.arange(DAYS, dtype=torch.float64)[:, None]
+    season = torch.cos(2.0 * math.pi * (day - 200.0) / 365.0)
+    temp = 5.0 + 15.0 * season + torch.randn(DAYS, NODES) * 4.0
+    precip = torch.clamp(torch.randn(DAYS, NODES) * 6.0 - 2.0, min=0.0)
+    etp = torch.clamp(2.0 + 2.5 * season, min=0.0).expand(DAYS, NODES).clone()
+    forcing = torch.stack([precip / 5.0, temp / 10.0, etp / 3.0, season.expand(DAYS, NODES)], dim=-1)
+    static = torch.randn(NODES, CONFIG.n_static)
+    with torch.no_grad():
+        laws = model.static_laws(static)
+        gates = model.gate_terms(forcing, laws.latent)
+    yield model, precip, temp, etp, gates, laws
+    torch.set_default_dtype(torch.float32)
+
+
+def simulate(case, pumping=None, keep_states=False, start=None):
+    model, precip, temp, etp, gates, laws = case
+    pumping = torch.zeros_like(precip) if pumping is None else pumping
+    state = model.initial_state(NODES, dtype=precip.dtype) if start is None else start
+    with torch.no_grad():
+        return model.run(state, precip, temp, etp, gates, laws, pumping, keep_states=keep_states)
+
+
+def test_balance_closes_over_25_years(case):
+    _, precip, _, _, _, _ = case
+    pumping = torch.full_like(precip, 0.2)
+    out, end = simulate(case, pumping)
+    left = out["q_fast"] + out["q_interflow"] + out["q_base"] + out["etr"] + out["pumping_taken"]
+    residual = precip.sum(0) - left.sum(0) - end.sum(-1)
+    assert float(residual.abs().max()) < 1e-8 * float(precip.sum(0).max())
+
+
+def test_bounds_hold_every_day(case):
+    _, _, _, etp, _, _ = case
+    out, _ = simulate(case, keep_states=True)
+    assert bool((out["etr"] <= etp + 1e-12).all())
+    assert bool((out["storage"] >= 0.0).all())
+    for k in ("q_fast", "q_interflow", "q_base", "etr", "recharge", "melt", "snowfall"):
+        assert bool((out[k] >= 0.0).all()), k
+
+
+def test_groundwater_recession_is_the_analytical_one(case):
+    model, _, _, _, _, laws = case
+    storage = torch.full((NODES,), 300.0)
+    start = storage.clone()
+    days = 200
+    for _ in range(days):
+        storage = model.groundwater_step(storage, laws.groundwater_rate)
+    exact = start / (1.0 + laws.groundwater_rate * start * days)  # n = 2 : S(t) = S0 / (1 + c S0 t)
+    assert torch.allclose(storage, exact, rtol=1e-10)
+
+
+def test_constant_pumping_comes_out_of_baseflow(case):
+    """Un pompage constant est rendu, à terme, par une baisse égale du débit de base : les portes ne le voient pas, la nappe est le seul chemin."""
+    _, precip, _, _, _, _ = case
+    rate = 0.05
+    base, end_base = simulate(case)
+    pumped, end_pumped = simulate(case, torch.full_like(precip, rate))
+    taken = pumped["pumping_taken"].sum(0)
+    deficit = (base["q_base"] - pumped["q_base"]).sum(0)
+    storage_gap = (end_base - end_pumped)[:, GROUNDWATER]
+    assert torch.allclose(deficit + storage_gap, taken, rtol=1e-9, atol=1e-9)
+    for k in ("q_fast", "q_interflow", "etr", "recharge", "melt"):
+        assert torch.equal(base[k], pumped[k]), k
+    served = taken > 0.9 * rate * DAYS  # tronçons dont la nappe a servi presque tout le pompage
+    assert bool(served.any())
+    last = slice(DAYS - 5 * 365, DAYS)
+    late_deficit = (base["q_base"][last] - pumped["q_base"][last]).mean(0)[served]
+    assert bool(((late_deficit / rate - 1.0).abs() < 0.1).all())
+
+
+def test_hillslope_empties_at_least_at_its_floor(case):
+    model, precip, temp, etp, gates, laws = case
+    dry = torch.zeros(60, NODES)
+    start = torch.zeros(NODES, 4)
+    start[:, HILLSLOPE] = 40.0
+    with torch.no_grad():
+        out, _ = model.run(start, dry, temp[:60], dry, gates[:60], laws, dry, keep_states=True)
+    bound = 40.0 * (1.0 - 1.0 / CONFIG.hillslope_max_residence_days) ** torch.arange(1, 61, dtype=torch.float64)
+    assert bool((out["storage"][:, :, HILLSLOPE] <= bound[:, None] + 1e-12).all())
+
+
+def test_two_blocks_equal_one_run(case):
+    model, precip, temp, etp, gates, laws = case
+    whole, end = simulate(case)
+    cut = DAYS // 2
+    zero = torch.zeros_like(precip)
+    with torch.no_grad():
+        first, mid = model.run(model.initial_state(NODES, dtype=precip.dtype), precip[:cut], temp[:cut], etp[:cut], gates[:cut], laws, zero[:cut])
+        second, end2 = model.run(mid, precip[cut:], temp[cut:], etp[cut:], gates[cut:], laws, zero[cut:])
+    assert torch.equal(end, end2)
+    assert torch.equal(whole["q_base"], torch.cat([first["q_base"], second["q_base"]]))

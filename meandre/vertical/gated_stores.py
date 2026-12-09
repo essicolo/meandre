@@ -1,0 +1,150 @@
+"""Stocks conservatifs commandés par un réseau récurrent (2026-12-09).
+
+Par tronçon, quatre stocks d'eau en mm rapportés à la surface de terre du tronçon : neige, zone racinaire, versant, nappe. Un réseau récurrent (GRU) à poids communs lit le forçage du jour et un vecteur tiré des attributs du tronçon. Il ne sort que des termes de porte : il ne porte jamais d'eau, ne lit ni les stocks ni les prélèvements. Chaque flux est une fraction, comprise entre 0 et 1, du stock d'où l'eau sort : aucun stock ne devient négatif et le bilan ferme par construction.
+
+Flux du jour, dans l'ordre :
+- la précipitation se partage en neige et pluie, part de neige sigmoïde(g − k T), décroissante avec la température T ;
+- la neige fond d'une part sigmoïde(g + k T) du stock, croissante avec T ;
+- l'apport au sol (pluie et fonte) ruisselle pour une part qui croît avec le remplissage de la zone racinaire, le reste y entre ;
+- l'évapotranspiration réelle vaut l'ETP fois une part croissante du remplissage, bornée par l'eau présente : elle ne dépasse jamais l'ETP ;
+- la zone racinaire percole vers le versant ;
+- le versant se vide d'une part au moins égale à l'inverse de son temps de séjour maximal, partagée entre écoulement hypodermique et recharge de la nappe ;
+- la nappe reçoit la recharge, perd le pompage imposé tant qu'elle a de l'eau, puis rend le débit de base.
+
+Nappe : dS/dt = −c S^n, loi fixe dans le temps, dont le taux c vient des attributs du tronçon et l'exposant n de la configuration (n = 2, Dupuit-Boussinesq ; 2,27 en médiane des récessions observées). Le pas d'un jour est la solution exacte S (1 + (n − 1) c S^(n−1))^(−1/(n−1)), stable pour tout stock. Le réseau récurrent n'a aucune porte sur elle : après une période sèche, le débit ne peut venir que du stock, et un pompage constant réduit à terme le débit de base d'autant.
+
+Une porte qui lit un stock s'écrit sigmoïde(g_t + h(s)), s le stock rapporté à sa capacité, h une somme de sigmoïdes à poids et pentes positifs, donc croissante. g_t sort du réseau récurrent ; les poids, pentes et seuils de h, les capacités et le taux de la nappe sortent d'un réseau sur les attributs, fixes dans le temps. Les termes g_t se calculent pour toute la série en un appel ; la boucle des jours ne porte que des opérations élément par élément.
+"""
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+
+RECURRENT_GATES = ("snowfall", "melt", "runoff", "et", "root", "hillslope", "split")
+STORE_GATES = ("runoff", "et", "root", "hillslope")  # portes qui lisent un remplissage
+SNOW, ROOT, HILLSLOPE, GROUNDWATER = range(4)
+FLUXES = ("q_fast", "q_interflow", "q_base", "etr", "recharge", "pumping_taken", "melt", "snowfall")
+
+
+@dataclass(frozen=True)
+class GatedStoresConfig:
+    n_forcing: int  # canaux du forçage lus par le réseau récurrent
+    n_static: int  # attributs du tronçon
+    hidden: int  # unités de la GRU
+    latent_dim: int  # taille du vecteur du tronçon
+    static_hidden: int  # neurones du réseau des attributs
+    n_monotone: int  # sigmoïdes de la part croissante de chaque porte
+    root_capacity_mm: float  # capacité de référence de la zone racinaire
+    hillslope_capacity_mm: float  # capacité de référence du versant
+    hillslope_max_residence_days: float  # temps de séjour maximal de l'eau du versant
+    groundwater_exponent: float  # n de dS/dt = −c S^n
+    groundwater_storage_ref_mm: float  # stock de nappe auquel se lit le débit de base de référence
+    groundwater_baseflow_ref_mm_day: float  # débit de base à ce stock, valeur de départ
+    groundwater_rate_log_range: float  # le taux d'un tronçon s'écarte au plus de ce facteur (en logarithme) de la valeur commune
+    capacity_log_range: float  # idem pour les capacités
+    temperature_scale_c: float  # échelle de la température dans les portes de neige
+
+
+@dataclass
+class StaticLaws:
+    """Ce que le réseau des attributs fixe pour chaque tronçon."""
+    latent: torch.Tensor  # (N, L)
+    capacity: torch.Tensor  # (N, 2) capacités de la zone racinaire et du versant, mm
+    weight: torch.Tensor  # (N, 4, J) poids positifs des sigmoïdes de chaque porte à remplissage
+    slope: torch.Tensor  # (N, 4, J) pentes positives
+    knot: torch.Tensor  # (N, 4, J) seuils
+    groundwater_rate: torch.Tensor  # (N,) c de dS/dt = −c S^n, mm^(1−n)/j
+
+
+class GatedStores(nn.Module):
+    def __init__(self, config: GatedStoresConfig):
+        super().__init__()
+        self.config = config
+        c = config
+        self.encoder = nn.Sequential(nn.Linear(c.n_static, c.static_hidden), nn.SiLU(), nn.Linear(c.static_hidden, c.latent_dim))
+        self.static_head = nn.Linear(c.latent_dim, 3 + 3 * len(STORE_GATES) * c.n_monotone)
+        self.recurrent = nn.GRU(c.n_forcing + c.latent_dim, c.hidden)
+        self.gate_head = nn.Linear(c.hidden, len(RECURRENT_GATES))
+        self.snowfall_slope_raw = nn.Parameter(torch.zeros(()))
+        self.melt_slope_raw = nn.Parameter(torch.zeros(()))
+        self.log_groundwater_rate = nn.Parameter(torch.zeros(()))
+
+    def static_laws(self, static: torch.Tensor) -> StaticLaws:
+        c = self.config
+        latent = self.encoder(static)
+        raw = self.static_head(latent)
+        shape = (static.shape[0], len(STORE_GATES), c.n_monotone)
+        j = len(STORE_GATES) * c.n_monotone
+        reference = torch.tensor([c.root_capacity_mm, c.hillslope_capacity_mm], dtype=raw.dtype, device=raw.device)
+        capacity = reference * torch.exp(c.capacity_log_range * torch.tanh(raw[:, :2]))
+        rate_ref = c.groundwater_baseflow_ref_mm_day / c.groundwater_storage_ref_mm ** c.groundwater_exponent
+        rate = rate_ref * torch.exp(self.log_groundwater_rate + c.groundwater_rate_log_range * torch.tanh(raw[:, 2]))
+        weight = nn.functional.softplus(raw[:, 3:3 + j]).view(shape)
+        slope = nn.functional.softplus(raw[:, 3 + j:3 + 2 * j]).view(shape)
+        knot = raw[:, 3 + 2 * j:3 + 3 * j].view(shape)
+        return StaticLaws(latent=latent, capacity=capacity, weight=weight, slope=slope, knot=knot, groundwater_rate=rate)
+
+    def gate_terms(self, forcing: torch.Tensor, latent: torch.Tensor) -> torch.Tensor:
+        """Termes g_t des portes, (T, N, 7), pour toute la série. `forcing` (T, N, F) centré-réduit. Ni stock ni prélèvement n'entrent ici."""
+        x = torch.cat([forcing, latent[None].expand(forcing.shape[0], -1, -1)], dim=-1)
+        hidden, _ = self.recurrent(x)
+        return self.gate_head(hidden)
+
+    def initial_state(self, n_nodes: int, dtype=torch.float32, device=None) -> torch.Tensor:
+        """Stocks vides, (N, 4) : neige, zone racinaire, versant, nappe."""
+        return torch.zeros(n_nodes, 4, dtype=dtype, device=device)
+
+    def groundwater_step(self, storage: torch.Tensor, rate: torch.Tensor) -> torch.Tensor:
+        """Stock de la nappe après un jour de vidange dS/dt = −c S^n, solution exacte."""
+        n = self.config.groundwater_exponent
+        if n == 1.0:
+            return storage * torch.exp(-rate)
+        s = torch.clamp(storage, min=0.0)
+        return s * (1.0 + (n - 1.0) * rate * s ** (n - 1.0)) ** (-1.0 / (n - 1.0))
+
+    def run(self, state: torch.Tensor, precip: torch.Tensor, temp: torch.Tensor, etp: torch.Tensor, gates: torch.Tensor, laws: StaticLaws, pumping: torch.Tensor, keep_states: bool = False):
+        """Simule les jours de `precip` (T, N), mm/j. `gates` (T, N, 7) de `gate_terms`, `pumping` (T, N) en mm/j. Rend les flux en mm/j, (T, N), et l'état final (N, 4)."""
+        c = self.config
+        t_scaled = temp / c.temperature_scale_c
+        f_snow_all = torch.sigmoid(gates[..., 0] - nn.functional.softplus(self.snowfall_slope_raw) * t_scaled)
+        f_melt_all = torch.sigmoid(gates[..., 1] + nn.functional.softplus(self.melt_slope_raw) * t_scaled)
+        split_all = torch.sigmoid(gates[..., 6])
+        g_store_all = gates[..., 2:6]
+        floor = 1.0 / c.hillslope_max_residence_days
+        gate_capacity = laws.capacity[:, [0, 0, 0, 1]]  # ruissellement, évapotranspiration et percolation lisent la zone racinaire, la vidange le versant
+        snow, root, hill, ground = state.unbind(-1)
+        series = {k: [] for k in FLUXES}
+        stores = []
+        for day in range(precip.shape[0]):
+            snowfall = f_snow_all[day] * precip[day]
+            snow = snow + snowfall
+            melt = f_melt_all[day] * snow
+            snow = snow - melt
+            inflow = precip[day] - snowfall + melt
+            fill = torch.stack([root, root, root, hill], dim=-1) / gate_capacity
+            f = torch.sigmoid(g_store_all[day] + (laws.weight * torch.sigmoid(laws.slope * (fill[..., None] - laws.knot))).sum(-1))
+            q_fast = f[:, 0] * inflow
+            root = root + inflow - q_fast
+            etr = torch.minimum(etp[day] * f[:, 1], root)
+            root = root - etr
+            perc = f[:, 2] * root
+            root = root - perc
+            hill = hill + perc
+            drain = (floor + (1.0 - floor) * f[:, 3]) * hill
+            hill = hill - drain
+            interflow = split_all[day] * drain
+            recharge = drain - interflow
+            ground = ground + recharge
+            taken = torch.minimum(pumping[day], ground)
+            ground = ground - taken
+            left = self.groundwater_step(ground, laws.groundwater_rate)
+            base = ground - left
+            ground = left
+            for k, v in zip(FLUXES, (q_fast, interflow, base, etr, recharge, taken, melt, snowfall)):
+                series[k].append(v)
+            if keep_states:
+                stores.append(torch.stack([snow, root, hill, ground], dim=-1))
+        out = {k: torch.stack(v) for k, v in series.items()}
+        if keep_states:
+            out["storage"] = torch.stack(stores)
+        return out, torch.stack([snow, root, hill, ground], dim=-1)

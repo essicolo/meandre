@@ -1,0 +1,584 @@
+"""Modèle de graphe à stocks commandés par une GRU, entraîné sur les tronçons en amont des stations (plan du 2026-12-09, `.data/graph-gru/plan.md`).
+
+Par tronçon, la cellule `meandre.vertical.gated_stores` (neige, zone racinaire, versant, nappe, bilan fermé, ETR bornée par l'ETP, pompage pris dans la nappe). Les eaux libres reçoivent la pluie et évaporent à l'ETP ; le déficit est pris sur l'écoulement du tronçon. L'écoulement latéral est routé sur le graphe par l'opérateur de Muskingum de meandre (coefficients gelés, K = longueur / célérité) ; les lacs routés relâchent selon la loi de tarage de troncon.trl sur leur stock de la veille, et leur stock n'est PAS détaché : le gradient des stations en aval traverse les lacs. Les prélèvements et rejets de surface entrent au tronçon.
+
+Perte : la perte de débit du banc (sept termes, `fit_basins.training_loss`) sur les stations d'entraînement, plus trois cibles auxiliaires (plan, tableau des données) : neige de NEISIM, temps de vidange des jours secs d'été, part ruisselée des orages d'été. Jugement : perte du banc sur 2019-2021 (`validation_table`), sur les stations écartées du pli.
+
+Usage : python train_graph.py <config.toml> <dossier de sortie> --fold k|all [--epochs n] [--max-batches m] [--device cuda]
+"""
+import argparse
+import math
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import nuee
+import polars as pl
+import torch
+from torch.utils.checkpoint import checkpoint
+
+HERE = Path(__file__).resolve()
+REPO = HERE.parents[2]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "experiments" / "learned-column"))
+sys.path.insert(0, str(REPO / "experiments" / "water-table-column"))
+from fit_basins import training_loss, validation_table  # noqa: E402
+from fit_hillslope import storm_targets, storm_term  # noqa: E402
+from meandre.routing.graph import RiverGraph, _topological_sort  # noqa: E402
+from meandre.routing.kinematic import MuskingumCunge  # noqa: E402
+from meandre.routing.operator_routing import build_operator_state, build_operator_topo  # noqa: E402
+from meandre.vertical.gated_stores import SNOW, GatedStores, GatedStoresConfig  # noqa: E402
+
+SECONDS_PER_DAY = 86400.0
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+# ── Données ──────────────────────────────────────────────────────────────────
+
+def upstream_sets(edge_index, station_nodes, n_nodes):
+    parents = [[] for _ in range(n_nodes)]
+    for s, d in edge_index.T:
+        parents[d].append(s)
+    sets = []
+    for node in station_nodes:
+        seen = {int(node)}
+        stack = [int(node)]
+        while stack:
+            u = stack.pop()
+            for p in parents[u]:
+                if p not in seen:
+                    seen.add(p)
+                    stack.append(p)
+        sets.append(np.array(sorted(seen)))
+    return sets
+
+
+def independent_groups(sets):
+    """Groupes de stations dont les ensembles amont se touchent (union-find) ; chaque groupe est un sous-graphe fermé vers l'amont."""
+    n = len(sets)
+    parent = list(range(n))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    owner = {}
+    for i, s in enumerate(sets):
+        for node in s.tolist():
+            if node in owner:
+                parent[root(i)] = root(owner[node])
+            else:
+                owner[node] = i
+    groups = {}
+    for i in range(n):
+        groups.setdefault(root(i), []).append(i)
+    return [(st, np.unique(np.concatenate([sets[i] for i in st]))) for st in groups.values()]
+
+
+def auxiliary_attributes(aux_dir, territory, local_id):
+    """Attributs tirés des données auxiliaires, par tronçon : SIIGSOL (texture en ilr et matière organique de six horizons), profondeur du roc, longueur de versant, indice topographique du LiDAR, drainage IRDA, profondeur du lit."""
+    key = pl.DataFrame({"t": territory, "id": local_id.astype(np.int64)})
+    tables = [
+        ("siigsol-troncons.parquet", "region", "troncon", [c for c in pl.read_parquet_schema(f"{aux_dir}/siigsol-troncons.parquet") if c.startswith(("texture_ilr", "log_matiere"))], None),
+        ("profondeur-roc-troncons-20261201.parquet", "territory", "node_id", ["depth_to_bedrock_m"], "log1p"),
+        ("longueur-versant-grhq-20261201.parquet", "territoire", "node_id", ["longueur_versant_grhq_m"], "log"),
+        ("humidite-lidar-troncons.parquet", "region", "troncon", ["twi_moyenne", "twi_q90", "twi_part_sup_10"], None),
+        ("irda-drainage-troncons.parquet", "region", "troncon", ["drainage"], None),
+        ("profondeur-lit-troncons-20261201.parquet", "territory", "node_id", ["river_depth_m"], "log1p"),
+    ]
+    cols, names = [], []
+    for file, tcol, icol, wanted, transform in tables:
+        d = pl.read_parquet(f"{aux_dir}/{file}").select([pl.col(tcol).alias("t"), pl.col(icol).cast(pl.Int64).alias("id")] + wanted)
+        joined = key.join(d, on=["t", "id"], how="left")
+        assert joined.height == key.height, file
+        for c in wanted:
+            v = joined[c].cast(pl.Float64).to_numpy()
+            if transform == "log1p":
+                v = np.log1p(np.maximum(v, 0.0))
+            elif transform == "log":
+                v = np.log(np.maximum(v, 1.0))
+            cols.append(v)
+            names.append(c)
+    return np.stack(cols, 1), names
+
+
+def load(cfg, fold):
+    root = Path(cfg["data"]["root"])
+    dates = np.load(root / "dates.npy")
+    days = pd.DatetimeIndex(dates)
+    g = np.load(root / "graph.npz")
+    st = np.load(root / "stations.npz")
+    ids = [str(s) for s in st["station_ids"]]
+    edge_index = g["edge_index"]
+    n_all = g["topo_order"].shape[0]
+    sets = upstream_sets(edge_index, st["station_idx"], n_all)
+    groups = independent_groups(sets)
+    nodes = np.unique(np.concatenate([n_ for _, n_ in groups]))
+    log(f"{len(ids)} stations, {len(groups)} groupes indépendants, {nodes.size} tronçons en amont ; plus grand groupe {max(n_.size for _, n_ in groups)}")
+    end = int(np.searchsorted(dates, np.datetime64(cfg["period"]["val_end"]), side="right"))
+    t0 = time.time()
+    if (root / "upstream_nodes.npy").exists():  # jeu réduit d'export_upstream.py
+        assert np.array_equal(np.load(root / "upstream_nodes.npy"), nodes), "jeu réduit fait pour d'autres tronçons"
+        forcing = np.ascontiguousarray(np.load(root / "forcing_upstream.npy", mmap_mode="r")[:end])
+        etp = np.ascontiguousarray(np.load(root / "etp_upstream.npy", mmap_mode="r")[:end])
+    else:
+        forcing = np.ascontiguousarray(np.load(root / "forcing.npy", mmap_mode="r")[:end][:, nodes, :])
+        etp = np.ascontiguousarray(np.load(root / "etp.npy", mmap_mode="r")[:end][:, nodes])
+    log(f"forçage chargé : {forcing.shape} en {time.time() - t0:.0f} s")
+    names = [d["name"] for d in __import__("json").loads((root / "forcing_names.json").read_text(encoding="utf-8"))]
+    static_names = [d["name"] for d in __import__("json").loads((root / "static_names.json").read_text(encoding="utf-8"))]
+    static = np.load(root / "static.npy")
+    keep_cols = [i for i, n_ in enumerate(static_names) if n_ not in cfg["data"]["excluded_static"]]
+    aux, aux_names = auxiliary_attributes(cfg["data"]["auxiliary"], g["territory"], g["local_node_id"])
+    # Occupation du sol : composition en log-ratios isométriques (consigne d'Essi), zéros remplacés multiplicativement
+    cover = cfg["data"]["cover_parts"]
+    parts = np.clip(np.nan_to_num(static[:, [static_names.index(c) for c in cover]]), 0.0, None)
+    parts = parts + (parts.sum(1, keepdims=True) <= 0)  # tronçon sans occupation déclarée : composition uniforme
+    cover_ilr = np.asarray(nuee.ilr(nuee.multiplicative_replacement(parts / parts.sum(1, keepdims=True), delta=cfg["data"]["cover_zero_delta"])))
+    x = np.concatenate([static[:, keep_cols], cover_ilr, aux], 1).astype(np.float64)
+    x_names = [static_names[i] for i in keep_cols] + [f"occupation_ilr_{k + 1}" for k in range(cover_ilr.shape[1])] + aux_names
+    x = (x - np.nanmean(x, 0)) / np.maximum(np.nanstd(x, 0), 1e-6)
+    x = np.nan_to_num(x, nan=0.0)
+    log(f"{len(x_names)} attributs : " + ", ".join(x_names))
+    # Plis : stations écartées du banc de colonne (colonne « ecartee » des validations du pli k)
+    held = np.zeros(len(ids), bool)
+    if fold != "all":
+        t = pd.read_csv(Path(cfg["data"]["bench_folds"]) / f"c9_{fold}.csv", index_col=0)
+        out = set(t.index[t["ecartee"]])
+        held = np.array([s in out for s in ids])
+    log(f"pli {fold} : {int(held.sum())} stations écartées")
+    return dict(dates=dates, days=days, g=g, st=st, ids=ids, groups=groups, nodes=nodes, forcing=forcing, etp=etp, forcing_names=names, static=x, static_names=x_names, held=held, end=end)
+
+
+# ── Routage ──────────────────────────────────────────────────────────────────
+
+class Router:
+    """Opérateur de Muskingum en mode à lacs décalés, sur un sous-graphe ; lacs à loi de tarage, stock gardé dans le gradient."""
+
+    def __init__(self, cfg, g, nodes, device):
+        n = nodes.size
+        pos = -np.ones(g["topo_order"].shape[0], np.int64)
+        pos[nodes] = np.arange(n)
+        e = g["edge_index"]
+        keep = (pos[e[0]] >= 0) & (pos[e[1]] >= 0)
+        edges = torch.tensor(pos[e[:, keep]], dtype=torch.long)
+        is_lake = torch.tensor(g["is_lake"][nodes])
+        graph = RiverGraph(edge_index=edges, edge_attr=torch.zeros(edges.shape[1], 1), topo_order=_topological_sort(edges, n), is_lake=is_lake, travel_time_days=torch.ones(edges.shape[1], dtype=torch.long))
+        r = cfg["routing"]
+        self.topo = build_operator_topo(graph, lagged=True, max_block=r["operator_block"])
+        K = torch.tensor(g["reach_length_m"][nodes] / r["celerity_m_s"], dtype=torch.float64)
+        mc = MuskingumCunge(n_substeps=r["substeps"])
+        c01, c2 = mc.precompute_coefficients(K, torch.full_like(K, r["muskingum_x"]))
+        op = build_operator_state(self.topo, c01, c2, r["substeps"])
+        self.alpha, self.gamma, self.beta = op.alpha.to(device), op.gamma.to(device), op.beta.to(device)
+        self.W = [w.to(device) for w in op.W]
+        t = self.topo
+        self.stages = []
+        for k in range(t.n_stages):
+            lo, hi = t.riv_offsets[k], t.riv_offsets[k + 1]
+            kl, kh = t.known_offsets[k], t.known_offsets[k + 1]
+            self.stages.append((t.riv_idx[lo:hi].to(device), t.known_src_glob[kl:kh].to(device), t.known_dst_pos[kl:kh].to(device), hi - lo))
+        self.lake_idx = t.lake_idx.to(device)
+        self.lake_in_src = t.lake_in_src_glob.to(device)
+        self.lake_in_dst = t.lake_in_dst_pos.to(device)
+        li = t.lake_idx.numpy()
+        area = g["lake_area_km2"][nodes][li] if "lake_area_km2" in g.files else np.full(li.size, np.nan)
+        coef = g["lake_rating_coefficient"][nodes][li] if "lake_rating_coefficient" in g.files else np.full(li.size, np.nan)
+        expo = g["lake_rating_exponent"][nodes][li] if "lake_rating_exponent" in g.files else np.full(li.size, np.nan)
+        rated = np.isfinite(area) & np.isfinite(coef) & (area > 0)
+        area_m2 = np.where(rated, area, np.nan_to_num(area, nan=1.0)) * 1e6
+        area_m2 = np.maximum(np.nan_to_num(area_m2, nan=1e6), 1.0)
+        self.lake_area_m2 = torch.tensor(area_m2, dtype=torch.float32, device=device)
+        self.lake_k = torch.tensor(np.where(rated, coef / area_m2, r["lake_k_default"]), dtype=torch.float32, device=device)  # Q = c h^k, k_lake = c / A (pilote)
+        self.lake_beta = torch.tensor(np.where(rated & np.isfinite(expo), expo, r["lake_beta_default"]), dtype=torch.float32, device=device)
+        self.n = n
+
+    def step(self, q_lat, q_prev, net_w, lake_s):
+        """Un jour. Débits en m³/s, stock des lacs en m³. Rend le débit sortant de chaque tronçon et le stock des lacs en fin de jour."""
+        q = q_lat.new_zeros(self.n)
+        if self.lake_idx.numel():
+            depth = torch.clamp(lake_s, min=0.0) / self.lake_area_m2
+            release = self.lake_k * (depth + 1e-12) ** self.lake_beta * self.lake_area_m2
+            q = q.index_put((self.lake_idx,), torch.minimum(release, torch.clamp(lake_s, min=0.0) / SECONDS_PER_DAY))
+        for (ri, ksrc, kdst, nk), w in zip(self.stages, self.W):
+            if nk == 0:
+                continue
+            known = q_lat.new_zeros(nk).index_add(0, kdst, q[ksrc]) if ksrc.numel() else q_lat.new_zeros(nk)
+            rhs = self.alpha[ri] * (known + net_w[ri]) + self.gamma[ri] * q_prev[ri] + self.beta[ri] * q_lat[ri]
+            q = q.index_put((ri,), torch.relu(w @ rhs))  # un tronçon asséché par les prélèvements sort 0 (le pilote résout l'ensemble actif ; ici l'écart reste local)
+        if self.lake_idx.numel():
+            inflow = q_lat.new_zeros(self.lake_idx.numel()).index_add(0, self.lake_in_dst, q[self.lake_in_src]) if self.lake_in_src.numel() else q_lat.new_zeros(self.lake_idx.numel())
+            lake_s = torch.clamp(lake_s + (inflow + q_lat[self.lake_idx] + net_w[self.lake_idx] - q[self.lake_idx]) * SECONDS_PER_DAY, min=0.0)
+        return q, lake_s
+
+
+# ── Modèle ───────────────────────────────────────────────────────────────────
+
+class GraphModel(torch.nn.Module):
+    def __init__(self, cfg, n_forcing, n_static):
+        super().__init__()
+        c = cfg["cell"]
+        self.cell = GatedStores(GatedStoresConfig(n_forcing=n_forcing, n_static=n_static, hidden=c["hidden"], latent_dim=c["latent_dim"], static_hidden=c["static_hidden"], n_monotone=c["n_monotone"], root_capacity_mm=c["root_capacity_mm"], hillslope_capacity_mm=c["hillslope_capacity_mm"], hillslope_max_residence_days=c["hillslope_max_residence_days"], groundwater_exponent=cfg["_groundwater_exponent"], groundwater_storage_ref_mm=c["groundwater_storage_ref_mm"], groundwater_baseflow_ref_mm_day=c["groundwater_baseflow_ref_mm_day"], groundwater_rate_log_range=c["groundwater_rate_log_range"], capacity_log_range=c["capacity_log_range"], temperature_scale_c=c["temperature_scale_c"]))
+        with torch.no_grad():
+            self.cell.gate_head.bias.copy_(torch.tensor(c["initial_gate_bias"]))
+
+
+class Batch:
+    """Un lot de groupes de bassins entiers : tronçons, routage, stations, entrées sur la carte."""
+
+    def __init__(self, cfg, D, group_ids, device, norm):
+        st = D["st"]
+        g = D["g"]
+        station_ids = sorted(i for gi in group_ids for i in D["groups"][gi][0])
+        nodes = np.unique(np.concatenate([D["groups"][gi][1] for gi in group_ids]))
+        self.global_nodes = nodes
+        local = np.searchsorted(D["nodes"], nodes)
+        self.router = Router(cfg, g, nodes, device)
+        pos = -np.ones(g["topo_order"].shape[0], np.int64)
+        pos[nodes] = np.arange(nodes.size)
+        self.stations = np.array(station_ids)
+        self.station_node = torch.tensor(pos[st["station_idx"][self.stations]], device=device)
+        f = torch.tensor(D["forcing"][:, local, :])
+        etp = torch.tensor(D["etp"][:, local])
+        names = D["forcing_names"]
+        precip = f[..., names.index("P")]
+        temp = 0.5 * (f[..., names.index("Tmin")] + f[..., names.index("Tmax")])
+        doy = torch.tensor(D["days"][:D["end"]].dayofyear.to_numpy(), dtype=torch.float32)
+        season = torch.stack([torch.sin(2 * math.pi * doy / 365.25), torch.cos(2 * math.pi * doy / 365.25)], -1)[:, None, :].expand(-1, nodes.size, -1)
+        raw = torch.cat([f, etp[..., None]], -1)
+        x = (raw - norm[0]) / norm[1]
+        self.inputs = torch.cat([x, season], -1).to(device)
+        self.precip, self.temp, self.etp = precip.to(device), temp.to(device), etp.to(device)
+        self.static = torch.tensor(D["static"][nodes], dtype=torch.float32, device=device)
+        area = g["area_km2_local"][nodes]
+        self.area_km2 = torch.tensor(area, dtype=torch.float32, device=device)
+        lake_share = np.where(g["is_lake"][nodes], 0.0, 0.0)
+        names_s = D["static_raw_names"]
+        fw = D["static_raw"][nodes, names_s.index("f_water_raw")] if "f_water_raw" in names_s else lake_share
+        self.f_water = torch.tensor(np.clip(np.nan_to_num(fw), 0.0, 1.0), dtype=torch.float32, device=device)
+        T = precip.shape[0]
+        pump = np.zeros((T, nodes.size), np.float32)
+        surf = np.zeros((T, nodes.size), np.float32)
+        w = D["withdrawals"]
+        for nodes_key, val_key, target, sign in (("gw_nodes", "gw_mm_per_day", pump, -1.0), ("surface_nodes", "surface_m3s", surf, 1.0)):
+            p = pos[w[nodes_key]]
+            ok = p >= 0
+            if ok.any():
+                target[:, p[ok]] = sign * w[val_key][:T][:, ok]
+        self.pumping = torch.clamp(torch.tensor(pump), min=0.0).to(device)  # mm/j pris dans la nappe ; les rares apports à la nappe (moins de 0,1 mm/j) sont ignorés
+        self.net_w = torch.tensor(surf).to(device)  # m³/s nets au tronçon, positifs quand le tronçon reçoit
+        self.n = nodes.size
+
+
+def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, chunk=365):
+    """Simule les jours [start, stop) du lot. Rend les débits aux stations (T, S) en m³/s, la neige aux tronçons demandés, l'état final, et les flux médians par tronçon pour le contrôle."""
+    laws = model.cell.static_laws(b.static)
+    gates = model.cell.gate_terms(b.inputs[:stop], laws.latent)
+    dev = b.inputs.device
+    if state is None:
+        stores = model.cell.initial_state(b.n, device=dev)
+        q_prev = torch.zeros(b.n, device=dev)
+        lake_s = torch.zeros(b.router.lake_idx.numel(), device=dev)
+    else:
+        stores, q_prev, lake_s = state
+    land = 1.0 - b.f_water
+    to_m3s = b.area_km2 / 86.4
+
+    def run(stores, q_prev, lake_s, lo, hi):
+        out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], gates[lo:hi], laws, b.pumping[lo:hi], keep_states=keep_snow is not None)
+        runoff = land * (out["q_fast"] + out["q_interflow"] + out["q_base"]) + b.f_water * (b.precip[lo:hi] - b.etp[lo:hi])
+        q_lat = torch.clamp(runoff, min=0.0) * to_m3s
+        qs = []
+        for d in range(hi - lo):
+            q_prev, lake_s = b.router.step(q_lat[d], q_prev, b.net_w[lo + d], lake_s)
+            qs.append(q_prev[b.station_node])
+        snow = out["storage"][:, keep_snow, SNOW] if keep_snow is not None else torch.zeros(hi - lo, 0, device=dev)
+        flux = torch.stack([out[k].mean(0) for k in ("q_fast", "q_interflow", "q_base", "etr", "pumping_taken")], 0)
+        return stores, q_prev, lake_s, torch.stack(qs), snow, flux
+
+    q_all, snow_all, flux_all = [], [], []
+    for lo in range(start, stop, chunk):
+        hi = min(lo + chunk, stop)
+        if grad and torch.is_grad_enabled():
+            stores, q_prev, lake_s, q, s, fl = checkpoint(run, stores, q_prev, lake_s, lo, hi, use_reentrant=False)
+        else:
+            stores, q_prev, lake_s, q, s, fl = run(stores, q_prev, lake_s, lo, hi)
+        q_all.append(q)
+        snow_all.append(s)
+        flux_all.append(fl * (hi - lo))
+    flux = torch.stack(flux_all).sum(0) / (stop - start)
+    return torch.cat(q_all), torch.cat(snow_all), (stores, q_prev, lake_s), flux
+
+
+def spinup(model, b, spin_days, passes):
+    with torch.no_grad():
+        state = None
+        for _ in range(passes):
+            _, _, state, _ = simulate(model, b, 0, spin_days, state=None if state is None else (state[0], state[1], state[2]), grad=False)
+    return tuple(s.detach() for s in state)
+
+
+# ── Cibles auxiliaires ───────────────────────────────────────────────────────
+
+def basin_precip(D):
+    """Pluie moyenne de bassin de chaque station, pondérée par l'aire locale des tronçons en amont, (T, S) en mm/j."""
+    g = D["g"]
+    sets = upstream_sets(g["edge_index"], D["st"]["station_idx"], g["topo_order"].shape[0])
+    local = {int(n_): i for i, n_ in enumerate(D["nodes"])}
+    p = D["forcing"][..., D["forcing_names"].index("P")]
+    out = np.zeros((p.shape[0], len(sets)), np.float64)
+    for k, s in enumerate(sets):
+        idx = np.array([local[int(n_)] for n_ in s])
+        w = g["area_km2_local"][s]
+        out[:, k] = (p[:, idx] * w).sum(1) / w.sum()
+    return out
+
+
+def recession_masks(q_mm, p, months):
+    """Jours secs d'été (pluie de bassin sous 1 mm la veille, le jour et le lendemain, mois donnés) ; par station, 20 % les plus bas et les plus hauts des débits observés valides."""
+    T, S = q_mm.shape
+    dry = np.zeros((T, S), bool)
+    summer = np.isin(months, [6, 7, 8, 9, 10])
+    dry[1:-1] = (p[:-2] < 1) & (p[1:-1] < 1) & (p[2:] < 1) & summer[1:-1, None]
+    x = np.full_like(q_mm, np.nan)
+    y = np.full_like(q_mm, np.nan)
+    x[1:-1], y[1:-1] = q_mm[1:-1], (q_mm[:-2] - q_mm[2:]) / 2.0
+    valid = dry & np.isfinite(x) & np.isfinite(y) & (x > 0)
+    low, high = np.zeros_like(valid), np.zeros_like(valid)
+    tau = np.full((2, S), np.nan)
+    for k in range(S):
+        v = valid[:, k]
+        if v.sum() < 50:
+            continue
+        lo, hi = np.quantile(x[v, k], [0.2, 0.8])
+        low[:, k], high[:, k] = v & (x[:, k] <= lo), v & (x[:, k] >= hi)
+        yl, yh = y[low[:, k], k].mean(), y[high[:, k], k].mean()
+        if yl > 0 and yh > 0:
+            tau[0, k], tau[1, k] = x[low[:, k], k].mean() / yl, x[high[:, k], k].mean() / yh
+    return low, high, tau
+
+
+def recession_term(q_mm, low, high, tau_obs, fit):
+    x = torch.zeros_like(q_mm)
+    y = torch.zeros_like(q_mm)
+    x[1:-1], y[1:-1] = q_mm[1:-1], (q_mm[:-2] - q_mm[2:]) / 2.0
+    out, ratios = [], []
+    for j, mask in enumerate((low, high)):
+        ok = fit & torch.isfinite(tau_obs[j])
+        if not bool(ok.any()):
+            out.append(q_mm.new_tensor(0.0))
+            ratios.append(float("nan"))
+            continue
+        m = mask.to(q_mm.dtype)
+        sx = torch.clamp((x * m).sum(0)[ok], min=1e-9)
+        tau = sx / torch.clamp((y * m).sum(0)[ok], min=1e-3 * sx)
+        gap = torch.log(tau) - torch.log(tau_obs[j][ok])
+        out.append(gap.abs().mean())
+        ratios.append(float(torch.exp(gap.detach().median())))
+    return out[0] + out[1], ratios
+
+
+def neisim_targets(cfg, D):
+    """Équivalent en eau de la neige de NEISIM aux tronçons du domaine simulé, (T, n) en mm, et leurs indices globaux."""
+    g = D["g"]
+    index = {(t, int(i)): k for k, (t, i) in enumerate(zip(g["territory"], g["local_index"]))}
+    nodes_set = {int(n_): i for i, n_ in enumerate(D["nodes"])}
+    cols, glob = [], []
+    for terr in np.unique(g["territory"]):
+        path = Path(cfg["data"]["auxiliary"]) / f"neisim-{terr}.npz"
+        if not path.exists():
+            continue
+        z = np.load(path)
+        values = z["valeurs"]  # une lecture : chaque accès à une clé du npz relit tout le tableau
+        assert np.array_equal(z["times"][:D["end"]].astype("datetime64[D]"), D["dates"][:D["end"]].astype("datetime64[D]")), terr
+        for j, li in enumerate(z["node_idx"]):
+            k = index.get((terr, int(li)))
+            if k is not None and k in nodes_set:
+                cols.append(values[:D["end"], j])
+                glob.append(k)
+    return np.stack(cols, 1).astype(np.float32), np.array(glob)
+
+
+# ── Entraînement ─────────────────────────────────────────────────────────────
+
+def make_batches(D, max_nodes, rng):
+    order = rng.permutation(len(D["groups"]))
+    batches, cur, size = [], [], 0
+    for gi in order:
+        n_ = D["groups"][gi][1].size
+        if cur and size + n_ > max_nodes:
+            batches.append(cur)
+            cur, size = [], 0
+        cur.append(int(gi))
+        size += n_
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("config")
+    ap.add_argument("out")
+    ap.add_argument("--fold", default="all")
+    ap.add_argument("--epochs", type=int, default=None)
+    ap.add_argument("--max-batches", type=int, default=None)  # test de coût : arrêt après ce nombre de lots
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--data-root", default="")  # dossier d'export_upstream.py, qui remplace les chemins de [data]
+    ap.add_argument("--resume", default="")
+    ap.add_argument("--no-initial-validation", action="store_true")  # test de coût : pas de validation du modèle de départ
+    args = ap.parse_args()
+    cfg = tomllib.loads(Path(args.config).read_text(encoding="utf-8"))
+    if args.data_root:  # jeu réduit copié sur une autre machine : tout est sous ce dossier
+        r_ = Path(args.data_root)
+        cfg["data"].update(root=str(r_), auxiliary=str(r_ / "auxiliaires"), recession_targets=str(r_ / "cibles-rivieres.csv"), bench_folds=str(r_ / "bench-folds"))
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(cfg["training"]["seed"])
+    rng = np.random.default_rng(cfg["training"]["seed"])
+    targets = Path(cfg["data"]["recession_targets"])
+    b_med = float(pl.read_csv(targets if targets.is_absolute() else REPO.parents[1] / "meandre" / targets)["b"].median())
+    cfg["_groundwater_exponent"] = 1.0 / (2.0 - b_med)
+    log(f"exposant de récession médian b = {b_med:.3f}, exposant de la nappe n = {cfg['_groundwater_exponent']:.3f}")
+    D = load(cfg, args.fold)
+    D["static_raw"] = np.load(Path(cfg["data"]["root"]) / "static.npy")
+    D["static_raw_names"] = [d["name"] for d in __import__("json").loads((Path(cfg["data"]["root"]) / "static_names.json").read_text(encoding="utf-8"))]
+    D["withdrawals"] = dict(np.load(Path(cfg["data"]["root"]) / "withdrawals.npz"))
+    dates = D["days"]
+    p = cfg["period"]
+    i_train = int(np.searchsorted(D["dates"], np.datetime64(p["train_start"])))
+    i_train_end = int(np.searchsorted(D["dates"], np.datetime64(p["train_end"]), side="right"))
+    i_score = int(np.searchsorted(D["dates"], np.datetime64(p["score_start"])))
+    i_val = int(np.searchsorted(D["dates"], np.datetime64(p["val_start"])))
+    end = D["end"]
+    # Normalisation des entrées sur la période d'entraînement
+    raw = np.concatenate([D["forcing"][i_train:i_train_end:7], D["etp"][i_train:i_train_end:7, :, None]], -1)
+    norm = (torch.tensor(raw.reshape(-1, raw.shape[-1]).mean(0), dtype=torch.float32), torch.tensor(raw.reshape(-1, raw.shape[-1]).std(0) + 1e-6, dtype=torch.float32))
+    del raw
+    # Débits et cibles auxiliaires
+    st = D["st"]
+    q_obs = st["q_obs"][:end].astype(np.float64)
+    area_phys = D["g"]["area_km2_physical"][st["station_idx"]]
+    to_m3s = area_phys / 86.4
+    q_mm = q_obs / to_m3s
+    p_basin = basin_precip(D)
+    months = dates[:end].month.to_numpy()
+    tr = slice(i_train, i_train_end)
+    low, high, tau = recession_masks(q_mm[tr], p_basin[tr], months[tr])
+    log(f"temps de vidange observés (médianes) : bas débits {np.nanmedian(tau[0]):.1f} j, hauts débits {np.nanmedian(tau[1]):.1f} j, {int(np.isfinite(tau[0]).sum())} stations")
+    storms = storm_targets({"dates": D["dates"][:end], "apport": p_basin, "q_obs": q_obs}, np.arange(i_train, i_train_end), to_m3s, D["ids"])
+    snow_obs, snow_nodes = neisim_targets(cfg, D)
+    log(f"NEISIM : {snow_nodes.size} tronçons du domaine simulé")
+    thresholds = []
+    for s in range(len(D["ids"])):
+        qq = q_obs[i_train:i_train_end, s]
+        qq = qq[np.isfinite(qq)]
+        thresholds.append(float(np.quantile(qq, 0.75)) if qq.size > 100 else float("inf"))
+    thresholds = torch.tensor(thresholds, dtype=torch.float64)
+    fit_all = torch.tensor(~D["held"]) & torch.isfinite(thresholds)
+    doy = torch.tensor(dates[:end].dayofyear.to_numpy())
+    winter = torch.tensor(np.isin(months, [11, 12, 1, 2, 3, 4, 5]))
+    dev = torch.device(args.device)
+    model = GraphModel(cfg, n_forcing=len(D["forcing_names"]) + 1 + 2, n_static=D["static"].shape[1]).to(dev)
+    if args.resume:
+        log("reprise :", model.load_state_dict(torch.load(args.resume, map_location=dev)))
+    opt = torch.optim.Adam(model.parameters(), lr=cfg["training"]["lr"])
+    w = cfg["loss"]
+    epochs = args.epochs if args.epochs is not None else cfg["training"]["epochs"]
+    spin_days = i_train
+    q_obs_t = torch.tensor(q_obs)
+    lowt, hight, taut = torch.tensor(low), torch.tensor(high), torch.tensor(tau)
+    batch_cache = {}
+    history = []
+    n_batches_done = 0
+    for epoch in range(epochs + 1):
+        if epoch > 0:
+            model.train()
+            for bi, group_ids in enumerate(make_batches(D, cfg["training"]["max_batch_nodes"], rng)):
+                t0 = time.time()
+                key = tuple(sorted(group_ids))
+                b = Batch(cfg, D, group_ids, dev, norm)
+                snow_sel = np.flatnonzero(np.isin(b.global_nodes, snow_nodes))
+                snow_cols = np.searchsorted(snow_nodes, b.global_nodes[snow_sel]) if snow_sel.size else np.array([], int)
+                state = spinup(model, b, spin_days, p["spinup_passes"])
+                q_sim, snow, _, flux = simulate(model, b, i_train, i_train_end, state=state, keep_snow=torch.tensor(snow_sel, device=dev) if snow_sel.size else None)
+                q_sim = q_sim.double().cpu()
+                stations = b.stations
+                fit = fit_all[stations]
+                terms = {}
+                score = slice(i_score - i_train, None)
+                if bool(fit.any()):
+                    terms["debit"] = training_loss(q_obs_t[i_score:i_train_end][:, stations][:, fit], q_sim[score][:, fit], doy[i_score:i_train_end], thresholds[stations][fit])
+                    sim_mm = q_sim / torch.tensor(to_m3s[stations])
+                    terms["vidange"], tau_ratio = recession_term(sim_mm, lowt[:, stations], hight[:, stations], taut[:, stations], fit)
+                    full = torch.zeros(i_train_end - i_train, len(D["ids"]), dtype=torch.float64)
+                    full[:, stations] = sim_mm
+                    fit_full = torch.zeros(len(D["ids"]), dtype=torch.bool)
+                    fit_full[stations] = fit
+                    st_terms = storm_term(full, storms, fit_full)
+                    terms["orages"] = st_terms["sig_orages"] if torch.isfinite(st_terms["sig_orages"]) else q_sim.new_tensor(0.0)
+                else:
+                    tau_ratio = [float("nan")] * 2
+                    st_terms = {}
+                if snow_sel.size:
+                    obs = torch.tensor(snow_obs[i_train:i_train_end][:, snow_cols], device=dev)
+                    ok = torch.isfinite(obs) & winter[i_train:i_train_end].to(dev)[:, None]
+                    terms["neige"] = torch.where(ok, (snow - torch.nan_to_num(obs)).abs(), 0.0).sum() / torch.clamp(torch.where(ok, obs, 0.0).sum(), min=1.0)
+                loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow"}[k]] * v.to(dev) for k, v in terms.items())
+                opt.zero_grad()
+                loss.backward()
+                gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0))
+                if math.isfinite(gnorm):
+                    opt.step()
+                n_batches_done += 1
+                line = dict(epoch=epoch, batch=bi, nodes=b.n, stations=int(fit.sum()), perte=float(loss.detach()), **{k: float(v.detach()) for k, v in terms.items()}, vidange_bas_rapport=tau_ratio[0], vidange_haut_rapport=tau_ratio[1], norme_gradient=gnorm, secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, etr_mm_an=float(flux[3].mean()) * 365.0, base_mm_an=float(flux[2].mean()) * 365.0)
+                for k_ in ("orages_rapport_c0", "orages_rapport_c1", "orages_rapport_c2", "orages_rapport_c3", "orages_rapport_sec", "orages_rapport_humide"):
+                    if k_ in st_terms:
+                        line[k_] = st_terms[k_]
+                history.append(line)
+                log(" | ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()))
+                pd.DataFrame(history).to_csv(out / "journal.csv", index=False)
+                del b
+                if args.max_batches is not None and n_batches_done >= args.max_batches:
+                    log("arrêt du test de coût")
+                    return
+        if epoch == 0 and args.no_initial_validation:
+            continue
+        # Validation 2019-2021 sur toutes les stations, sans gradient
+        model.eval()
+        t0 = time.time()
+        q_val = np.full((end, len(D["ids"])), np.nan)
+        flux_rows = []
+        with torch.no_grad():
+            for group_ids in make_batches(D, cfg["training"]["max_batch_nodes"], np.random.default_rng(0)):
+                b = Batch(cfg, D, group_ids, dev, norm)
+                state = spinup(model, b, spin_days, p["spinup_passes"])
+                q_sim, _, _, flux = simulate(model, b, i_train, end, state=state, grad=False)
+                q_val[i_train:end, b.stations] = q_sim.cpu().numpy()
+                flux_rows.append(flux.cpu().numpy() * b.n)
+                del b
+        tab = validation_table(torch.tensor(q_obs[i_val:end]), torch.tensor(q_val[i_val:end]), doy[i_val:end], thresholds, D["ids"])
+        tab["ecartee"] = D["held"]
+        ok = np.isfinite(tab.drop(columns="ecartee").sum(axis=1).to_numpy())
+        held = ok & D["held"]
+        seen = ok & ~D["held"]
+        per_term = lambda m: tab.loc[m].drop(columns="ecartee").mean()
+        summary = dict(epoch=epoch, perte_vues=float(per_term(seen).sum()), n_vues=int(seen.sum()), secondes_validation=time.time() - t0)
+        if held.any():
+            summary.update(perte_jamais_vues=float(per_term(held).sum()), n_jamais_vues=int(held.sum()), **{f"jv_{k}": float(v) for k, v in per_term(held).items()})
+        log("VALIDATION " + " | ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in summary.items()))
+        tab.to_csv(out / f"validation-e{epoch:02d}.csv")
+        np.savez_compressed(out / f"series-e{epoch:02d}.npz", q_sim=q_val.astype(np.float32), q_obs=q_obs.astype(np.float32), dates=D["dates"][:end], station_ids=np.array(D["ids"]))
+        torch.save(model.state_dict(), out / f"modele-e{epoch:02d}.pt")
+        pd.DataFrame([summary]).to_csv(out / "validations.csv", mode="a", header=not (out / "validations.csv").exists(), index=False)
+
+
+if __name__ == "__main__":
+    main()
