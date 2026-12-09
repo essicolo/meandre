@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 import numpy as np, pandas as pd, torch
-sys.path.insert(0, "/root/code4/experiments/water-table-column")
+sys.path.insert(0, "/root/code5/experiments/water-table-column")
 from fit_hillslope import signature_targets, signature_terms, storm_targets, storm_term, wet_prior_term, well_series_targets, well_series_term
 
 D0 = dict(np.load(sys.argv[1], allow_pickle=True))
