@@ -257,7 +257,10 @@ class GraphModel(torch.nn.Module):
         c = cfg["cell"]
         self.cell = GatedStores(GatedStoresConfig(n_forcing=n_forcing, n_static=n_static, hidden=c["hidden"], latent_dim=c["latent_dim"], static_hidden=c["static_hidden"], n_monotone=c["n_monotone"], root_capacity_mm=c["root_capacity_mm"], hillslope_capacity_mm=c["hillslope_capacity_mm"], hillslope_max_residence_days=c["hillslope_max_residence_days"], groundwater_exponent=cfg["_groundwater_exponent"], groundwater_storage_ref_mm=c["groundwater_storage_ref_mm"], groundwater_baseflow_ref_mm_day=c["groundwater_baseflow_ref_mm_day"], groundwater_rate_log_range=c["groundwater_rate_log_range"], capacity_log_range=c["capacity_log_range"], temperature_scale_c=c["temperature_scale_c"], groundwater_floor_mm=c["groundwater_floor_mm"], gate_chunk_days=c["gate_chunk_days"], compile_step=c["compile_step"], split_reads_hillslope=c["split_reads_hillslope"], gru_reads_stores=c["gru_reads_stores"], snow_scale_mm=c["snow_scale_mm"], mass_cells=c["mass_cells"], mass_output_bias=c["mass_output_bias"]))
         with torch.no_grad():
-            self.cell.gate_head.bias.copy_(torch.tensor(c["initial_gate_bias"]))
+            if c["mass_cells"] > 0:  # cellules de masse : seules les deux portes de neige reprennent leur biais déclaré, les autres gardent celui de la cellule
+                self.cell.gate_head.bias[:2].copy_(torch.tensor(c["initial_gate_bias"][:2]))
+            else:
+                self.cell.gate_head.bias.copy_(torch.tensor(c["initial_gate_bias"]))
         self.open_water_store = c["open_water_store"]
         if self.open_water_store:  # temps de séjour de l'eau libre hors lacs routés, appris, borné autour de la valeur déclarée
             self.log_open_water = torch.nn.Parameter(torch.zeros(()))
@@ -381,6 +384,16 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
         flux_all.append(fl * (hi - lo))
     flux = torch.stack(flux_all).sum(0) / (stop - start)
     return torch.cat(q_all), torch.cat(snow_all), (stores, q_prev, lake_s, water), flux
+
+
+def storms_in(st, lo, hi):
+    """Épisodes d'orage dont la fenêtre de huit jours (veille comprise) tient dans les jours [lo, hi) de la série d'entraînement, jours renumérotés depuis lo."""
+    keep = (st["t"] - 1 >= lo) & (st["t"] + 7 <= hi)
+    out = dict(st)
+    for k in ("station", "pw", "co", "pool"):
+        out[k] = st[k][keep]
+    out["t"] = st["t"][keep] - lo
+    return out
 
 
 def spinup(model, b, spin_days, passes):
@@ -577,6 +590,7 @@ def main():
     opt = torch.optim.Adam(model.parameters(), lr=cfg["training"]["lr"])
     epochs = args.epochs if args.epochs is not None else cfg["training"]["epochs"]
     spin_days = i_train
+    window_days = cfg["training"]["window_days"]
     q_obs_t = torch.tensor(q_obs)
     lowt, hight, taut = torch.tensor(low), torch.tensor(high), torch.tensor(tau)
     batch_cache = {}
@@ -594,47 +608,55 @@ def main():
                 snow_sel = np.flatnonzero(np.isin(b.global_nodes, snow_nodes))
                 snow_cols = np.searchsorted(snow_nodes, b.global_nodes[snow_sel]) if snow_sel.size else np.array([], int)
                 state = spinup(model, b, spin_days, p["spinup_passes"])
-                q_sim, snow, _, flux = simulate(model, b, i_train, i_train_end, state=state, keep_snow=torch.tensor(snow_sel, device=dev) if snow_sel.size else None)
-                q_sim = q_sim.double().cpu()
-                stations = b.stations
-                fit = fit_all[stations]
-                terms = {}
-                score = slice(i_score - i_train, None)
-                if bool(fit.any()):
-                    terms["debit"] = training_loss(q_obs_t[i_score:i_train_end][:, stations][:, fit], q_sim[score][:, fit], doy[i_score:i_train_end], thresholds[stations][fit])
-                    sim_mm = q_sim / torch.tensor(to_m3s[stations])
-                    terms["vidange"], tau_ratio, terms["plage"] = recession_term(sim_mm, lowt[:, stations], hight[:, stations], taut[:, stations], fit, band=log_band)
-                    full = torch.zeros(i_train_end - i_train, len(D["ids"]), dtype=torch.float64)
-                    full[:, stations] = sim_mm
-                    fit_full = torch.zeros(len(D["ids"]), dtype=torch.bool)
-                    fit_full[stations] = fit
-                    st_terms = storm_term(full, storms, fit_full, band=log_band)
-                    terms["orages"] = st_terms["sig_orages"] if torch.isfinite(st_terms["sig_orages"]) else q_sim.new_tensor(0.0)
-                    if torch.isfinite(st_terms["orages_hors_bande"]):
-                        terms["plage"] = terms["plage"] + st_terms["orages_hors_bande"]  # cases régionales des orages (classe de pluie et humidité préalable) hors de la plage admise
+                if window_days > 0:  # fenêtres successives, un pas d'optimisation par fenêtre, état transmis sans gradient ; 2001 et 2002 servent de mise en régime
+                    with torch.no_grad():
+                        _, _, state, _ = simulate(model, b, i_train, i_score, state=state, grad=False)
+                    spans = [(a_, min(a_ + window_days, i_train_end)) for a_ in range(i_score, i_train_end, window_days)]
                 else:
-                    tau_ratio = [float("nan")] * 2
-                    st_terms = {}
-                if snow_sel.size:
-                    obs = torch.tensor(snow_obs[i_train:i_train_end][:, snow_cols], device=dev)
-                    ok = torch.isfinite(obs) & winter[i_train:i_train_end].to(dev)[:, None]
-                    terms["neige"] = torch.where(ok, (snow - torch.nan_to_num(obs)).abs(), 0.0).sum() / torch.clamp(torch.where(ok, obs, 0.0).sum(), min=1.0)
-                loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band"}[k]] * v.to(dev) for k, v in terms.items())
-                opt.zero_grad()
-                loss.backward()
-                gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["training"]["clip_grad_norm"]))
-                if not math.isfinite(gnorm):
-                    bad = [n_ for n_, p_ in model.named_parameters() if p_.grad is not None and not torch.isfinite(p_.grad).all()]
-                    raise SystemExit(f"gradient non fini au lot {bi} de l'époque {epoch} : {bad}")
-                opt.step()
-                n_batches_done += 1
-                line = dict(epoch=epoch, batch=bi, nodes=b.n, stations=int(fit.sum()), perte=float(loss.detach()), **{k: float(v.detach()) for k, v in terms.items()}, vidange_bas_rapport=tau_ratio[0], vidange_haut_rapport=tau_ratio[1], norme_gradient=gnorm, secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, etr_mm_an=float(flux[3].mean()) * 365.0, base_mm_an=float(flux[2].mean()) * 365.0)
-                for k_ in ("orages_rapport_c0", "orages_rapport_c1", "orages_rapport_c2", "orages_rapport_c3", "orages_rapport_sec", "orages_rapport_humide"):
-                    if k_ in st_terms:
-                        line[k_] = st_terms[k_]
-                history.append(line)
-                log(" | ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()))
-                pd.DataFrame(history).to_csv(out / "journal.csv", index=False)
+                    spans = [(i_train, i_train_end)]
+                for a_, z_ in spans:
+                    state = tuple(s_.detach() for s_ in state)
+                    q_sim, snow, state, flux = simulate(model, b, a_, z_, state=state, keep_snow=torch.tensor(snow_sel, device=dev) if snow_sel.size else None)
+                    q_sim = q_sim.double().cpu()
+                    stations = b.stations
+                    fit = fit_all[stations]
+                    terms = {}
+                    s0 = max(i_score, a_)
+                    if bool(fit.any()):
+                        terms["debit"] = training_loss(q_obs_t[s0:z_][:, stations][:, fit], q_sim[s0 - a_:][:, fit], doy[s0:z_], thresholds[stations][fit])
+                        sim_mm = q_sim / torch.tensor(to_m3s[stations])
+                        terms["vidange"], tau_ratio, terms["plage"] = recession_term(sim_mm, lowt[a_ - i_train:z_ - i_train, stations], hight[a_ - i_train:z_ - i_train, stations], taut[:, stations], fit, band=log_band)
+                        full = torch.zeros(z_ - a_, len(D["ids"]), dtype=torch.float64)
+                        full[:, stations] = sim_mm
+                        fit_full = torch.zeros(len(D["ids"]), dtype=torch.bool)
+                        fit_full[stations] = fit
+                        st_terms = storm_term(full, storms_in(storms, a_ - i_train, z_ - i_train), fit_full, band=log_band)
+                        terms["orages"] = st_terms["sig_orages"] if torch.isfinite(st_terms["sig_orages"]) else q_sim.new_tensor(0.0)
+                        if torch.isfinite(st_terms["orages_hors_bande"]):
+                            terms["plage"] = terms["plage"] + st_terms["orages_hors_bande"]  # cases régionales des orages (classe de pluie et humidité préalable) hors de la plage admise
+                    else:
+                        tau_ratio = [float("nan")] * 2
+                        st_terms = {}
+                    if snow_sel.size:
+                        obs = torch.tensor(snow_obs[a_:z_][:, snow_cols], device=dev)
+                        ok = torch.isfinite(obs) & winter[a_:z_].to(dev)[:, None]
+                        terms["neige"] = torch.where(ok, (snow - torch.nan_to_num(obs)).abs(), 0.0).sum() / torch.clamp(torch.where(ok, obs, 0.0).sum(), min=1.0)
+                    loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band"}[k]] * v.to(dev) for k, v in terms.items())
+                    opt.zero_grad()
+                    loss.backward()
+                    gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["training"]["clip_grad_norm"]))
+                    if not math.isfinite(gnorm):
+                        bad = [n_ for n_, p_ in model.named_parameters() if p_.grad is not None and not torch.isfinite(p_.grad).all()]
+                        raise SystemExit(f"gradient non fini au lot {bi} de l'époque {epoch} : {bad}")
+                    opt.step()
+                    n_batches_done += 1
+                    line = dict(epoch=epoch, batch=bi, debut=str(D["dates"][a_])[:10], nodes=b.n, stations=int(fit.sum()), perte=float(loss.detach()), **{k: float(v.detach()) for k, v in terms.items()}, vidange_bas_rapport=tau_ratio[0], vidange_haut_rapport=tau_ratio[1], norme_gradient=gnorm, secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, etr_mm_an=float(flux[3].mean()) * 365.0, base_mm_an=float(flux[2].mean()) * 365.0)
+                    for k_ in ("orages_rapport_c0", "orages_rapport_c1", "orages_rapport_c2", "orages_rapport_c3", "orages_rapport_sec", "orages_rapport_humide"):
+                        if k_ in st_terms:
+                            line[k_] = st_terms[k_]
+                    history.append(line)
+                    log(" | ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in line.items()))
+                    pd.DataFrame(history).to_csv(out / "journal.csv", index=False)
                 del b
                 if args.max_batches is not None and n_batches_done >= args.max_batches:
                     log("arrêt du test de coût")

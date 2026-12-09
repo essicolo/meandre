@@ -83,6 +83,7 @@ lr = 3e-3
 max_batch_nodes = 3500 # tronçons par lot ; le temps d'une époque suit le nombre de lots (boucle des jours séquentielle) ; 3 500 tronçons tiennent dans environ 7 Go, une seule course sur la carte
 seed = 7
 clip_grad_norm = 1.0
+window_days = 0 # > 0 : un pas d optimisation par fenêtre de ce nombre de jours, état transmis sans gradient d une fenêtre à la suivante ; 0 : un pas par lot sur toute la période
 
 [quantile]
 taus = [0.05, 0.10, 0.25, 0.75, 0.90, 0.95] # niveaux de la tête de quantiles, autour de la médiane qu'est le débit simulé

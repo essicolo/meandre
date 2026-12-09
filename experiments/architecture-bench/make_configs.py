@@ -34,6 +34,9 @@ VARIANTS = {
     "cudalstm-256-graine2": dict(model="cudalstm", hidden_size=256, initial_forget_bias=3, seed=2),
     "cudalstm-256-graine3": dict(model="cudalstm", hidden_size=256, initial_forget_bias=3, seed=3),
     "gru-256-graine3": dict(model="gru", hidden_size=256, seed=3),
+    # Sortie positive (softplus) : une sortie linéaire peut tomber à zéro ou sous zéro à l'étiage, ce que le terme d'étiage d'été de la perte punit en logarithme (jusqu'à 4,5 % des jours simulés des GRU).
+    "cudalstm-256-positif": dict(model="cudalstm", hidden_size=256, initial_forget_bias=3, output_activation="softplus"),
+    "gru-256-positif": dict(model="gru", hidden_size=256, output_activation="softplus"),
 }
 
 
