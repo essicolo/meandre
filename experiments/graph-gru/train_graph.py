@@ -567,10 +567,10 @@ def main():
         saved = torch.load(args.resume, map_location=dev)
         if model.cell.config.gru_reads_stores and "cell.recurrent.weight_ih_l0" in saved:  # départ depuis une GRU qui ne lisait pas les stocks : mêmes poids, colonnes des niveaux des stocks à zéro
             for k in ("weight_ih", "weight_hh", "bias_ih", "bias_hh"):
-                w = saved.pop(f"cell.recurrent.{k}_l0")
+                weight = saved.pop(f"cell.recurrent.{k}_l0")
                 if k == "weight_ih":
-                    w = torch.cat([w, torch.zeros(w.shape[0], 4, dtype=w.dtype, device=w.device)], dim=1)
-                saved[f"cell.recurrent_cell.{k}"] = w
+                    weight = torch.cat([weight, torch.zeros(weight.shape[0], 4, dtype=weight.dtype, device=weight.device)], dim=1)
+                saved[f"cell.recurrent_cell.{k}"] = weight
         res = model.load_state_dict(saved, strict=False)
         assert not res.unexpected_keys and set(res.missing_keys) <= {"log_open_water"}, res  # seul le temps de séjour de l'eau libre peut manquer, repris à sa valeur de départ
         log("reprise :", res)
