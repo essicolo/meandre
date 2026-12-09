@@ -516,6 +516,7 @@ def main():
     ap.add_argument("iterations", type=int)
     ap.add_argument("--mlp", default="")
     ap.add_argument("--fold", type=int, default=None)
+    ap.add_argument("--seed", type=int, default=7)  # graine de l initialisation des MLP ; les plis restent ceux de la graine 2026
     ap.add_argument("--folds", type=int, default=3)
     ap.add_argument("--lr", type=float, default=0.02)
     ap.add_argument("--lr-mlp", type=float, default=3e-3)
@@ -619,7 +620,7 @@ def main():
         print(f"{n_groups} groupes de bassins indépendants, plis de {load} stations ; pli {args.fold} : {int((held_out & keep).sum())} stations écartées", flush=True)
     fit = keep & ~held_out
     mlps = {m for m in args.mlp.split(",") if m}
-    torch.manual_seed(7)
+    torch.manual_seed(args.seed)
     model = BasinHillslope(attrs, mlps, args.rock_thickness)
     model.chunk_days = args.chunk_days
     model.kisch = args.kisch
