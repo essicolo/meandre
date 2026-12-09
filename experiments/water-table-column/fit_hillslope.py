@@ -230,7 +230,8 @@ class BasinHillslope(nn.Module):
         logpdf = (GAMMA_SHAPE - 1.0) * torch.log(t[None, :]) - t[None, :] / theta - GAMMA_SHAPE * torch.log(theta)
         return torch.softmax(logpdf, 1)  # (S, K)
 
-    def forward(self, apport, etp, state=None, spinup=None, keep=False):
+    def forward(self, apport, etp, state=None, spinup=None, keep=False, pumping=None, surface_net=None):
+        """`pumping` (T, S) : pompage souterrain en mm/j, retiré de la zone saturée par la colonne ; `surface_net` (T, S) : apport net de surface en mm/j (rejets moins prélèvements), ajouté à l'écoulement avant le routage ; `spinup` peut porter un troisième élément, le pompage de la mise en régime."""
         p = self.params()
         column = HillslopeColumn(p, HillslopeConfig(steady_flux_profile=self.kisch, lateral_scheme=self.lateral_scheme, surface_runoff_exponent=self.surface_exponent), saturated_fraction_law=self.saturated_fraction_law(p), stress_law=self.stress_law())
         demand = etp * self.kc()
@@ -239,14 +240,15 @@ class BasinHillslope(nn.Module):
             if spinup is not None:
                 with torch.no_grad():
                     for _ in range(2):
-                        state, _ = column.run(state, spinup[0], spinup[1] * self.kc())
+                        state, _ = column.run(state, spinup[0], spinup[1] * self.kc(), None if len(spinup) < 3 else spinup[2])
                 state = HillslopeState(state.root_water.detach(), state.profile_water.detach(), None if state.profile_flux is None else state.profile_flux.detach(), None if state.surface_water is None else state.surface_water.detach())
         outs = []
         for start in range(0, apport.shape[0], self.chunk_days):
             a, d = apport[start:start + self.chunk_days], demand[start:start + self.chunk_days]
+            w_ = None if pumping is None else pumping[start:start + self.chunk_days]
 
-            def chunk(root, profile, flux, surface, a=a, d=d):
-                end, o = column.run(HillslopeState(root, profile, flux, surface), a, d, keep_depth=keep)
+            def chunk(root, profile, flux, surface, a=a, d=d, w_=w_):
+                end, o = column.run(HillslopeState(root, profile, flux, surface), a, d, w_, keep_depth=keep)
                 return end.root_water, end.profile_water, end.profile_flux, end.surface_water, o
 
             if torch.is_grad_enabled():
@@ -258,7 +260,10 @@ class BasinHillslope(nn.Module):
         out = {k: torch.cat([o[k] for o in outs]) for k in outs[0]}
         fw = self.a["f_water"] + self.a["impervious"]
         land = out["q_surface"] + out["q_base"]
-        runoff = torch.clamp((1.0 - fw) * land + fw * apport - self.a["f_water"] * etp, min=0.0)
+        runoff = (1.0 - fw) * land + fw * apport - self.a["f_water"] * etp
+        if surface_net is not None:
+            runoff = runoff + surface_net
+        runoff = torch.clamp(runoff, min=0.0)
         kernel = self.kernel()
         padded = torch.cat([runoff.new_zeros(KERNEL_DAYS - 1, runoff.shape[1]), runoff])
         routed = sum(kernel[:, k] * padded[KERNEL_DAYS - 1 - k:KERNEL_DAYS - 1 - k + runoff.shape[0]] for k in range(KERNEL_DAYS))
@@ -534,6 +539,7 @@ def main():
     ap.add_argument("--wells-series", default="")  # <puits-series.npz> de build_wells.py, requis par --w-wells-shape
     ap.add_argument("--w-wet-prior", type=float, default=0.0)  # poids du prior sur la part saturée de temps sec d'été, tirée de la part cartographiée en milieux humides et en eau libre
     ap.add_argument("--learn-surface", action="store_true")  # épaisseur de l'horizon de surface apprise, départ à la valeur de --surface
+    ap.add_argument("--withdrawals", default="")  # <prelevements-bassins.npz> : pompage souterrain retiré de la zone saturée et apport net de surface ajouté au débit, en mm/j par bassin
     ap.add_argument("--w-band", type=float, default=0.0)  # poids de la barrière d'admissibilité : part des écarts régionaux (cases d'orage, temps de vidange des bas et des hauts débits) qui dépasse la tolérance ; nulle dans la tolérance
     ap.add_argument("--band-tolerance", type=float, default=1.5)  # tolérance d'admissibilité, rapport simulé sur observé
     ap.add_argument("--w-storms", type=float, default=0.0)  # poids de la réponse observée aux orages d'été (part ruisselée par classe de pluie et humidité préalable, écart absolu en logarithme) dans la perte
@@ -702,6 +708,16 @@ def main():
     opt = torch.optim.Adam([{"params": globals_, "lr": args.lr}] + ([{"params": nets, "lr": args.lr_mlp}] if nets else []))
     print(f"{len(ids)} stations, {int(fit.sum())} à l'entraînement ; MLP : {sorted(mlps) or 'aucun'} ; {sum(p.numel() for p in model.parameters())} paramètres", flush=True)
     t_tr, t_spin = torch.tensor(train), torch.tensor(spin)
+    pump = surf = None
+    if args.withdrawals:  # prélèvements réels d'io-eau, par bassin
+        z_w = np.load(args.withdrawals, allow_pickle=True)
+        assert (pd.DatetimeIndex(z_w["dates"]) == dates).all(), "dates des prélèvements différentes de celles des entrées"
+        row_w = {str(s_): i for i, s_ in enumerate(z_w["station_ids"])}
+        sel_w = [row_w[s_] for s_ in ids]
+        pump = torch.tensor(z_w["gw_pumping_mm"][:, sel_w], dtype=dtype)
+        surf = torch.tensor(z_w["surface_net_mm"][:, sel_w], dtype=dtype)
+        print(f"prélèvements : pompage souterrain médian {float(pump.mean(0).median()):.4f} mm/j, maximum {float(pump.mean(0).max()):.3f} mm/j ; apport net de surface médian {float(surf.mean(0).median()):+.4f} mm/j", flush=True)
+    spin_inputs = (apport[t_spin], etp[t_spin]) if pump is None else (apport[t_spin], etp[t_spin], pump[t_spin])
     assert args.well_reading == "top" or args.hand or (args.positions and args.position_ratio == 1.0), "--well-reading mean : positions d'aires égales (--positions) ou parts mesurées (--hand)"
     sig = signature_targets(D, train, to_m3s.numpy(), Path(args.inputs).parent, ids) if args.w_signatures > 0 or args.w_wet_prior > 0 or args.w_wells_shape > 0 else None
     well_series = well_series_targets(args.wells_series, dates, train, ids) if args.w_wells_shape > 0 else None
@@ -715,7 +731,7 @@ def main():
         line = {"iteration": it}
         if it % args.every == 0 or it == args.iterations:
             with torch.no_grad():
-                routed_all, out_all, _ = model(apport, etp, spinup=(apport[t_spin], etp[t_spin]), keep=True)
+                routed_all, out_all, _ = model(apport, etp, spinup=spin_inputs, keep=True, pumping=pump, surface_net=surf)
             q_all = routed_all * to_m3s
             tab = validation_table(q_obs[val].double(), q_all[val].double(), doy[val], thresholds.double(), ids)
             ok = keep.numpy() & np.isfinite(tab.sum(axis=1).to_numpy())
@@ -727,7 +743,7 @@ def main():
             np.savez_compressed(out_dir / f"series-it{it:04d}.npz", q_sim=q_all.numpy(), q_obs=D["q_obs"], dates=D["dates"], station_ids=np.array(ids, dtype=object), **{k: v.numpy() for k, v in out_all.items()})
             torch.save(model.state_dict(), out_dir / f"modele-it{it:04d}.pt")
         if it < args.iterations:
-            routed, out_tr, _ = model(apport[t_tr], etp[t_tr], spinup=(apport[t_spin], etp[t_spin]), keep=sig is not None)
+            routed, out_tr, _ = model(apport[t_tr], etp[t_tr], spinup=spin_inputs, keep=sig is not None or well_series is not None, pumping=None if pump is None else pump[t_tr], surface_net=None if surf is None else surf[t_tr])
             q_sim = routed * to_m3s
             flow_loss = training_loss(q_obs[t_tr][scored][:, fit].double(), q_sim[scored][:, fit].double(), doy[t_tr][scored], thresholds[fit].double())
             line["perte_debit"] = float(flow_loss.detach())
