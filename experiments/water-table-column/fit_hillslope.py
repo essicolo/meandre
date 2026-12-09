@@ -377,8 +377,8 @@ def wet_prior_term(saturated, sig, mapped, fit, floor=0.005):
     return {"prior_humide": gap.abs().mean(), "part_saturee_seche_sur_cartographiee": float(torch.exp(gap.detach().median()))}
 
 
-def storm_targets(D, train, to_m3s, ids, min_rain=10.0, dry_before=2.0, min_events=3):
-    """Orages d'été observés sur la période d'entraînement, définition de l'analyse de la réponse aux orages : jour d'apport d'au moins `min_rain` mm, de juin à octobre, les trois jours précédents totalisant au plus `dry_before` mm ; pluie de l'épisode = apport des 7 jours ; part ruisselée = somme sur 7 jours du débit au-dessus de celui de la veille, rapportée à cette pluie. Chaque épisode tombe dans une case : classe de pluie (10-20, 20-35, 35-55, plus de 55 mm) croisée avec l'humidité préalable (débit observé de la veille sous ou au-dessus de sa médiane sur les épisodes de la station). Une case n'est gardée qu'avec au moins `min_events` épisodes. Rend les indices des épisodes et la part ruisselée observée moyenne de chaque case."""
+def storm_targets(D, train, to_m3s, ids, min_rain=10.0, dry_before=2.0, min_station_events=8):
+    """Orages d'été observés sur la période donnée, définition de l'analyse de la réponse aux orages : jour d'apport d'au moins `min_rain` mm, de juin à octobre, les trois jours précédents totalisant au plus `dry_before` mm ; pluie de l'épisode = apport des 7 jours ; part ruisselée = somme sur 7 jours du débit au-dessus de celui de la veille, rapportée à cette pluie. Chaque épisode porte sa classe de pluie (10-20, 20-35, 35-55, plus de 55 mm) et son humidité préalable (débit observé de la veille sous ou au-dessus de sa médiane sur les épisodes de la station). Une station entre dans le terme par station avec au moins `min_station_events` épisodes."""
     dates = pd.DatetimeIndex(D["dates"])[train]
     p = D["apport"][train].astype(float)
     q = D["q_obs"][train] / to_m3s
@@ -396,34 +396,39 @@ def storm_targets(D, train, to_m3s, ids, min_rain=10.0, dry_before=2.0, min_even
     ev = pd.DataFrame(rows, columns=["station", "t", "pw", "co", "wo"])
     ev["rain_class"] = np.digitize(ev.pw, [20.0, 35.0, 55.0])
     ev["wet"] = (ev.wo > ev.groupby("station").wo.transform("median")).astype(int)
-    ev["cell"] = ev.station * 8 + ev.rain_class * 2 + ev.wet
-    count = ev.groupby("cell").co.transform("size")
-    ev = ev[count >= min_events].reset_index(drop=True)
-    cells = np.sort(ev.cell.unique())
-    ev["cell_index"] = np.searchsorted(cells, ev.cell)
-    obs = ev.groupby("cell_index").co.mean().to_numpy()
+    count = ev.groupby("station").co.size()
+    by_station = torch.zeros(n_s, dtype=torch.bool)
+    by_station[torch.tensor(count[count >= min_station_events].index.to_numpy(), dtype=torch.long)] = True
     t = lambda a, dt=None: torch.tensor(np.asarray(a), dtype=dt)
-    print(f"orages d'entraînement : {len(ev)} épisodes, {len(cells)} cases, {ev.station.nunique()} stations ; part ruisselée observée moyenne par classe de pluie " + " ".join(f"{v:.3f}" for v in ev.groupby("rain_class").co.mean()), flush=True)
-    return dict(station=t(ev.station.to_numpy(), torch.long), t=t(ev.t.to_numpy(), torch.long), pw=t(ev.pw.to_numpy()), cell=t(ev.cell_index.to_numpy(), torch.long), cell_station=t(cells // 8, torch.long), cell_class=t((cells % 8) // 2, torch.long), obs=t(obs))
+    print(f"orages : {len(ev)} épisodes, {ev.station.nunique()} stations, dont {int(by_station.sum())} avec au moins {min_station_events} épisodes ; part ruisselée observée médiane par classe de pluie " + " ".join(f"{v:.3f}" for v in ev.groupby("rain_class").co.median()), flush=True)
+    return dict(station=t(ev.station.to_numpy(), torch.long), t=t(ev.t.to_numpy(), torch.long), pw=t(ev.pw.to_numpy()), co=t(ev.co.to_numpy()), pool=t((ev.rain_class * 2 + ev.wet).to_numpy(), torch.long), by_station=by_station, n_stations=n_s)
 
 
-def storm_term(routed_mm, st, fit):
-    """Écart absolu en logarithme entre part ruisselée simulée et observée, moyennes par case (classe de pluie croisée avec l'humidité préalable), moyenné sur les cases des stations entraînées. La part simulée se calcule aux mêmes jours que l'observée. `routed_mm` (T, S) en mm/j."""
+def storm_term(routed_mm, st, fit, floor=1e-3):
+    """Réponse aux orages simulée contre observée, aux mêmes jours, sur les stations entraînées. Par épisode, écart des logarithmes des parts ruisselées simulée et observée, toutes deux relevées à `floor` (une réponse sous un millième de la pluie n'est pas mesurable). La moyenne de ces écarts est le logarithme du rapport des moyennes géométriques, que ne dominent pas les quelques épisodes où le débit observé dépasse la pluie du bassin (orage manqué par le forçage : part observée de 2,2 et 2,4 en 2002 et 2003). Deux termes, valeur absolue de cette moyenne, à parts égales : (1) sur chacune des huit cases régionales, classe de pluie croisée avec l'humidité préalable, qui portent la forme de la réponse ; (2) sur chaque station d'au moins huit épisodes, qui porte son niveau d'un bassin à l'autre. `routed_mm` (T, S) en mm/j."""
     q = routed_mm
     lag = torch.arange(8)
     window = q[(st["t"][:, None] - 1 + lag[None, :]), st["station"][:, None]]
     cs = torch.clamp(window[:, 1:] - window[:, :1], min=0.0).sum(1) / st["pw"].to(q.dtype)
-    n_cells = st["obs"].numel()
-    total = torch.zeros(n_cells, dtype=q.dtype).index_add(0, st["cell"], cs)
-    count = torch.zeros(n_cells, dtype=q.dtype).index_add(0, st["cell"], torch.ones_like(cs))
-    sim = total / count
-    keep = fit[st["cell_station"]]
-    gap = (torch.log(torch.clamp(sim, min=1e-5)) - torch.log(torch.clamp(st["obs"].to(q.dtype), min=1e-5))).abs()
-    out = {"sig_orages": gap[keep].mean()}
+    gap = torch.log(torch.clamp(cs, min=floor)) - torch.log(torch.clamp(st["co"].to(q.dtype), min=floor))
+    use = fit[st["station"]].to(q.dtype)
+
+    def mean_gap(index, size):
+        total = torch.zeros(size, dtype=q.dtype).index_add(0, index, gap * use)
+        n = torch.zeros(size, dtype=q.dtype).index_add(0, index, use)
+        return total / torch.clamp(n, min=1.0), n
+
+    cell, n_cell = mean_gap(st["pool"], 8)
+    regional = cell[n_cell >= 8].abs()
+    by_station, _ = mean_gap(st["station"], st["n_stations"])
+    station = by_station[fit & st["by_station"]].abs()
+    out = {"sig_orages": 0.5 * (regional.mean() + station.mean()), "orages_ecart_regional": float(regional.mean().detach()), "orages_ecart_station": float(station.mean().detach())}
+    by_class, n_class = mean_gap(st["pool"] // 2, 4)
     for c in range(4):
-        m = keep & (st["cell_class"] == c)
-        if bool(m.any()):
-            out[f"orages_rapport_c{c}"] = float(torch.exp((torch.log(torch.clamp(sim[m], min=1e-5)) - torch.log(torch.clamp(st["obs"][m].to(q.dtype), min=1e-5))).median()).detach())
+        if float(n_class[c]) > 0:
+            out[f"orages_rapport_c{c}"] = float(torch.exp(by_class[c]).detach())
+    by_wet, _ = mean_gap(st["pool"] % 2, 2)
+    out["orages_rapport_sec"], out["orages_rapport_humide"] = float(torch.exp(by_wet[0]).detach()), float(torch.exp(by_wet[1]).detach())
     return out
 
 
