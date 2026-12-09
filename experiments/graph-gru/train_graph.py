@@ -262,6 +262,7 @@ class GraphModel(torch.nn.Module):
             else:
                 self.cell.gate_head.bias.copy_(torch.tensor(c["initial_gate_bias"]))
         self.open_water_store = c["open_water_store"]
+        self.pumping_deficit_from_river = c["pumping_deficit_from_river"]
         if self.open_water_store:  # temps de séjour de l'eau libre hors lacs routés, appris, borné autour de la valeur déclarée
             self.log_open_water = torch.nn.Parameter(torch.zeros(()))
             self.open_water_ref_days = c["open_water_residence_days"]
@@ -363,9 +364,12 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
             open_water = torch.stack(rows)
         runoff = land * (out["q_fast"] + out["q_interflow"] + out["q_base"]) + b.f_water * open_water
         q_lat = torch.where(b.is_lake, runoff, torch.clamp(runoff, min=0.0)) * to_m3s  # un lac routé peut perdre par évaporation ; son stock est borné à zéro
+        net_w = b.net_w[lo:hi]
+        if model.pumping_deficit_from_river:  # le pompage que la nappe locale ne fournit pas est pris à la rivière du tronçon, comme une recharge induite par le puits
+            net_w = net_w - land * (b.pumping[lo:hi] - out["pumping_taken"]) * to_m3s
         qs = []
         for d in range(hi - lo):
-            q_prev, lake_s = b.router.step(q_lat[d], q_prev, b.net_w[lo + d], lake_s)
+            q_prev, lake_s = b.router.step(q_lat[d], q_prev, net_w[d], lake_s)
             qs.append(q_prev if all_nodes else q_prev[b.station_node])
         snow = out["storage"][:, keep_snow, SNOW] if keep_snow is not None else torch.zeros(hi - lo, 0, device=dev)
         flux = torch.stack([out[k].mean(0) for k in ("q_fast", "q_interflow", "q_base", "etr", "pumping_taken")], 0)

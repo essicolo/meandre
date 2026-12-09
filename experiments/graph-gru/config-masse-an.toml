@@ -46,6 +46,7 @@ mass_cells = 8 # K > 0 : K cellules de masse (LSTM conservatif) remplacent la zo
 mass_output_bias = -2.0 # biais de départ de la porte de sortie des cellules
 open_water_in_cell = true # vrai : la pluie sur l'eau libre hors lacs routés passe par la cellule comme le reste du tronçon, sans chemin propre
 open_water_store = false # eau libre hors lacs routés : réservoir linéaire de temps de séjour appris (faux : la pluie sur l'eau libre va à la rivière le jour même)
+pumping_deficit_from_river = false # vrai : le pompage que la nappe locale ne fournit pas est pris à la rivière du tronçon (recharge induite par le puits)
 open_water_residence_days = 10.0 # temps de séjour de départ de l'eau libre hors lacs routés, en jours
 open_water_residence_log_range = 2.302585 # le temps de séjour appris reste entre la valeur de départ divisée et multipliée par 10
 # Biais de départ des portes (neige, fonte, ruissellement, évapotranspiration, percolation, vidange du versant, part hypodermique)
