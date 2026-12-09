@@ -13,6 +13,8 @@ Flux du jour, dans l'ordre :
 
 Nappe : dS/dt = −c S^n, loi fixe dans le temps, dont le taux c vient des attributs du tronçon et l'exposant n de la configuration (n = 2, Dupuit-Boussinesq ; 2,27 en médiane des récessions observées). Le pas d'un jour est la solution exacte S (1 + (n − 1) c S^(n−1))^(−1/(n−1)), stable pour tout stock. Le réseau récurrent n'a aucune porte sur elle : après une période sèche, le débit ne peut venir que du stock, et un pompage constant réduit à terme le débit de base d'autant.
 
+Variante à cellules de masse (`mass_cells` > 0, avec `gru_reads_stores`), sur le modèle du LSTM conservatif de Hoedt et al. (2021) : la zone racinaire et le versant sont remplacés par K cellules d'eau en mm. Chaque jour, la pluie et la fonte se répartissent entre les cellules (softmax), l'eau des cellules se redistribue entre elles (matrice stochastique par ligne), puis chaque cellule rend une part sigmoïde de son eau, partagée (softmax) entre la rivière, l'évapotranspiration et la recharge de la nappe. L'évapotranspiration totale est bornée par l'ETP ; ce qui la dépasse retourne aux cellules d'où il venait. Neige et nappe gardent leurs lois. Toutes les fractions sortent de la GRU qui lit le niveau de chaque stock : le bilan ferme par construction et la réponse aux pluies n'a pas de forme imposée.
+
 Une porte qui lit un stock s'écrit sigmoïde(g_t + h(s)), s le stock rapporté à sa capacité, h une somme de sigmoïdes à poids et pentes positifs, donc croissante. g_t sort du réseau récurrent ; les poids, pentes et seuils de h, les capacités et le taux de la nappe sortent d'un réseau sur les attributs, fixes dans le temps. Les termes g_t se calculent pour toute la série en un appel ; la boucle des jours ne porte que des opérations élément par élément.
 """
 from dataclasses import dataclass
@@ -50,6 +52,8 @@ class GatedStoresConfig:
     split_reads_hillslope: bool = False  # le partage entre écoulement hypodermique et recharge lit le remplissage du versant (porte croissante), au lieu du seul réseau récurrent
     gru_reads_stores: bool = False  # vrai : la GRU avance jour par jour dans la boucle des stocks et lit leur niveau ; son état caché fait partie de l'état du tronçon
     snow_scale_mm: float = 100.0  # échelle du stock de neige lu par la GRU, log(1 + S / échelle)
+    mass_cells: int = 0  # K > 0 : K cellules de masse remplacent la zone racinaire et le versant (exige gru_reads_stores)
+    mass_output_bias: float = 0.0  # biais de départ de la porte de sortie des cellules ; négatif, les cellules gardent leur eau au départ
 
 
 @dataclass
@@ -109,11 +113,19 @@ class GatedStores(nn.Module):
         self.encoder = nn.Sequential(nn.Linear(c.n_static, c.static_hidden), nn.SiLU(), nn.Linear(c.static_hidden, c.latent_dim))
         self.store_gates = STORE_GATES + ("split",) if c.split_reads_hillslope else STORE_GATES
         self.static_head = nn.Linear(c.latent_dim, 3 + 3 * len(self.store_gates) * c.n_monotone)
-        if c.gru_reads_stores:
+        if c.mass_cells > 0:
+            assert c.gru_reads_stores, "les cellules de masse sont commandées par la GRU qui lit les stocks"
+            k = c.mass_cells
+            self.recurrent_cell = nn.GRUCell(c.n_forcing + c.latent_dim + k + 2, c.hidden)  # forçage du jour, vecteur du tronçon, niveaux de la neige, des K cellules et de la nappe
+            self.gate_head = nn.Linear(c.hidden, 2 + k + k * k + k + 3 * k)  # neige (2), entrée (K), redistribution (K x K), sortie (K), destinations (K x 3)
+            nn.init.zeros_(self.gate_head.bias)
+            nn.init.constant_(self.gate_head.bias[2 + k + k * k:2 + 2 * k + k * k], c.mass_output_bias)
+        elif c.gru_reads_stores:
             self.recurrent_cell = nn.GRUCell(c.n_forcing + c.latent_dim + 4, c.hidden)  # forçage du jour, vecteur du tronçon, niveaux des quatre stocks
+            self.gate_head = nn.Linear(c.hidden, len(RECURRENT_GATES))
         else:
             self.recurrent = nn.GRU(c.n_forcing + c.latent_dim, c.hidden)
-        self.gate_head = nn.Linear(c.hidden, len(RECURRENT_GATES))
+            self.gate_head = nn.Linear(c.hidden, len(RECURRENT_GATES))
         self.snowfall_slope_raw = nn.Parameter(torch.zeros(()))
         self.melt_slope_raw = nn.Parameter(torch.zeros(()))
         self.log_groundwater_rate = nn.Parameter(torch.zeros(()))
@@ -154,8 +166,9 @@ class GatedStores(nn.Module):
         return self._gate_chunk(x, None)
 
     def initial_state(self, n_nodes: int, dtype=torch.float32, device=None) -> torch.Tensor:
-        """Stocks vides, (N, 4) : neige, zone racinaire, versant, nappe ; suivis de l'état caché de la GRU, (N, 4 + H), quand elle lit les stocks."""
-        width = 4 + (self.config.hidden if self.config.gru_reads_stores else 0)
+        """Stocks vides, (N, 4) : neige, zone racinaire, versant, nappe ; suivis de l'état caché de la GRU, (N, 4 + H), quand elle lit les stocks. Avec les cellules de masse : neige, nappe, K cellules, état caché, (N, 2 + K + H)."""
+        c = self.config
+        width = (2 + c.mass_cells if c.mass_cells > 0 else 4) + (c.hidden if c.gru_reads_stores else 0)
         return torch.zeros(n_nodes, width, dtype=dtype, device=device)
 
     def groundwater_step(self, storage: torch.Tensor, rate: torch.Tensor) -> torch.Tensor:
@@ -165,6 +178,8 @@ class GatedStores(nn.Module):
     def run(self, state: torch.Tensor, precip: torch.Tensor, temp: torch.Tensor, etp: torch.Tensor, gates, laws: StaticLaws, pumping: torch.Tensor, keep_states: bool = False, forcing=None):
         """Simule les jours de `precip` (T, N), mm/j. `gates` (T, N, 7) de `gate_terms` ; quand la GRU lit les stocks, `gates` vaut None et `forcing` (T, N, F) est l'entrée centrée-réduite de la GRU. `pumping` (T, N) en mm/j. Rend les flux en mm/j, (T, N), et l'état final (N, 4) ou (N, 4 + H)."""
         c = self.config
+        if c.mass_cells > 0:
+            return self._run_mass(state, precip, temp, etp, laws, pumping, keep_states, forcing)
         t_scaled = temp / c.temperature_scale_c
         k_snow = nn.functional.softplus(self.snowfall_slope_raw)
         k_melt = nn.functional.softplus(self.melt_slope_raw)
@@ -198,3 +213,55 @@ class GatedStores(nn.Module):
             out["storage"] = torch.stack(stores)
         final = torch.stack([snow, root, hill, ground], dim=-1)
         return out, (final if hidden is None else torch.cat([final, hidden], dim=-1))
+
+    def _run_mass(self, state, precip, temp, etp, laws: StaticLaws, pumping, keep_states, forcing):
+        """Boucle des jours de la variante à cellules de masse. Mêmes entrées et sorties que `run` ; `storage` porte la neige, la somme des cellules, zéro et la nappe."""
+        c = self.config
+        k = c.mass_cells
+        n = state.shape[0]
+        t_scaled = temp / c.temperature_scale_c
+        k_snow = nn.functional.softplus(self.snowfall_slope_raw)
+        k_melt = nn.functional.softplus(self.melt_slope_raw)
+        snow, ground = state[:, 0], state[:, 1]
+        cells = state[:, 2:2 + k]
+        hidden = state[:, 2 + k:]
+        scale = torch.cat([torch.full((n, 1), c.snow_scale_mm, dtype=state.dtype, device=state.device), laws.capacity[:, :1].expand(-1, k).to(state.dtype), torch.full((n, 1), c.groundwater_storage_ref_mm, dtype=state.dtype, device=state.device)], dim=1)
+        rate = laws.groundwater_rate
+        fluxes, stores = [], []
+        for day in range(precip.shape[0]):
+            level = torch.log1p(torch.clamp(torch.cat([snow[:, None], cells, ground[:, None]], dim=-1), min=0.0) / scale)
+            hidden = self.recurrent_cell(torch.cat([forcing[day], laws.latent, level], dim=-1), hidden)
+            g = self.gate_head(hidden)
+            f_snow = torch.sigmoid(g[:, 0] - k_snow * t_scaled[day])
+            f_melt = torch.sigmoid(g[:, 1] + k_melt * t_scaled[day])
+            snowfall = f_snow * precip[day]
+            snow = snow + snowfall
+            melt = f_melt * snow
+            snow = snow - melt
+            inflow = precip[day] - snowfall + melt
+            spread = torch.softmax(g[:, 2:2 + k], dim=-1)
+            redistribution = torch.softmax(g[:, 2 + k:2 + k + k * k].view(n, k, k), dim=-1)  # ligne i : où va l'eau de la cellule i ; somme 1, la masse se conserve
+            water = inflow[:, None] * spread + torch.einsum("ni,nij->nj", cells, redistribution)
+            leaving = torch.sigmoid(g[:, 2 + k + k * k:2 + 2 * k + k * k]) * water
+            cells = water - leaving
+            destination = torch.softmax(g[:, 2 + 2 * k + k * k:].view(n, k, 3), dim=-1) * leaving[..., None]  # rivière, évapotranspiration, recharge
+            et_wanted = destination[..., 1].sum(-1)
+            etr = torch.minimum(et_wanted, etp[day].clamp(min=0.0))
+            returned = (et_wanted - etr) / et_wanted.clamp(min=1e-9)
+            cells = cells + destination[..., 1] * returned[:, None]  # l'évapotranspiration au-delà de l'ETP reste dans les cellules d'où elle venait
+            q_fast = destination[..., 0].sum(-1)
+            recharge = destination[..., 2].sum(-1)
+            ground = ground + recharge
+            taken = torch.minimum(pumping[day], ground)
+            ground = ground - taken
+            left = self.groundwater_step(ground, rate)
+            base = ground - left
+            ground = left
+            fluxes.append(torch.stack([q_fast, torch.zeros_like(q_fast), base, etr, recharge, taken, melt, snowfall]))
+            if keep_states:
+                stores.append(torch.stack([snow, cells.sum(-1), torch.zeros_like(snow), ground], dim=-1))
+        stacked = torch.stack(fluxes)
+        out = {key: stacked[:, i] for i, key in enumerate(FLUXES)}
+        if keep_states:
+            out["storage"] = torch.stack(stores)
+        return out, torch.cat([snow[:, None], ground[:, None], cells, hidden], dim=-1)

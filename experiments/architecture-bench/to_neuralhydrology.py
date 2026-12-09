@@ -11,6 +11,9 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+# Copies non normalisées lues par le modèle conceptuel de l'hybride ; neuralhydrology duplique une colonne présente à la fois dans les entrées du LSTM et dans celles du modèle conceptuel.
+CONCEPTUAL = ("precipitation_mm", "pet_mm", "tmin_c", "tmax_c")
+
 
 def main(dataset, held_file, out):
     out = Path(out)
@@ -40,6 +43,8 @@ def main(dataset, held_file, out):
         data["tmean_c"] = ("date", tmean[:, k].astype(np.float32))
         data["pet_mm"] = ("date", pet[:, k].astype(np.float32))
         data["qobs_mm"] = ("date", q_mm[:, k].astype(np.float32))
+        for name in CONCEPTUAL:
+            data[f"{name}_raw"] = data[name]
         xr.Dataset(data, coords={"date": dates}).to_netcdf(out / "time_series" / f"{b}.nc")
     pd.DataFrame(static, index=pd.Index(basin, name="gauge_id"), columns=static_names).to_csv(out / "attributes" / "attributes.csv")
     held = {line.strip() for line in Path(held_file).read_text(encoding="utf-8").splitlines() if line.strip()}

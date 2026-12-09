@@ -1,6 +1,6 @@
 """Configurations neuralhydrology du banc des architectures, une par variante, dans `configs/`.
 
-Toutes partagent les données (`nh-data`, format générique), les périodes (entraînement 2001-2018 sur les stations hors du pli écarté, évaluation 2019-2021 sur toutes les stations), la perte NSE, 5 époques et la séquence de 365 jours. Seuls l'architecture, sa taille et la graine changent.
+Toutes partagent les données (`nh-data`, format générique), les périodes (entraînement 2001-2018 sur les stations hors du pli écarté, évaluation 2019-2021 sur toutes les stations), la perte NSE, 5 époques et la séquence de 365 jours. Seuls l'architecture, sa taille et la graine changent. MC-LSTM et le modèle hybride sortent des mm/j : leur entrée de masse et la cible ne sont pas normalisées (`mclstm.py`, neuralhydrology 1.13).
 
     python make_configs.py /workspace/nh-data /workspace/runs configs/
 """
@@ -20,13 +20,20 @@ VARIANTS = {
     "gru-64": dict(model="gru", hidden_size=64),
     "ealstm-256": dict(model="ealstm", hidden_size=256, initial_forget_bias=3),
     "ealstm-128": dict(model="ealstm", hidden_size=128, initial_forget_bias=3),
-    "mclstm-64": dict(model="mclstm", hidden_size=64, initial_forget_bias=0, mass_inputs=["precipitation_mm"], dynamic_inputs=DYNAMIC[1:], custom_normalization={"precipitation_mm": RAW}, head="regression"),
-    "mclstm-128": dict(model="mclstm", hidden_size=128, initial_forget_bias=0, mass_inputs=["precipitation_mm"], dynamic_inputs=DYNAMIC[1:], custom_normalization={"precipitation_mm": RAW}, head="regression"),
-    "hybride-shm-128": dict(model="hybrid_model", conceptual_model="shm", hidden_size=128, initial_forget_bias=3, warmup_period=365, seq_length=730, dynamic_inputs=DYNAMIC + ["pet_mm"], dynamic_conceptual_inputs=["precipitation_mm", "pet_mm", "tmin_c", "tmax_c"], custom_normalization={k: RAW for k in ("precipitation_mm", "pet_mm", "tmin_c", "tmax_c")}),
+    "mclstm-64": dict(model="mclstm", hidden_size=64, initial_forget_bias=0, mass_inputs=["precipitation_mm"], dynamic_inputs=DYNAMIC[1:], custom_normalization={"precipitation_mm": RAW, "qobs_mm": RAW}, head="regression"),
+    "mclstm-128": dict(model="mclstm", hidden_size=128, initial_forget_bias=0, mass_inputs=["precipitation_mm"], dynamic_inputs=DYNAMIC[1:], custom_normalization={"precipitation_mm": RAW, "qobs_mm": RAW}, head="regression"),
+    "hybride-shm-128": dict(model="hybrid_model", conceptual_model="shm", hidden_size=128, initial_forget_bias=3, warmup_period=365, seq_length=730, dynamic_inputs=DYNAMIC + ["pet_mm"], dynamic_conceptual_inputs=["precipitation_mm_raw", "pet_mm_raw", "tmin_c_raw", "tmax_c_raw"], custom_normalization={k: RAW for k in ("precipitation_mm_raw", "pet_mm_raw", "tmin_c_raw", "tmax_c_raw", "qobs_mm")}),
     "transformer-1": dict(model="transformer", hidden_size=23, transformer_nlayers=2, transformer_nheads=1, transformer_dim_feedforward=128, transformer_dropout=0.1, transformer_positional_encoding_type="sum", transformer_positional_dropout=0.0),
     "cudalstm-256-mse": dict(model="cudalstm", hidden_size=256, initial_forget_bias=3, loss="MSE"),
     "gru-256-graine2": dict(model="gru", hidden_size=256, seed=2),
-    "mclstm-64-graine2": dict(model="mclstm", hidden_size=64, initial_forget_bias=0, mass_inputs=["precipitation_mm"], dynamic_inputs=DYNAMIC[1:], custom_normalization={"precipitation_mm": RAW}, head="regression", seed=2),
+    "mclstm-64-graine2": dict(model="mclstm", hidden_size=64, initial_forget_bias=0, mass_inputs=["precipitation_mm"], dynamic_inputs=DYNAMIC[1:], custom_normalization={"precipitation_mm": RAW, "qobs_mm": RAW}, head="regression", seed=2),
+    # Deuxième vague (9 décembre, 16 h 30) : modèles à stocks de taille différente et dispersion entre graines des meilleurs réseaux.
+    "mclstm-32": dict(model="mclstm", hidden_size=32, initial_forget_bias=0, mass_inputs=["precipitation_mm"], dynamic_inputs=DYNAMIC[1:], custom_normalization={"precipitation_mm": RAW, "qobs_mm": RAW}, head="regression"),
+    "hybride-shm-64": dict(model="hybrid_model", hidden_size=64, conceptual_model="shm", initial_forget_bias=3, warmup_period=365, seq_length=730, dynamic_inputs=DYNAMIC + ["pet_mm"], dynamic_conceptual_inputs=["precipitation_mm_raw", "pet_mm_raw", "tmin_c_raw", "tmax_c_raw"], custom_normalization={k: RAW for k in ("precipitation_mm_raw", "pet_mm_raw", "tmin_c_raw", "tmax_c_raw", "qobs_mm")}),
+    "hybride-shm-256": dict(model="hybrid_model", hidden_size=256, conceptual_model="shm", initial_forget_bias=3, warmup_period=365, seq_length=730, dynamic_inputs=DYNAMIC + ["pet_mm"], dynamic_conceptual_inputs=["precipitation_mm_raw", "pet_mm_raw", "tmin_c_raw", "tmax_c_raw"], custom_normalization={k: RAW for k in ("precipitation_mm_raw", "pet_mm_raw", "tmin_c_raw", "tmax_c_raw", "qobs_mm")}),
+    "cudalstm-256-graine2": dict(model="cudalstm", hidden_size=256, initial_forget_bias=3, seed=2),
+    "cudalstm-256-graine3": dict(model="cudalstm", hidden_size=256, initial_forget_bias=3, seed=3),
+    "gru-256-graine3": dict(model="gru", hidden_size=256, seed=3),
 }
 
 

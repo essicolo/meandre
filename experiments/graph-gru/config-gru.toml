@@ -40,6 +40,8 @@ compile_step = true # pas journalier de la cellule compilé par torch.compile (o
 split_reads_hillslope = true # le partage entre écoulement hypodermique et recharge lit le remplissage du versant : un versant bas envoie son eau à la nappe
 gru_reads_stores = true # vrai : la GRU avance jour par jour dans la boucle des stocks et lit leur niveau (neige, zone racinaire, versant, nappe)
 snow_scale_mm = 100.0 # échelle du stock de neige lu par la GRU
+mass_cells = 0 # K > 0 : K cellules de masse (LSTM conservatif) remplacent la zone racinaire et le versant
+mass_output_bias = 0.0 # biais de départ de la porte de sortie des cellules
 open_water_in_cell = true # vrai : la pluie sur l'eau libre hors lacs routés passe par la cellule comme le reste du tronçon, sans chemin propre
 open_water_store = false # eau libre hors lacs routés : réservoir linéaire de temps de séjour appris (faux : la pluie sur l'eau libre va à la rivière le jour même)
 open_water_residence_days = 10.0 # temps de séjour de départ de l'eau libre hors lacs routés, en jours
@@ -78,7 +80,7 @@ high_quantile = 0.8 # hauts débits : quantile inférieur
 [training]
 epochs = 20
 lr = 3e-3
-max_batch_nodes = 1000 # tronçons par lot de bassins entiers ; la GRU garde T x N x 4H valeurs pour le gradient ; 1 000 tronçons tiennent dans 2,5 Go, trois entraînements partagent la carte de 8 Go
+max_batch_nodes = 3500 # tronçons par lot ; le temps d'une époque suit le nombre de lots (boucle des jours séquentielle) ; 3 500 tronçons tiennent dans environ 7 Go, une seule course sur la carte
 seed = 7
 clip_grad_norm = 1.0
 
