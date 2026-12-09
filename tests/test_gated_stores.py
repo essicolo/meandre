@@ -1,4 +1,5 @@
 """Banc des stocks conservatifs commandés par un réseau récurrent : bilan, bornes, loi de la nappe, pompage, continuité. Poids aléatoires, aucun entraînement."""
+import dataclasses
 import math
 
 import pytest
@@ -128,3 +129,24 @@ def test_gradient_finite_when_pumping_empties_the_store():
     assert float(end[:, GROUNDWATER].max()) == 0.0
     (out["q_base"].sum() + out["etr"].sum()).backward()
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="la compilation est éprouvée sur carte graphique, où elle sert")
+def test_compiled_step_matches_eager():
+    torch.manual_seed(0)
+    days, nodes = 30, 16
+    dev = torch.device("cuda")
+    inputs = dict(precip=torch.rand(days, nodes, device=dev) * 20.0, temp=torch.randn(days, nodes, device=dev) * 8.0, etp=torch.rand(days, nodes, device=dev) * 4.0, pumping=torch.rand(days, nodes, device=dev) * 0.5)
+    forcing = torch.randn(days, nodes, CONFIG.n_forcing, device=dev)
+    static = torch.randn(nodes, CONFIG.n_static, device=dev)
+    results = []
+    for compiled in (False, True):
+        torch.manual_seed(1)
+        model = GatedStores(dataclasses.replace(CONFIG, compile_step=compiled)).to(dev)
+        laws = model.static_laws(static)
+        gates = model.gate_terms(forcing, laws.latent)
+        out, end = model.run(model.initial_state(nodes, device=dev), inputs["precip"], inputs["temp"], inputs["etp"], gates, laws, inputs["pumping"])
+        (out["q_fast"].sum() + out["q_base"].sum() + out["etr"].sum() + end.sum()).backward()
+        results.append((torch.cat([out[k].flatten() for k in out]).detach(), torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None])))
+    for a, b in zip(results[0], results[1]):
+        assert torch.allclose(a, b, rtol=1e-4, atol=1e-6)
