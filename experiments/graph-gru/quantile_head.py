@@ -2,7 +2,9 @@
 
 La médiane est le débit simulé ; la tête (`meandre.utils.quantile_head.QuantileHead`) prédit des écarts monotones autour d'elle, dont la largeur dépend des attributs du tronçon et du débit du jour. Entraînement : perte de quantiles (pinball) sur les stations d'entraînement du pli, période d'entraînement, débits divisés par le débit moyen observé de chaque station pour qu'une grande rivière ne domine pas. Jugement : couverture de chaque quantile et de l'intervalle à 90 % sur les stations écartées, période de validation, jours mesurés. La tête lit les attributs de tous les tronçons : elle s'applique à la passe provinciale.
 
-Usage : quantile_head.py config series.npz fold_csv out.pt [--data-root R]
+Usage : quantile_head.py config series.npz fold_csv out.pt [--data-root R] [--cross-fold series2.npz fold2.csv ...]
+
+Avec `--cross-fold`, la tête s'ajuste sur les erreurs de stations jamais vues : chaque station prend la série du pli où elle est écartée (le premier couple et les suivants), la tête s'ajuste sur la période d'entraînement de ces stations et se juge sur leur période de validation. Ce sont les erreurs d'un tronçon non jaugé, celles que la passe provinciale doit couvrir.
 """
 import argparse
 import tomllib
@@ -23,6 +25,7 @@ ap.add_argument("series")
 ap.add_argument("fold_csv")
 ap.add_argument("out")
 ap.add_argument("--data-root", default="")
+ap.add_argument("--cross-fold", nargs="*", default=[])  # couples supplémentaires série, fichier de validation
 args = ap.parse_args()
 cfg = tomllib.loads(Path(args.config).read_text(encoding="utf-8"))
 qc = cfg["quantile"]
@@ -40,13 +43,23 @@ held = pd.read_csv(args.fold_csv, index_col=0)["ecartee"].astype(bool).reindex(i
 train = (d >= p["train_start"]) & (d <= p["train_end"])
 val = (d >= p["val_start"]) & (d <= p["val_end"])
 q_obs, q_sim = z["q_obs"].astype(np.float64), z["q_sim"].astype(np.float64)
+cross = bool(args.cross_fold)
+if cross:
+    q_sim = np.where(held[None, :], q_sim, np.nan)
+    pairs = list(zip(args.cross_fold[0::2], args.cross_fold[1::2]))
+    for series_k, csv_k in pairs:
+        zk = np.load(series_k, allow_pickle=True)
+        assert [str(s) for s in zk["station_ids"]] == ids and np.array_equal(zk["dates"], z["dates"])
+        hk = pd.read_csv(csv_k, index_col=0)["ecartee"].astype(bool).reindex(ids).to_numpy()
+        q_sim = np.where(hk[None, :] & ~held[None, :], zk["q_sim"].astype(np.float64), q_sim)
+        held = held | hk
 scale = np.nanmean(np.where(train[:, None], q_obs, np.nan), axis=0)
 scale = np.where(np.isfinite(scale) & (scale > 0), scale, 1.0)
 taus = torch.tensor(qc["taus"], dtype=torch.float32)
 torch.manual_seed(cfg["training"]["seed"])
 head = QuantileHead(n_spatial_params=static.shape[1], hidden=qc["hidden"], taus=tuple(qc["taus"]))
 opt = torch.optim.Adam(head.parameters(), lr=qc["lr"])
-fit = ~held & np.isfinite(q_sim[train]).any(0)
+fit = (held if cross else ~held) & np.isfinite(q_sim[train]).any(0)
 y = torch.tensor(q_obs[train][:, fit] / scale[fit], dtype=torch.float32)
 mu = torch.tensor(q_sim[train][:, fit] / scale[fit], dtype=torch.float32)
 ok = torch.isfinite(y) & torch.isfinite(mu)
@@ -74,7 +87,7 @@ def coverage(mask_st, window):
 
 
 rows = []
-for name, mask, window in (("entrainement, periode d'entrainement", fit, train), ("ecartees, periode de validation", held & np.isfinite(q_sim[val]).any(0), val)):
+for name, mask, window in (("ajustement, periode d'entrainement", fit, train), ("ecartees, periode de validation", held & np.isfinite(q_sim[val]).any(0), val)):
     below, inside, n = coverage(mask, window)
     rows.append({"stations": name, "n": n, **{f"sous_q{t:g}": round(float(b), 3) for t, b in zip(qc["taus"], below)}, "dans_intervalle_90": round(inside, 3)})
 print("Part des observations sous chaque quantile (idéal : le niveau du quantile), et dans l'intervalle de 0,05 à 0,95 (idéal 0,90)")
