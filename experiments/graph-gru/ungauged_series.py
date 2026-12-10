@@ -4,10 +4,12 @@ Chaque station écartée du pli (`validation.csv`, colonne `ecartee`) est simul�
 - `borrowed` : la station écartée prend les scores de la station non écartée la plus proche, dans son enveloppe de station jamais vue ; c'est le cas d'un tronçon non jaugé ;
 - `own_scores` : la station écartée prend ses propres scores du modèle livré, dans la même enveloppe ; écart à `borrowed` = coût de l'emprunt ;
 - `independent` : scores indépendants d'un jour et d'une station à l'autre, même enveloppe ;
-- `gauged_reference` : la même station vue comme jaugée, enveloppe et débit simulé du modèle livré, ses propres scores.
+- `gauged_reference` : la même station vue comme jaugée, enveloppe et débit simulé du modèle livré, ses propres scores ;
+- `borrowed_seeds`, si plusieurs séries du pli sont données (entraînements du même modèle à graines différentes, chacune avec l'enveloppe de la même tête) : comme `borrowed`, mais le membre k prend la simulation et l'enveloppe de la graine k modulo leur nombre, ce qui ajoute l'erreur propre à la station que la graine fait varier.
+Les quatre premiers générateurs emploient la première série du pli.
 Jugement comme `coherent_series.py` : rang du minimum estival sur 7 jours et du maximum annuel observés parmi les membres, CRPS et erreur du débit simulé, divisés par le débit moyen observé de `scale_years`.
 
-Usage : ungauged_series.py recette.toml quantiles-jaugees.npz quantiles-pli.npz validation.csv racine-donnees out_dir
+Usage : ungauged_series.py recette.toml quantiles-jaugees.npz validation.csv racine-donnees out_dir quantiles-pli.npz [quantiles-pli-graine.npz ...]
 """
 import sys
 import tomllib
@@ -20,16 +22,19 @@ from envelope_scores import Envelope, crps, q7min, rank_summary
 
 rc = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["ungauged"]
 z_gauged = np.load(sys.argv[2], allow_pickle=True)
-z_fold = np.load(sys.argv[3], allow_pickle=True)
-data_root = Path(sys.argv[5])
-out = Path(sys.argv[6])
+z_folds = [np.load(f, allow_pickle=True) for f in sys.argv[6:]]
+z_fold = z_folds[0]
+data_root = Path(sys.argv[4])
+out = Path(sys.argv[5])
 out.mkdir(parents=True, exist_ok=True)
 rng = np.random.default_rng(rc["seed"])
 ids = [str(s) for s in z_gauged["station_ids"]]
-assert [str(s) for s in z_fold["station_ids"]] == ids
+for z_ in z_folds:
+    assert [str(s) for s in z_["station_ids"]] == ids and np.array_equal(z_["dates"], z_fold["dates"])
 g_dates, f_dates = pd.DatetimeIndex(z_gauged["dates"]), pd.DatetimeIndex(z_fold["dates"])
-gauged, fold = Envelope(z_gauged), Envelope(z_fold)
-held = pd.read_csv(sys.argv[4], index_col=0)["ecartee"].astype(bool).reindex(ids).to_numpy()
+gauged, folds = Envelope(z_gauged), [Envelope(z_) for z_ in z_folds]
+fold = folds[0]
+held = pd.read_csv(sys.argv[3], index_col=0)["ecartee"].astype(bool).reindex(ids).to_numpy()
 h_idx, d_idx = np.flatnonzero(held), np.flatnonzero(~held)
 print(f"{len(h_idx)} stations écartées, {len(d_idx)} stations donneuses")
 
@@ -87,6 +92,10 @@ for year in range(rc["target_years"][0], rc["target_years"][1] + 1):
         "independent": (fold.to_flow(rng.standard_normal((len(years), len(fr), len(h_idx))), fr, h_idx), fold.sim[fr][:, h_idx]),
         "gauged_reference": (gauged.to_flow(fill_missing(source_scores(years, t_doy, h_idx)), gr, h_idx), gauged.sim[gr][:, h_idx]),
     }
+    if len(folds) > 1:
+        borrowed = fill_missing(source_scores(years, t_doy, donor))
+        ens = np.stack([folds[k % len(folds)].to_flow(borrowed[k:k + 1], fr, h_idx)[0] for k in range(len(years))])
+        members["borrowed_seeds"] = (ens, fold.sim[fr][:, h_idx])
     o = gauged.obs[gr][:, h_idx]
     s_mask = np.isin(g_dates[gr].month, summer_months)
     summer_ok = np.isfinite(o[s_mask]).mean(0) >= rc["min_summer_share"]
