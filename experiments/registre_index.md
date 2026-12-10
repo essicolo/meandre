@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 634 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 635 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -636,3 +636,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R691 |  | OUVERT | sol | Sol à N tranches (`column.deep_slices`, branche essai/sol-tranches, tête 61ecbf2, 2026-11-29)
 - R692 | 2026-11-30 | MESURÉ | neige-gel | Le facteur de fonte appris par le modèle provincial du 20 novembre croît avec l'aire drainée du tronçon (médiane 1,4 mm par degré-jour à 4 km², 6,0 à 2 700 k...
 - R693 | 2026-12-09 | ÉTABLI | champ | Sur la période d'évaluation 2022-2024, le modèle de graphe à cellules de masse se place au niveau de l'ensemble Hydrotel à six membres (graine 9 au niveau du...
+- R694 | 2026-12-10 | ÉTABLI | routage | Le modèle de graphe à cellules de masse, doté d'un champ spatial (position encodée et vecteurs de bassins jaugés), d'une célérité de routage apprise par tron...
