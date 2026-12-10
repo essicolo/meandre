@@ -356,6 +356,13 @@ class Batch:
             ok = p >= 0
             if ok.any():
                 target[:, p[ok]] = sign * w[val_key][:T][:, ok]
+        if cfg["data"].get("withdrawals_backfill", False):  # absente des configurations antérieures, qui n en avaient pas ; jours antérieurs au premier relevé (la mise en régime) : mêmes jours de l'année du premier relevé, pour que la nappe parte d'un état déjà pompé
+            recorded = np.flatnonzero(np.any(np.abs(w["gw_m3s"][:T]) > 0, axis=1) | np.any(np.abs(w["surface_m3s"][:T]) > 0, axis=1))
+            first = int(recorded[0]) if recorded.size else 0
+            if first > 0:
+                src = first + (np.arange(first) - first) % cfg["data"]["days_per_year"]
+                pump[:first] = pump[src]
+                surf[:first] = surf[src]
         land_share = torch.clamp(1.0 - self.f_water, min=cfg["cell"]["min_land_share"])
         self.pumping_local = torch.clamp(torch.tensor(pump), min=0.0).to(device)  # mm/j de l'aire locale
         self.pumping = (self.pumping_local / land_share)  # mm/j de l'aire locale ramenés à la surface de terre, où vit la nappe ; les rares apports à la nappe (moins de 0,1 mm/j) sont ignorés

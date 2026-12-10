@@ -75,7 +75,7 @@ def main():
         t0 = time.time()
         b = tg.Batch(cfg, D, group_ids, dev, norm)
         with torch.no_grad():
-            state = tg.spinup(model, b, i_train, p["spinup_passes"])
+            state = tg.spinup(model, b, i_train, p.get("prediction_spinup_passes", p["spinup_passes"]))
             q_b, _, _, flux = tg.simulate(model, b, i_train, end, state=state, grad=False, all_nodes=True)
         q_b = q_b.float().cpu().numpy()
         q[:, b.global_nodes] = q_b

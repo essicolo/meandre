@@ -73,7 +73,7 @@ def main():
         w = torch.where(torch.tensor(sel, device=dev), w, torch.zeros_like(w))
         weight_total += float(w.sum())
         with torch.no_grad():
-            state = tg.spinup(model, b, spin_days, p["spinup_passes"])
+            state = tg.spinup(model, b, spin_days, p.get("prediction_spinup_passes", p["spinup_passes"]))
             stores = state[0]
             laws = model.cell.static_laws(b.static, model.reach_code(b.code_distance) if model.use_basin_codes else None)
             gates = None if model.cell.config.gru_reads_stores else model.cell.gate_terms(b.inputs[:end], laws.latent)

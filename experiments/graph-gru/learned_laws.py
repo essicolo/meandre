@@ -82,7 +82,7 @@ def main():
         b = tg.Batch(cfg, D, group_ids, dev, norm)
         weight = (b.area_km2 * (1.0 - b.f_water)).double()
         with torch.no_grad():
-            state = tg.spinup(model, b, i_train, p["spinup_passes"])
+            state = tg.spinup(model, b, i_train, p.get("prediction_spinup_passes", p["spinup_passes"]))
             _, _, state, _ = tg.simulate(model, b, i_train, i0, state=state, grad=False)  # jusqu'au début de la période lue
             stores = state[0]
             laws = model.cell.static_laws(b.static, model.reach_code(b.code_distance) if model.use_basin_codes else None)
