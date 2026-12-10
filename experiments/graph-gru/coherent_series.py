@@ -20,7 +20,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+
+from envelope_scores import Envelope, crps, q7min, rank_summary
 
 rc = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["coherent"]
 z_in = np.load(sys.argv[2], allow_pickle=True)
@@ -30,38 +31,9 @@ out.mkdir(parents=True, exist_ok=True)
 rng = np.random.default_rng(rc["seed"])
 dates = pd.DatetimeIndex(z_in["dates"])
 ids = [str(s) for s in z_in["station_ids"]]
-obs, sim = z_in["q_obs"].astype(np.float64), z_in["q_sim"].astype(np.float64)
-taus = np.asarray(z_in["taus"], np.float64)
-n_low = int((taus < 0.5).sum())
-quant = sim[..., None] + z_in["q_quantiles"].astype(np.float64)
-log_q = np.log(np.concatenate([quant[..., :n_low], sim[..., None], quant[..., n_low:]], axis=2))  # (jours, stations, 7)
-z_knots = norm.ppf(np.sort(np.concatenate([taus, [0.5]])))
-n_seg = len(z_knots) - 1
-valid_q = np.all(np.isfinite(log_q), axis=2) & np.all(np.diff(log_q, axis=2) > 0, axis=2)
-
-
-def to_score(log_value):
-    """Score normal d'un logarithme de débit dans l'enveloppe de chaque jour, (jours, stations)."""
-    idx = np.clip((log_q < log_value[..., None]).sum(2) - 1, 0, n_seg - 1)
-    lo = np.take_along_axis(log_q, idx[..., None], 2)[..., 0]
-    hi = np.take_along_axis(log_q, idx[..., None] + 1, 2)[..., 0]
-    return z_knots[idx] + (log_value - lo) / (hi - lo) * (z_knots[idx + 1] - z_knots[idx])
-
-
-def to_flow(score, rows):
-    """Débit de scores normaux (membres, jours, stations) dans l'enveloppe des jours `rows`."""
-    idx = np.clip(np.searchsorted(z_knots, score) - 1, 0, n_seg - 1)
-    lq = np.broadcast_to(log_q[rows][None], score.shape + (len(z_knots),))
-    lo = np.take_along_axis(lq, idx[..., None], -1)[..., 0]
-    hi = np.take_along_axis(lq, idx[..., None] + 1, -1)[..., 0]
-    w = (score - z_knots[idx]) / (z_knots[idx + 1] - z_knots[idx])
-    return np.exp(lo + w * (hi - lo))
-
-
-ok_obs = np.isfinite(obs) & (obs > 0) & valid_q
-score = np.full(obs.shape, np.nan)
-with np.errstate(invalid="ignore", divide="ignore"):
-    score[ok_obs] = to_score(np.log(np.where(ok_obs, obs, 1.0)))[ok_obs]
+env = Envelope(z_in)
+obs, sim = env.obs, env.sim
+score = env.obs_scores()
 n_clipped = int((np.abs(score) > rc["score_clip"]).sum())
 print(f"Scores bornés à ±{rc['score_clip']} : {n_clipped} jours-stations sur {int(np.isfinite(score).sum())}")
 raw_score = score.copy()
@@ -134,19 +106,6 @@ def fill_missing(src):
     return filled
 
 
-def q7min(series, mask):
-    """Minimum du débit moyen sur 7 jours consécutifs, tous mesurés, sur les jours `mask` (axe des jours avant-dernier) ; NaN sans fenêtre complète."""
-    sub = series[..., mask, :]
-    present = np.isfinite(sub)
-    c = np.cumsum(np.where(present, sub, 0.0), axis=-2)
-    n = np.cumsum(present, axis=-2)
-    pad = lambda a: np.concatenate([np.zeros_like(a[..., :1, :]), a[..., :-7, :]], axis=-2)
-    roll = (c[..., 6:, :] - pad(c)) / 7.0
-    complete = (n[..., 6:, :] - pad(n)) == 7
-    with np.errstate(invalid="ignore"):
-        return np.where(complete.any(axis=-2), np.where(complete, roll, np.inf).min(axis=-2), np.nan)
-
-
 rows = []
 for year in range(rc["target_years"][0], rc["target_years"][1] + 1):
     t_rows = np.flatnonzero(dates.year == year)
@@ -155,11 +114,11 @@ for year in range(rc["target_years"][0], rc["target_years"][1] + 1):
     # Réordonnancement de Schaake : scores des années sources au même jour de l'année, l'année jugée exclue.
     for name, (y0, y1) in rc["sources"].items():
         src = source_scores([y for y in range(y0, y1 + 1) if y != year], t_doy)
-        members[f"schaake_{name}"] = to_flow(fill_missing(src), t_rows)
+        members[f"schaake_{name}"] = env.to_flow(fill_missing(src), t_rows)
         if name in rc["borrow_from_nearest"]:
-            members[f"schaake_{name}_nearest"] = to_flow(fill_missing(src[:, :, nearest]), t_rows)
+            members[f"schaake_{name}_nearest"] = env.to_flow(fill_missing(src[:, :, nearest]), t_rows)
     first = next(iter(members.values()))
-    members["independent"] = to_flow(rng.standard_normal(first.shape[:1] + (len(t_rows), len(ids))), t_rows)
+    members["independent"] = env.to_flow(rng.standard_normal(first.shape[:1] + (len(t_rows), len(ids))), t_rows)
     o = obs[t_rows]
     s_mask = summer[t_rows]
     summer_ok = np.isfinite(o[s_mask]).mean(0) >= rc["min_summer_share"]
@@ -172,17 +131,10 @@ for year in range(rc["target_years"][0], rc["target_years"][1] + 1):
         for quantity, ens_value, obs_value, keep in (("minimum estival sur 7 jours", q7min(ens, s_mask), obs_q7, summer_ok & np.isfinite(obs_q7)), ("maximum annuel", ens.max(axis=1), obs_max, year_ok)):
             for s in np.flatnonzero(keep & np.isfinite(scale)):
                 e, y_ = ens_value[:, s] / scale[s], obs_value[s] / scale[s]
-                crps = np.abs(e - y_).mean() - 0.5 * np.abs(e[:, None] - e[None, :]).mean()
-                rows.append({"generateur": name, "grandeur": quantity, "annee": year, "station": ids[s], "rang": int((e < y_).sum()), "membres": len(e), "crps": crps, "deterministe": abs((det_q7[s] if quantity.startswith("minimum") else det_max[s]) / scale[s] - y_)})
+                rows.append({"generateur": name, "grandeur": quantity, "annee": year, "station": ids[s], "rang": int((e < y_).sum()), "membres": len(e), "crps": crps(e, y_), "deterministe": abs((det_q7[s] if quantity.startswith("minimum") else det_max[s]) / scale[s] - y_)})
 table = pd.DataFrame(rows)
 table.to_csv(out / "rangs.csv", index=False)
-summary = []
-for (gen, qty), g in table.groupby(["generateur", "grandeur"]):
-    m = int(g["membres"].iloc[0])
-    assert (g["membres"] == m).all(), f"{gen} : nombre de membres variable"
-    share = np.bincount(g["rang"], minlength=m + 1) / len(g)
-    summary.append({"generateur": gen, "grandeur": qty, "annees_stations": len(g), "sous_membres": round(100 * share[0], 1), "sur_membres": round(100 * share[-1], 1), "attendu_chaque_cote": round(100 / (m + 1), 1), "ecart_rangs": round(float(100 * np.abs(share - 1 / (m + 1)).mean()), 2), "crps": round(float(g["crps"].mean()), 4), "erreur_deterministe": round(float(g["deterministe"].abs().mean()), 4)})
-summary = pd.DataFrame(summary)
+summary = pd.DataFrame(rank_summary(table))
 print(f"Rang de l'observé parmi les membres, années {rc['target_years'][0]}-{rc['target_years'][1]}")
 print(summary.to_string(index=False))
 summary.to_csv(out / "jugement.csv", index=False)
