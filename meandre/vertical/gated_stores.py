@@ -54,6 +54,7 @@ class GatedStoresConfig:
     snow_scale_mm: float = 100.0  # échelle du stock de neige lu par la GRU, log(1 + S / échelle)
     mass_cells: int = 0  # K > 0 : K cellules de masse remplacent la zone racinaire et le versant (exige gru_reads_stores)
     mass_output_bias: float = 0.0  # biais de départ de la porte de sortie des cellules ; négatif, les cellules gardent leur eau au départ
+    gru_reads_groundwater: bool = True  # faux : la GRU des cellules de masse ne lit pas le stock de la nappe ; un pompage en nappe ne change alors ni les portes ni les cellules, seulement la nappe et le débit de base
 
 
 @dataclass
@@ -116,7 +117,7 @@ class GatedStores(nn.Module):
         if c.mass_cells > 0:
             assert c.gru_reads_stores, "les cellules de masse sont commandées par la GRU qui lit les stocks"
             k = c.mass_cells
-            self.recurrent_cell = nn.GRUCell(c.n_forcing + c.latent_dim + k + 2, c.hidden)  # forçage du jour, vecteur du tronçon, niveaux de la neige, des K cellules et de la nappe
+            self.recurrent_cell = nn.GRUCell(c.n_forcing + c.latent_dim + k + 1 + int(c.gru_reads_groundwater), c.hidden)  # forçage du jour, vecteur du tronçon, niveaux de la neige, des K cellules et, si lue, de la nappe
             self.gate_head = nn.Linear(c.hidden, 2 + k + k * k + k + 3 * k)  # neige (2), entrée (K), redistribution (K x K), sortie (K), destinations (K x 3)
             nn.init.zeros_(self.gate_head.bias)
             nn.init.constant_(self.gate_head.bias[2 + k + k * k:2 + 2 * k + k * k], c.mass_output_bias)
@@ -232,7 +233,8 @@ class GatedStores(nn.Module):
         rate = laws.groundwater_rate
         fluxes, stores = [], []
         for day in range(precip.shape[0]):
-            level = torch.log1p(torch.clamp(torch.cat([snow[:, None], cells, ground[:, None]], dim=-1), min=0.0) / scale)
+            read = torch.cat([snow[:, None], cells, ground[:, None]], dim=-1) if c.gru_reads_groundwater else torch.cat([snow[:, None], cells], dim=-1)
+            level = torch.log1p(torch.clamp(read, min=0.0) / scale[:, :read.shape[1]])
             hidden = self.recurrent_cell(torch.cat([forcing[day], laws.latent, level], dim=-1), hidden)
             g = self.gate_head(hidden)
             f_snow = torch.sigmoid(g[:, 0] - k_snow * t_scaled[day])

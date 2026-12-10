@@ -85,7 +85,7 @@ tables = {k: validation_table(torch.tensor(q_obs), torch.tensor(np.nan_to_num(v,
 terms = list(tables[reference].columns)
 common = np.logical_and.reduce([present[k] & np.isfinite(t[terms].sum(axis=1).to_numpy()) for k, t in tables.items()])
 if args.held_csv:
-    common &= pd.read_csv(args.held_csv, index_col=0)["ecartee"].astype(bool).reindex(ids).fillna(False).to_numpy()
+    common &= pd.read_csv(args.held_csv, index_col=0)["ecartee"].astype(bool).reindex(ids).fillna(False).astype(bool).to_numpy()
 print(f"stations communes, série complète et perte finie pour tous les modèles : {int(common.sum())}")
 pd.concat([t.add_prefix(f"{k}_") for k, t in tables.items()], axis=1).to_csv(out_dir / "perte-stations.csv")
 groups = {"perte": terms, "pointes": ["pointes"], "etiage (etiage_ete + soutien)": ["etiage_ete", "soutien"], "synchronisme": ["synchronisme"], "volume": ["volume"], "variations": ["variations"]}

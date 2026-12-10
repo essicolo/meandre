@@ -51,6 +51,7 @@ gru_reads_stores = true # vrai : la GRU avance jour par jour dans la boucle des 
 snow_scale_mm = 100.0 # échelle du stock de neige lu par la GRU
 mass_cells = 8 # K > 0 : K cellules de masse (LSTM conservatif) remplacent la zone racinaire et le versant
 mass_output_bias = -2.0 # biais de départ de la porte de sortie des cellules
+gru_reads_groundwater = true # faux : la GRU ne lit pas le stock de la nappe ; un pompage en nappe ne touche alors que la nappe et le débit de base, sans rétroaction apprise sur les portes
 open_water_in_cell = true # vrai : la pluie sur l'eau libre hors lacs routés passe par la cellule comme le reste du tronçon, sans chemin propre
 open_water_store = false # eau libre hors lacs routés : réservoir linéaire de temps de séjour appris (faux : la pluie sur l'eau libre va à la rivière le jour même)
 pumping_deficit_from_river = true # vrai : le pompage que la nappe locale ne fournit pas est pris à la rivière du tronçon (recharge induite par le puits)

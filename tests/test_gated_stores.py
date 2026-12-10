@@ -229,3 +229,28 @@ def test_mass_cells_close_balance_and_bound_et():
         assert float(end[:, :2 + k].min()) >= -1e-12
         assert float(out["storage"].min()) >= -1e-12
         assert float(out["pumping_taken"].sum()) > 0.0
+
+
+def test_mass_cells_blind_to_groundwater_isolate_pumping():
+    """Cellules de masse dont la GRU ne lit pas la nappe : un pompage en nappe ne change ni l'écoulement rapide, ni l'ETR, ni la recharge ; seul le débit de base baisse."""
+    torch.manual_seed(7)
+    k = 5
+    config = dataclasses.replace(CONFIG, gru_reads_stores=True, mass_cells=k, mass_output_bias=-1.0, gru_reads_groundwater=False)
+    model = GatedStores(config).double()
+    for p in model.parameters():
+        torch.nn.init.normal_(p, std=0.5)
+    days = 2 * 365
+    day = torch.arange(days, dtype=torch.float64)[:, None]
+    season = torch.cos(2.0 * math.pi * (day - 200.0) / 365.0)
+    temp = 5.0 + 15.0 * season + torch.randn(days, NODES, dtype=torch.float64) * 4.0
+    precip = torch.clamp(torch.randn(days, NODES, dtype=torch.float64) * 6.0 - 2.0, min=0.0)
+    etp = torch.clamp(2.0 + 2.5 * season, min=0.0).expand(days, NODES).clone()
+    forcing = torch.stack([precip / 5.0, temp / 10.0, etp / 3.0, season.expand(days, NODES)], dim=-1)
+    with torch.no_grad():
+        laws = model.static_laws(torch.randn(NODES, config.n_static, dtype=torch.float64))
+        start = model.initial_state(NODES, dtype=torch.float64)
+        out_0, _ = model.run(start, precip, temp, etp, None, laws, torch.zeros_like(precip), forcing=forcing)
+        out_p, _ = model.run(start, precip, temp, etp, None, laws, torch.full_like(precip, 0.2), forcing=forcing)
+    for key in ("q_fast", "etr", "recharge"):
+        assert float((out_0[key] - out_p[key]).abs().max()) < 1e-12
+    assert float((out_0["q_base"] - out_p["q_base"]).sum()) > 0.0
