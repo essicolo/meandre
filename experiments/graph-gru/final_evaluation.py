@@ -4,7 +4,7 @@ Perte : les sept termes de `validation_table` (banc de colonne), seuils de point
 
 Hydrotel : un tronçon par station, apparié par son numéro PHYSITEL ; la station est écartée si l'aire drainée d'Hydrotel s'écarte de plus de la tolérance de l'aire du graphe.
 
-Usage : final_evaluation.py config graph_series.npz physical.npz hydrotel.nc quantile_head.pt out_dir --start 2022-01-01 --end 2024-10-30 [--data-root R] [--area-tolerance 0.1]
+Usage : final_evaluation.py config graph_series.npz physical.npz hydrotel.nc quantile_head.pt out_dir --start 2022-01-01 --end 2024-10-30 [--data-root R] [--area-tolerance 0.1] [--held-csv validation.csv]
 """
 import argparse
 import sys
@@ -33,6 +33,7 @@ ap.add_argument("--start", required=True)
 ap.add_argument("--end", required=True)
 ap.add_argument("--data-root", default="")
 ap.add_argument("--area-tolerance", type=float, default=0.1)
+ap.add_argument("--held-csv", default="")  # validation d'un pli : seules les stations de la colonne « ecartee » sont jugées
 args = ap.parse_args()
 cfg = tomllib.loads(Path(args.config).read_text(encoding="utf-8"))
 root = Path(args.data_root or cfg["data"]["root"])
@@ -110,6 +111,8 @@ terms = list(tables["graphe"].columns)
 common = h_ok.copy()
 for t in tables.values():
     common &= np.isfinite(t[terms].sum(axis=1).to_numpy())
+if args.held_csv:
+    common &= pd.read_csv(args.held_csv, index_col=0)["ecartee"].astype(bool).reindex(ids).fillna(False).to_numpy()
 print(f"stations communes aux trois modèles, perte finie : {int(common.sum())}")
 pd.concat([t.add_prefix(f"{k}_") for k, t in tables.items()], axis=1).to_csv(out_dir / "perte-stations.csv")
 groups = {"perte": terms, "crue (pointes)": ["pointes"], "etiage (etiage_ete + soutien)": ["etiage_ete", "soutien"]} | {k: [k] for k in terms}
@@ -185,8 +188,10 @@ print("Grandeurs de régime, médiane des stations communes ; rapports simulé s
 print(reg_tab.to_string(index=False))
 reg_tab.to_csv(out_dir / "regimes.csv", index=False)
 
-# Quantiles par régime : tête du graphe appliquée à la passe provinciale, tête du modèle physique enregistrée
-qh = torch.load(args.quantile_head, weights_only=False)
+# Quantiles par régime : tête du graphe appliquée à la passe provinciale, tête du modèle physique enregistrée ; « aucune » saute cette partie
+if args.quantile_head == "aucune":
+    sys.exit(0)
+qh =torch.load(args.quantile_head, weights_only=False)
 static = np.load(root / "static.npy").astype(np.float64)
 x_st = torch.tensor((static[sidx] - qh["static_mean"]) / qh["static_std"], dtype=torch.float32)
 head = QuantileHead(n_spatial_params=static.shape[1], hidden=qh["hidden"], taus=tuple(qh["taus"]))
