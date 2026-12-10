@@ -1,0 +1,4 @@
+# Périodes de jugement des ensembles de forçages du modèle livré ; lue par ensemble_judge.py.
+[judge.periods]
+2019-2021 = ["2019-01-01", "2021-12-31"]
+2022-2024 = ["2022-01-01", "2024-12-31"]

@@ -1,0 +1,11 @@
+# Séries cohérentes tirées de l'enveloppe de la tête à saison seule, jugées sur le minimum estival sur 7 jours et le maximum annuel ; lue par coherent_series.py.
+[coherent]
+source_years = [2002, 2018] # années dont les scores observés donnent la dépendance (réordonnancement de Schaake)
+target_years = [2019, 2024] # années jugées, hors entraînement
+summer_months = [6, 7, 8, 9]
+min_summer_share = 0.9 # part des jours d'été mesurés pour juger le minimum sur 7 jours
+min_year_share = 0.9 # part des jours de l'année mesurés pour juger le maximum annuel
+acf_lags_days = [1, 2, 7, 30, 90, 365]
+min_pair_days = 1000 # jours communs exigés pour la corrélation de deux stations
+distance_breaks_km = [0, 25, 50, 100, 200, 400, 800, 2000]
+seed = 0

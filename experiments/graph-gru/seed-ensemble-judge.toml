@@ -1,0 +1,3 @@
+# Période de jugement de l'ensemble de graines du pli du banc (séries de validation jusqu'en 2021) ; lue par ensemble_judge.py.
+[judge.periods]
+2019-2021 = ["2019-01-01", "2021-12-31"]
