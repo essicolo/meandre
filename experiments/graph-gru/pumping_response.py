@@ -31,6 +31,9 @@ def main():
     ground = np.zeros_like(taken)
     np.add.at(ground, (slice(None), w["gw_nodes"]), -np.asarray(w["gw_m3s"][i0:i0 + dates.size], np.float64))
     taken += np.clip(ground, 0.0, None)  # nappe : le modèle ne prend que le prélèvement net positif de chaque tronçon et ignore les apports à la nappe
+    gross = np.zeros_like(taken)  # retraits bruts, rejets non déduits : surface retirée plus pompage en nappe
+    np.add.at(gross, (slice(None), w["surface_nodes"]), np.clip(-np.asarray(w["surface_m3s"][i0:i0 + dates.size], np.float64), 0.0, None))
+    gross += np.clip(ground, 0.0, None)
     month = dates.astype("datetime64[M]").astype(int) % 12 + 1
     seasons = {"hiver": [12, 1, 2], "printemps": [3, 4, 5], "ete": [6, 7, 8], "automne": [9, 10, 11], "annee": list(range(1, 13))}  # la conservation se juge sur l'année : une saison peut puiser au stock
     rows = []
@@ -39,12 +42,15 @@ def main():
         up = sets[k]
         dq = np.asarray(q_without[:, node], np.float64) - np.asarray(q_with[:, node], np.float64)
         withdrawn = taken[:, up].sum(1)
+        row_gross = gross[:, up].sum(1)
         row = {"station": str(sid), "aire_km2": float(g["area_km2_physical"][node]), "debit_moyen_m3s": float(np.mean(q_without[:, node]))}
         for name, months in seasons.items():
             m = np.isin(month, months)
             row[f"prelevement_{name}_m3s"] = float(withdrawn[m].mean())
             row[f"ecart_{name}_m3s"] = float(dq[m].mean())
             row[f"rapport_{name}"] = float(dq[m].mean() / withdrawn[m].mean()) if abs(withdrawn[m].mean()) > 1e-3 else float("nan")
+        row["prelevement_brut_annee_m3s"] = float(row_gross.mean())
+        row["ecart_moins_net_sur_brut"] = float((dq.mean() - withdrawn.mean()) / row_gross.mean()) if row_gross.mean() > 1e-3 else float("nan")  # écart à la conservation rapporté aux retraits bruts : ne s'emballe pas quand rejets et retraits se compensent
         rows.append(row)
     tab = pl.DataFrame(rows)
     tab.write_csv(with_dir / "reponse-prelevements.csv")
@@ -54,6 +60,8 @@ def main():
         print(sel.select(pl.col("^rapport_.*$").median().name.suffix("_mediane")))
         print(sel.select(pl.col("^rapport_.*$").quantile(0.1).name.suffix("_q10")))
         print(sel.select(pl.col("^rapport_.*$").quantile(0.9).name.suffix("_q90")))
+    big = tab.filter(pl.col("prelevement_brut_annee_m3s") > 1e-3)
+    print(f"Conservation sur l'année, {big.height} stations à au moins 1 L/s de retraits bruts en amont : (baisse du débit moins prélèvement net) / retraits bruts, médiane {big['ecart_moins_net_sur_brut'].median():.3f}, 10e centile {big['ecart_moins_net_sur_brut'].quantile(0.1):.3f}, 90e {big['ecart_moins_net_sur_brut'].quantile(0.9):.3f} ; somme des stations : baisse du débit {big['ecart_annee_m3s'].sum():.3f} m³/s pour un net de {big['prelevement_annee_m3s'].sum():.3f} et un brut de {big['prelevement_brut_annee_m3s'].sum():.3f}")
 
 
 if __name__ == "__main__":

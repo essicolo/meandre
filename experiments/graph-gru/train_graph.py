@@ -355,7 +355,8 @@ class Batch:
             if ok.any():
                 target[:, p[ok]] = sign * w[val_key][:T][:, ok]
         land_share = torch.clamp(1.0 - self.f_water, min=cfg["cell"]["min_land_share"])
-        self.pumping = (torch.clamp(torch.tensor(pump), min=0.0).to(device) / land_share)  # mm/j de l'aire locale ramenés à la surface de terre, où vit la nappe ; les rares apports à la nappe (moins de 0,1 mm/j) sont ignorés
+        self.pumping_local = torch.clamp(torch.tensor(pump), min=0.0).to(device)  # mm/j de l'aire locale
+        self.pumping = (self.pumping_local / land_share)  # mm/j de l'aire locale ramenés à la surface de terre, où vit la nappe ; les rares apports à la nappe (moins de 0,1 mm/j) sont ignorés
         self.is_lake = torch.tensor(g["is_lake"][nodes], device=device)
         self.net_w = torch.tensor(surf).to(device)  # m³/s nets au tronçon, positifs quand le tronçon reçoit
         self.n = nodes.size
@@ -404,7 +405,7 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
         q_lat = torch.where(b.is_lake, runoff, torch.clamp(runoff, min=0.0)) * to_m3s  # un lac routé peut perdre par évaporation ; son stock est borné à zéro
         net_w = b.net_w[lo:hi]
         if model.pumping_deficit_from_river:  # le pompage que la nappe locale ne fournit pas est pris à la rivière du tronçon, comme une recharge induite par le puits
-            net_w = net_w - land * (b.pumping[lo:hi] - out["pumping_taken"]) * to_m3s
+            net_w = net_w - (b.pumping_local[lo:hi] - land * out["pumping_taken"]) * to_m3s  # demande locale moins ce que la nappe a fourni ; compte aussi la part que le plancher de la surface de terre (lacs routés) ne transmet pas à la nappe
         qs = []
         for d in range(hi - lo):
             q_prev, lake_s = b.router.step(q_lat[d], q_prev, net_w[d], lake_s)
