@@ -295,6 +295,7 @@ class GraphModel(torch.nn.Module):
             self.log_kernel_length = torch.nn.Parameter(torch.tensor(math.log(c["kernel_length_km"])))
             self.register_buffer("code_active", torch.ones(cfg["_n_stations"], dtype=torch.bool))  # stations dont le vecteur est appris : celles qui entrent dans la perte
             self.kernel_floor = c["kernel_floor"]
+            self.code_keep = None  # masque des vecteurs gardés pour le lot en cours (abandon à l'entraînement) ; None : tous
         if self.open_water_store:  # temps de séjour de l'eau libre hors lacs routés, appris, borné autour de la valeur déclarée
             self.log_open_water = torch.nn.Parameter(torch.zeros(()))
             self.open_water_ref_days = c["open_water_residence_days"]
@@ -302,7 +303,8 @@ class GraphModel(torch.nn.Module):
 
     def reach_code(self, distance_km):
         """Vecteur de chaque tronçon : moyenne des vecteurs des bassins jaugés, pondérée par un noyau gaussien de la distance au bassin."""
-        weight = torch.exp(-0.5 * (distance_km / torch.exp(self.log_kernel_length)) ** 2) * self.code_active.to(distance_km.dtype)
+        active = self.code_active if self.code_keep is None else self.code_active & self.code_keep
+        weight = torch.exp(-0.5 * (distance_km / torch.exp(self.log_kernel_length)) ** 2) * active.to(distance_km.dtype)
         return weight @ self.basin_codes / (weight.sum(1, keepdim=True) + self.kernel_floor)
 
     def open_water_residence_days(self):
@@ -653,6 +655,8 @@ def main():
     batch_cache = {}
     history = []
     n_batches_done = 0
+    code_dropout = cfg["training"]["code_dropout"]
+    code_rng = torch.Generator().manual_seed(int(cfg["training"]["seed"]))
     train_batches = make_batches(D, cfg["training"]["max_batch_nodes"], rng, train_only=True)  # lots fixes, ordre tiré à chaque époque : un graphe compilé par lot
     for epoch in range(epochs + 1):
         if epoch > 0:
@@ -666,6 +670,8 @@ def main():
                 t0 = time.time()
                 key = tuple(sorted(group_ids))
                 b = Batch(cfg, D, group_ids, dev, norm)
+                if model.use_basin_codes and code_dropout > 0:  # abandon des vecteurs : une part des bassins jaugés passe le lot sans son vecteur, les lois des attributs doivent tenir seules là où aucun bassin n'est jaugé
+                    model.code_keep = torch.rand(len(model.code_active), generator=code_rng).to(dev) >= code_dropout
                 snow_sel = np.flatnonzero(np.isin(b.global_nodes, snow_nodes))
                 snow_cols = np.searchsorted(snow_nodes, b.global_nodes[snow_sel]) if snow_sel.size else np.array([], int)
                 state = spinup(model, b, spin_days, p["spinup_passes"])
@@ -736,6 +742,8 @@ def main():
             continue
         # Validation 2019-2021 sur toutes les stations, sans gradient
         model.eval()
+        if model.use_basin_codes:
+            model.code_keep = None
         t0 = time.time()
         q_val = np.full((end, len(D["ids"])), np.nan)
         flux_rows = []
