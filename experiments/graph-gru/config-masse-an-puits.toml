@@ -12,6 +12,9 @@ excluded_static = ["drainage_area_km2", "strahler_order", "dist_to_outlet_km", "
 # Occupation du sol, entrée en ilr ; la texture de PHYSITEL est remplacée par celle de SIIGSOL, déjà en ilr
 cover_parts = ["f_forest_conifer_raw", "f_forest_deciduous_raw", "f_forest_mixed_raw", "f_agriculture_raw", "f_urban_raw", "f_water_raw", "f_wetland_raw", "f_bare_raw"]
 cover_zero_delta = 1e-4
+position_frequencies = 0 # champ spatial : nombre d octaves de l encodage de Fourier de la position du tronçon, ajouté aux attributs ; 0 : la position n entre pas
+position_scale_km = 1000.0 # la position est divisée par cette distance ; l octave k a une longueur d onde de 2 x cette distance / 2^k
+km_per_degree = 111.32 # kilomètres par degré de latitude
 
 [period]
 spinup_start = "2000-01-01"
@@ -26,6 +29,10 @@ spinup_passes = 2 # passages de l'année de mise en régime, sans gradient, pour
 hidden = 16
 latent_dim = 8
 static_hidden = 32
+basin_codes = false # champ spatial par noyau : un vecteur appris par bassin jaugé, ajouté sur chaque tronçon à celui des attributs, moyenne pondérée par un noyau gaussien de la distance au bassin
+kernel_length_km = 30.0 # portée de départ du noyau, apprise
+kernel_floor = 0.1 # plancher du dénominateur de la moyenne : loin de tout bassin jaugé, le vecteur s annule
+kernel_residual_basins = false # vrai : la distance du noyau se mesure au sous-bassin résiduel de chaque station (son bassin moins ceux des stations en amont) ; faux : au bassin entier, deux bassins emboîtés se partagent leurs tronçons communs
 n_monotone = 3
 root_capacity_mm = 150.0
 hillslope_capacity_mm = 50.0
@@ -77,12 +84,14 @@ snow_months = [11, 12, 1, 2, 3, 4, 5] # mois où NEISIM entre dans la perte
 months = [6, 7, 8, 9, 10] # mois des récessions d'été
 dry_precip_mm = 1.0 # pluie de bassin maximale la veille, le jour et le lendemain d'un jour sec
 min_days = 50 # jours secs minimaux par station
+carry_windows = false # vrai : le temps de vidange de la perte porte sur toute la série (sommes des autres fenêtres reprises du passage précédent, sans gradient) et non sur le seul été de la fenêtre
 low_quantile = 0.2 # bas débits : quantile supérieur
 high_quantile = 0.8 # hauts débits : quantile inférieur
 
 [training]
 epochs = 20
 lr = 3e-3
+lr_final = 3e-3 # taux de la dernière époque, décroissance en cosinus ; égal à lr : taux constant
 max_batch_nodes = 3500 # tronçons par lot ; le temps d'une époque suit le nombre de lots (boucle des jours séquentielle) ; 3 500 tronçons tiennent dans environ 7 Go, une seule course sur la carte
 seed = 7
 clip_grad_norm = 1.0

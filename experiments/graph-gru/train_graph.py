@@ -162,7 +162,33 @@ def load(cfg, fold, whole=False):
     x_names = [static_names[i] for i in keep_cols] + [f"occupation_ilr_{k + 1}" for k in range(cover_ilr.shape[1])] + aux_names
     x = (x - np.nanmean(x, 0)) / np.maximum(np.nanstd(x, 0), 1e-6)
     x = np.nan_to_num(x, nan=0.0)
+    n_freq = cfg["data"].get("position_frequencies", 0)
+    if n_freq > 0:  # champ spatial : position du tronçon en encodage de Fourier (projection isotrope en km autour du centre du domaine), ajoutée aux attributs sans centrage
+        lat0 = float(np.mean(g["lat"]))
+        east = (g["lon"] - float(np.mean(g["lon"]))) * math.cos(math.radians(lat0)) * cfg["data"]["km_per_degree"] / cfg["data"]["position_scale_km"]
+        north = (g["lat"] - lat0) * cfg["data"]["km_per_degree"] / cfg["data"]["position_scale_km"]
+        xy = np.stack([east, north], 1).astype(np.float64)
+        waves = [f(math.pi * 2.0 ** k * xy) for k in range(n_freq) for f in (np.sin, np.cos)]
+        x = np.concatenate([x, xy] + waves, 1)
+        x_names = x_names + ["position_est", "position_nord"] + [f"position_{f}_{k}_{a}" for k in range(n_freq) for f in ("sin", "cos") for a in ("est", "nord")]
     log(f"{len(x_names)} attributs : " + ", ".join(x_names))
+    code_distance = None
+    cfg["_n_stations"] = len(ids)
+    if cfg["cell"].get("basin_codes", False):  # champ spatial par noyau : distance de chaque tronçon au bassin de chaque station (nulle à l'intérieur), en km, projection isotrope
+        from scipy.spatial import cKDTree
+        lat0 = float(np.mean(g["lat"]))
+        km = np.stack([(g["lon"] - float(np.mean(g["lon"]))) * math.cos(math.radians(lat0)), g["lat"] - lat0], 1) * cfg["data"]["km_per_degree"]
+        code_distance = np.empty((km.shape[0], len(ids)), np.float32)
+        basins = upstream_sets(g["edge_index"], st["station_idx"], km.shape[0])
+        if cfg["cell"]["kernel_residual_basins"]:  # chaque tronçon appartient au plus petit bassin jaugé qui le contient : la distance se mesure au sous-bassin résiduel de la station (son bassin moins ceux des stations en amont), pour que deux bassins emboîtés ne se partagent pas les mêmes tronçons
+            owner = np.full(km.shape[0], -1)
+            for s in np.argsort([-m.size for m in basins]):
+                owner[basins[s]] = s
+            residual = [np.flatnonzero(owner == s) for s in range(len(basins))]
+            basins = [r if r.size else b for r, b in zip(residual, basins)]  # deux stations sur le même tronçon : la seconde garde son bassin entier
+        for s, members in enumerate(basins):
+            code_distance[:, s] = cKDTree(km[members]).query(km)[0]
+        log(f"champ par noyau : distance des {km.shape[0]} tronçons aux bassins des {len(ids)} stations, médiane au bassin le plus proche {np.median(code_distance.min(1)):.1f} km")
     # Plis : stations écartées du banc de colonne (colonne « ecartee » des validations du pli k)
     held = np.zeros(len(ids), bool)
     if fold != "all":
@@ -170,7 +196,7 @@ def load(cfg, fold, whole=False):
         out = set(t.index[t["ecartee"]])
         held = np.array([s in out for s in ids])
     log(f"pli {fold} : {int(held.sum())} stations écartées")
-    return dict(dates=dates, days=days, g=g, st=st, ids=ids, groups=groups, nodes=nodes, forcing=forcing, etp=etp, forcing_names=names, static=x, static_names=x_names, held=held, end=end)
+    return dict(dates=dates, days=days, g=g, st=st, ids=ids, groups=groups, nodes=nodes, forcing=forcing, etp=etp, forcing_names=names, static=x, static_names=x_names, held=held, end=end, code_distance_km=code_distance)
 
 
 # ── Routage ──────────────────────────────────────────────────────────────────
@@ -263,10 +289,21 @@ class GraphModel(torch.nn.Module):
                 self.cell.gate_head.bias.copy_(torch.tensor(c["initial_gate_bias"]))
         self.open_water_store = c["open_water_store"]
         self.pumping_deficit_from_river = c["pumping_deficit_from_river"]
+        self.use_basin_codes = c.get("basin_codes", False)
+        if self.use_basin_codes:  # champ spatial par noyau : un vecteur appris par bassin jaugé, moyenné sur chaque tronçon par un noyau gaussien de la distance au bassin ; loin de tout bassin jaugé le vecteur s'annule (plancher du dénominateur) et les lois reviennent à celles des attributs
+            self.basin_codes = torch.nn.Parameter(torch.zeros(cfg["_n_stations"], c["latent_dim"]))
+            self.log_kernel_length = torch.nn.Parameter(torch.tensor(math.log(c["kernel_length_km"])))
+            self.register_buffer("code_active", torch.ones(cfg["_n_stations"], dtype=torch.bool))  # stations dont le vecteur est appris : celles qui entrent dans la perte
+            self.kernel_floor = c["kernel_floor"]
         if self.open_water_store:  # temps de séjour de l'eau libre hors lacs routés, appris, borné autour de la valeur déclarée
             self.log_open_water = torch.nn.Parameter(torch.zeros(()))
             self.open_water_ref_days = c["open_water_residence_days"]
             self.open_water_log_range = c["open_water_residence_log_range"]
+
+    def reach_code(self, distance_km):
+        """Vecteur de chaque tronçon : moyenne des vecteurs des bassins jaugés, pondérée par un noyau gaussien de la distance au bassin."""
+        weight = torch.exp(-0.5 * (distance_km / torch.exp(self.log_kernel_length)) ** 2) * self.code_active.to(distance_km.dtype)
+        return weight @ self.basin_codes / (weight.sum(1, keepdim=True) + self.kernel_floor)
 
     def open_water_residence_days(self):
         return self.open_water_ref_days * torch.exp(self.open_water_log_range * torch.tanh(self.log_open_water))
@@ -299,6 +336,7 @@ class Batch:
         self.inputs = torch.cat([x, season], -1).to(device)
         self.precip, self.temp, self.etp = precip.to(device), temp.to(device), etp.to(device)
         self.static = torch.tensor(D["static"][nodes], dtype=torch.float32, device=device)
+        self.code_distance = torch.tensor(D["code_distance_km"][nodes], dtype=torch.float32, device=device) if D.get("code_distance_km") is not None else None
         area = g["area_km2_local"][nodes]
         self.area_km2 = torch.tensor(area, dtype=torch.float32, device=device)
         lake_share = np.where(g["is_lake"][nodes], 0.0, 0.0)
@@ -336,7 +374,7 @@ def open_water_day(water, precip, etp, keep, is_lake):
 
 def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_nodes=False):
     """Simule les jours [start, stop) du lot. Rend les débits (T, S) en m³/s aux stations, ou (T, N) à tous les tronçons du lot avec `all_nodes`, la neige aux tronçons demandés, l'état final, et les flux moyens par tronçon pour le contrôle."""
-    laws = model.cell.static_laws(b.static)
+    laws = model.cell.static_laws(b.static, model.reach_code(b.code_distance) if model.use_basin_codes else None)
     gates = None if model.cell.config.gru_reads_stores else model.cell.gate_terms(b.inputs[:stop], laws.latent)  # la GRU qui lit les stocks avance dans la boucle des jours
     dev = b.inputs.device
     if state is None:
@@ -449,22 +487,27 @@ def recession_masks(q_mm, p, months, rc):
     return low, high, tau
 
 
-def recession_term(q_mm, low, high, tau_obs, fit, band=math.inf):
-    """Temps de vidange simulés contre observés, bas et hauts débits. Rend le terme de perte (écart absolu moyen des logarithmes par station), les rapports médians, et la part de l'écart qui sort de la plage admise : pour chaque famille, logarithme du rapport des moyennes géométriques au-delà de `band` (logarithme de la plage)."""
+def recession_term(q_mm, low, high, tau_obs, fit, band=math.inf, carried=None, sums=None):
+    """Temps de vidange simulés contre observés, bas et hauts débits. Rend le terme de perte (écart absolu moyen des logarithmes par station), les rapports médians, et la part de l'écart qui sort de la plage admise : pour chaque famille, logarithme du rapport des moyennes géométriques au-delà de `band` (logarithme de la plage). `carried` : sommes (2 familles, stations) du débit et de sa baisse sur les autres fenêtres de la série, sans gradient, ajoutées à celles de la fenêtre pour que le temps de vidange soit celui de toute la période et non d'un seul été ; `sums` : liste où déposer les sommes de la fenêtre."""
     x = torch.zeros_like(q_mm)
     y = torch.zeros_like(q_mm)
     x[1:-1], y[1:-1] = q_mm[1:-1], (q_mm[:-2] - q_mm[2:]) / 2.0
     out, ratios, outside = [], [], []
     for j, mask in enumerate((low, high)):
+        m = mask.to(q_mm.dtype)
+        sx_all, sy_all = (x * m).sum(0), (y * m).sum(0)
+        if sums is not None:
+            sums.append(torch.stack([sx_all.detach(), sy_all.detach()]))
+        if carried is not None:
+            sx_all, sy_all = sx_all + carried[j, 0], sy_all + carried[j, 1]
         ok = fit & torch.isfinite(tau_obs[j])
         if not bool(ok.any()):
             out.append(q_mm.new_tensor(0.0))
             ratios.append(float("nan"))
             outside.append(q_mm.new_tensor(0.0))
             continue
-        m = mask.to(q_mm.dtype)
-        sx = torch.clamp((x * m).sum(0)[ok], min=1e-9)
-        tau = sx / torch.clamp((y * m).sum(0)[ok], min=1e-3 * sx)
+        sx = torch.clamp(sx_all[ok], min=1e-9)
+        tau = sx / torch.clamp(sy_all[ok], min=1e-3 * sx)
         gap = torch.log(tau) - torch.log(tau_obs[j][ok])
         out.append(gap.abs().mean())
         ratios.append(float(torch.exp(gap.detach().median())))
@@ -591,8 +634,14 @@ def main():
         res = model.load_state_dict(saved, strict=False)
         assert not res.unexpected_keys and set(res.missing_keys) <= {"log_open_water"}, res  # seul le temps de séjour de l'eau libre peut manquer, repris à sa valeur de départ
         log("reprise :", res)
+    if model.use_basin_codes:
+        model.code_active.copy_(fit_all.to(model.code_active.device))
+        log(f"champ par noyau : {int(fit_all.sum())} bassins à vecteur appris, portée de départ {cfg['cell']['kernel_length_km']} km")
     opt = torch.optim.Adam(model.parameters(), lr=cfg["training"]["lr"])
     epochs = args.epochs if args.epochs is not None else cfg["training"]["epochs"]
+    lr_final = cfg["training"].get("lr_final", cfg["training"]["lr"])  # taux de la dernière époque ; décroissance en cosinus d'une époque à l'autre, constante si la clé est absente
+    carry_recession = cfg["recession"].get("carry_windows", False)  # temps de vidange jugé sur toute la série : les sommes des autres fenêtres, du passage précédent, s'ajoutent sans gradient à celles de la fenêtre
+    recession_memory = {}
     spin_days = i_train
     window_days = cfg["training"]["window_days"]
     q_obs_t = torch.tensor(q_obs)
@@ -604,6 +653,10 @@ def main():
     for epoch in range(epochs + 1):
         if epoch > 0:
             model.train()
+            lr_now = lr_final + 0.5 * (cfg["training"]["lr"] - lr_final) * (1.0 + math.cos(math.pi * (epoch - 1) / max(epochs - 1, 1)))
+            for group in opt.param_groups:
+                group["lr"] = lr_now
+            log(f"époque {epoch} : taux d'apprentissage {lr_now:.3g}")
             for bi, bk in enumerate(rng.permutation(len(train_batches))):
                 group_ids = train_batches[bk]
                 t0 = time.time()
@@ -621,7 +674,7 @@ def main():
                     spans = list(zip(starts, starts[1:] + [i_train_end]))
                 else:
                     spans = [(i_train, i_train_end)]
-                for a_, z_ in spans:
+                for si, (a_, z_) in enumerate(spans):
                     state = tuple(s_.detach() for s_ in state)
                     q_sim, snow, state, flux = simulate(model, b, a_, z_, state=state, keep_snow=torch.tensor(snow_sel, device=dev) if snow_sel.size else None)
                     q_sim = q_sim.double().cpu()
@@ -632,7 +685,14 @@ def main():
                     if bool(fit.any()):
                         terms["debit"] = training_loss(q_obs_t[s0:z_][:, stations][:, fit], q_sim[s0 - a_:][:, fit], doy[s0:z_], thresholds[stations][fit])
                         sim_mm = q_sim / torch.tensor(to_m3s[stations])
-                        terms["vidange"], tau_ratio, terms["plage"] = recession_term(sim_mm, lowt[a_ - i_train:z_ - i_train, stations], hight[a_ - i_train:z_ - i_train, stations], taut[:, stations], fit, band=log_band)
+                        memory = recession_memory.get(key) if carry_recession else None
+                        carried = None
+                        if memory is not None and len(memory) == len(spans):
+                            carried = sum(m_ for k_, m_ in memory.items() if k_ != si)
+                        window_sums = []
+                        terms["vidange"], tau_ratio, terms["plage"] = recession_term(sim_mm, lowt[a_ - i_train:z_ - i_train, stations], hight[a_ - i_train:z_ - i_train, stations], taut[:, stations], fit, band=log_band, carried=carried, sums=window_sums)
+                        if carry_recession:
+                            recession_memory.setdefault(key, {})[si] = torch.stack(window_sums)
                         full = torch.zeros(z_ - a_, len(D["ids"]), dtype=torch.float64)
                         full[:, stations] = sim_mm
                         fit_full = torch.zeros(len(D["ids"]), dtype=torch.bool)

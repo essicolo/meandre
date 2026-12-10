@@ -131,9 +131,12 @@ class GatedStores(nn.Module):
         self.log_groundwater_rate = nn.Parameter(torch.zeros(()))
         self._day = torch.compile(day_step, dynamic=True) if c.compile_step else day_step
 
-    def static_laws(self, static: torch.Tensor) -> StaticLaws:
+    def static_laws(self, static: torch.Tensor, code: torch.Tensor | None = None) -> StaticLaws:
+        """Lois du tronçon tirées de ses attributs. `code` (N, latent_dim), facultatif : vecteur ajouté à celui que les attributs prédisent (champ spatial par noyau, appris aux bassins jaugés)."""
         c = self.config
         latent = self.encoder(static)
+        if code is not None:
+            latent = latent + code
         raw = self.static_head(latent)
         shape = (static.shape[0], len(self.store_gates), c.n_monotone)
         j = len(self.store_gates) * c.n_monotone

@@ -85,7 +85,7 @@ def main():
             state = tg.spinup(model, b, i_train, p["spinup_passes"])
             _, _, state, _ = tg.simulate(model, b, i_train, i0, state=state, grad=False)  # jusqu'au début de la période lue
             stores = state[0]
-            laws = model.cell.static_laws(b.static)
+            laws = model.cell.static_laws(b.static, model.reach_code(b.code_distance) if model.use_basin_codes else None)
             for lo in range(i0, i1, chunk):
                 hi = min(lo + chunk, i1)
                 cells_before = stores[:, 2:2 + model.cell.config.mass_cells].sum(-1)

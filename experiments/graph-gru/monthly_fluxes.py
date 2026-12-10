@@ -75,7 +75,7 @@ def main():
         with torch.no_grad():
             state = tg.spinup(model, b, spin_days, p["spinup_passes"])
             stores = state[0]
-            laws = model.cell.static_laws(b.static)
+            laws = model.cell.static_laws(b.static, model.reach_code(b.code_distance) if model.use_basin_codes else None)
             gates = None if model.cell.config.gru_reads_stores else model.cell.gate_terms(b.inputs[:end], laws.latent)
             chunk = model.cell.config.gate_chunk_days
             for lo in range(i_train, end, chunk):
