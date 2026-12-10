@@ -114,6 +114,7 @@ class GatedStores(nn.Module):
         self.encoder = nn.Sequential(nn.Linear(c.n_static, c.static_hidden), nn.SiLU(), nn.Linear(c.static_hidden, c.latent_dim))
         self.store_gates = STORE_GATES + ("split",) if c.split_reads_hillslope else STORE_GATES
         self.static_head = nn.Linear(c.latent_dim, 3 + 3 * len(self.store_gates) * c.n_monotone)
+        assert c.gru_reads_groundwater or c.mass_cells > 0, "gru_reads_groundwater = false n'est codé que pour les cellules de masse"
         if c.mass_cells > 0:
             assert c.gru_reads_stores, "les cellules de masse sont commandées par la GRU qui lit les stocks"
             k = c.mass_cells
