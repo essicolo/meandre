@@ -1,0 +1,11 @@
+# Ensemble de graines et de plis du modèle de graphe livré, déclaré d'avance : cinq graines, cinq plis par groupes de bassins ; lue par seed_fold_ensemble.py.
+[ensemble]
+base_config = "/home/essi/meandre-data/graph-gru/runs/nuit/pods/rnc-resid-lue-report-tout-dec/config.toml" # configuration du modèle livré ; seule la graine change
+data_root = "/home/essi/meandre-data/graph-gru/amont-u"
+seeds = [0, 1, 2, 3, 4] # fixées avant tout entraînement ; aucune n'est retenue ni écartée sur sa performance
+epochs = 16
+gpu_wait_seconds = 300
+
+[folds]
+count = 5
+prefix = "bassins5" # plis écrits dans bench-folds/c9_bassins5-<k>.csv
