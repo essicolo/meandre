@@ -1,0 +1,9 @@
+# Ensemble de forçages du modèle de graphe livré : erreur multiplicative lognormale de la précipitation de CaSR, grille amplitude × mémoire ; lue par forcing_ensemble.py.
+[ensemble]
+sigma = [0.2, 0.4] # écart-type du logarithme du facteur de précipitation
+tau_days = [3.0, 60.0] # constante de temps de l'erreur, processus autorégressif d'ordre un
+length_km = [150.0] # longueur de corrélation spatiale, noyau gaussien
+members = 8
+features = 256 # caractéristiques de Fourier aléatoires du champ spatial
+seed = 0
+max_batches = 0 # nombre de lots simulés ; 0 : tous (un test de coût en pose un ou deux)
