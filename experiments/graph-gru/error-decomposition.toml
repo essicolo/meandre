@@ -1,0 +1,13 @@
+# Décomposition de l'erreur du débit simulé et décentrement attendu d'une enveloppe fiable ; lue par error_decomposition.py.
+[decomposition]
+train_years = [2002, 2018] # années d'entraînement du modèle livré, la première année simulée écartée (mise en régime)
+out_years = [2019, 2024] # années hors entraînement : sélection de l'époque (2019-2021) et évaluation (2022-2024)
+min_days_per_year = 300 # jours mesurés exigés pour l'erreur annuelle d'une station
+reference_years = [2002, 2024]
+window_years = 3
+levels = [0.05, 0.10, 0.25, 0.5, 0.75, 0.90, 0.95]
+
+[decomposition.seasons]
+dec-mar = [12, 1, 2, 3]
+apr-jun = [4, 5, 6]
+jul-nov = [7, 8, 9, 10, 11]
