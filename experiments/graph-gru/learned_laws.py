@@ -1,7 +1,7 @@
 """Lois apprises par les cellules de masse, lues à poids figés sur tous les tronçons du domaine.
 
 Chaque jour et chaque tronçon : entrée d'eau au sol (pluie et fonte), stock des cellules la veille, écoulement rapide, ETR et ETP, recharge, débit de base. Les sommes sont pondérées par l'aire de terre du tronçon. Quatre lois, par classe de stock des cellules la veille (mm) :
-- part ruisselée le jour même, Σ écoulement rapide / Σ entrée, jours d'entrée d'au moins 5 mm de mai à octobre, par classe d'entrée ;
+- part ruisselée le jour même de l'apport du jour : écart d'écoulement rapide entre le jour simulé et le même jour sans pluie depuis le même état (vidange du stock déjà présent retirée), rapporté à l'écart d'entrée ; jours d'entrée d'au moins 5 mm de mai à octobre, par classe d'entrée ;
 - ETR / ETP, jours de juin à août d'ETP d'au moins 1 mm ;
 - vidange des cellules par temps sec, Σ écoulement rapide / Σ stock (par jour), jours d'entrée sous 0,5 mm de juin à septembre ;
 - flux moyens par mois (mm/j) : entrée, écoulement rapide, ETR, recharge, débit de base, stock des cellules et de la nappe (mm).
@@ -75,6 +75,8 @@ def main():
     ground_month = torch.zeros(12, dtype=torch.float64, device=dev)
     batches = tg.make_batches(D, cfg["training"]["max_batch_nodes"], np.random.default_rng(0))[:args.max_batches]
     chunk = model.cell.config.gate_chunk_days
+    p_channel = D["forcing_names"].index("P")  # canal de la pluie dans l'entrée centrée-réduite de la GRU
+    zero_precip = float(-norm[0][p_channel] / norm[1][p_channel])
     for k, group_ids in enumerate(batches):
         t0 = time.time()
         b = tg.Batch(cfg, D, group_ids, dev, norm)
@@ -87,7 +89,18 @@ def main():
             for lo in range(i0, i1, chunk):
                 hi = min(lo + chunk, i1)
                 cells_before = stores[:, 2:2 + model.cell.config.mass_cells].sum(-1)
-                o, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], None, laws, b.pumping[lo:hi], keep_states=True, forcing=b.inputs[lo:hi])
+                days_out, q_dry, in_dry = [], [], []
+                for d in range(lo, hi):  # chaque jour deux fois depuis le même état : tel quel, et sans pluie (forçage de la GRU compris)
+                    o_d, new = model.cell.run(stores, b.precip[d:d + 1], b.temp[d:d + 1], b.etp[d:d + 1], None, laws, b.pumping[d:d + 1], keep_states=True, forcing=b.inputs[d:d + 1])
+                    f0 = b.inputs[d:d + 1].clone()
+                    f0[..., p_channel] = zero_precip
+                    o_0, _ = model.cell.run(stores, torch.zeros_like(b.precip[d:d + 1]), b.temp[d:d + 1], b.etp[d:d + 1], None, laws, b.pumping[d:d + 1], keep_states=False, forcing=f0)
+                    days_out.append(o_d)
+                    q_dry.append(o_0["q_fast"])
+                    in_dry.append(o_0["melt"])
+                    stores = new
+                o = {key: torch.cat([x[key] for x in days_out]) for key in days_out[0]}
+                q_dry, in_dry = torch.cat(q_dry), torch.cat(in_dry)
                 s_prev = torch.cat([cells_before[None], o["storage"][:-1, :, 1]], 0)
                 inflow = b.precip[lo:hi] - o["snowfall"] + o["melt"]
                 etp = b.etp[lo:hi].clamp(min=0.0)
@@ -97,8 +110,8 @@ def main():
                 ib = torch.bucketize(inflow.contiguous(), inflow_edges[1:-1])
                 storm = (inflow >= INFLOW_EDGES_MM[0]) & (m >= 5) & (m <= 10)
                 idx = (sb * n_i + ib)[storm]
-                acc["storm_q"].index_add_(0, idx, (w * o["q_fast"])[storm].double())
-                acc["storm_in"].index_add_(0, idx, (w * inflow)[storm].double())
+                acc["storm_q"].index_add_(0, idx, (w * (o["q_fast"] - q_dry))[storm].double())  # écoulement rapide dû à l'apport du jour, vidange du stock déjà présent retirée
+                acc["storm_in"].index_add_(0, idx, (w * (inflow - in_dry))[storm].double())
                 acc["storm_w"].index_add_(0, idx, w[storm])
                 summer = (m >= 6) & (m <= 8) & (etp >= 1.0)
                 acc["et_r"].index_add_(0, sb[summer], (w * o["etr"])[summer].double())
