@@ -228,6 +228,8 @@ class Router:
             substeps = r["substeps"]
         op = build_operator_state(self.topo, c01, c2, substeps)
         self.alpha, self.gamma, self.beta = op.alpha.to(device), op.gamma.to(device), op.beta.to(device)
+        self.tau_days = (K / SECONDS_PER_DAY).to(device)  # temps de parcours à la célérité déclarée, en jours
+        self.scheme = r["scheme"]
         self.W = [w.to(device) for w in op.W]
         t = self.topo
         self.stages = []
@@ -251,9 +253,18 @@ class Router:
         self.n = n
         self._step = torch.compile(route_day, dynamic=False) if r["compile_step"] else route_day
 
-    def step(self, q_lat, q_prev, net_w, lake_s):
-        """Un jour. Débits en m³/s, stock des lacs en m³. Rend le débit sortant de chaque tronçon et le stock des lacs en fin de jour."""
-        return self._step(q_lat, q_prev, net_w, lake_s, self.stages, self.W, self.alpha, self.gamma, self.beta, self.lake_idx, self.lake_in_src, self.lake_in_dst, self.lake_area_m2, self.lake_k, self.lake_beta)
+    def operator(self, celerity_factor):
+        """Opérateur du schéma à temps de parcours pour une célérité multipliée par `celerity_factor` (N,) : temps de parcours divisé d'autant. Différentiable."""
+        assert self.scheme == "travel_time", "la célérité apprise n'est codée que pour le schéma à temps de parcours"
+        tau = self.tau_days / celerity_factor.double()
+        c2 = tau / (1.0 + tau)
+        op = build_operator_state(self.topo, 1.0 - c2, c2, 1)
+        return op.W, op.alpha, op.gamma, op.beta
+
+    def step(self, q_lat, q_prev, net_w, lake_s, op=None):
+        """Un jour. Débits en m³/s, stock des lacs en m³. Rend le débit sortant de chaque tronçon et le stock des lacs en fin de jour. `op` : (W, alpha, gamma, beta) d'une célérité apprise, sinon l'opérateur de la célérité déclarée."""
+        W, alpha, gamma, beta = (self.W, self.alpha, self.gamma, self.beta) if op is None else op
+        return self._step(q_lat, q_prev, net_w, lake_s, self.stages, W, alpha, gamma, beta, self.lake_idx, self.lake_in_src, self.lake_in_dst, self.lake_area_m2, self.lake_k, self.lake_beta)
 
 
 def route_day(q_lat, q_prev, net_w, lake_s, stages, W, alpha, gamma, beta, lake_idx, lake_in_src, lake_in_dst, lake_area_m2, lake_k, lake_beta):
@@ -300,6 +311,16 @@ class GraphModel(torch.nn.Module):
             self.log_open_water = torch.nn.Parameter(torch.zeros(()))
             self.open_water_ref_days = c["open_water_residence_days"]
             self.open_water_log_range = c["open_water_residence_log_range"]
+        self.learn_celerity = cfg["routing"].get("learn_celerity", False)  # absente des configurations antérieures : célérité fixe
+        if self.learn_celerity:  # célérité du routage par tronçon, tirée du vecteur des lois ; tête nulle au départ : la célérité déclarée partout
+            self.celerity_head = torch.nn.Linear(c["latent_dim"], 1)
+            torch.nn.init.zeros_(self.celerity_head.weight)
+            torch.nn.init.zeros_(self.celerity_head.bias)
+            self.celerity_log_range = cfg["routing"]["celerity_log_range"]
+
+    def celerity_factor(self, latent):
+        """Facteur de la célérité de chaque tronçon sur la célérité déclarée, borné à exp(± celerity_log_range)."""
+        return torch.exp(self.celerity_log_range * torch.tanh(self.celerity_head(latent).squeeze(-1)))
 
     def reach_code(self, distance_km):
         """Vecteur de chaque tronçon : moyenne des vecteurs des bassins jaugés, pondérée par un noyau gaussien de la distance au bassin."""
@@ -398,6 +419,7 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
     land = 1.0 - b.f_water
     to_m3s = b.area_km2 / 86.4
     keep = torch.exp(-1.0 / model.open_water_residence_days()) if model.open_water_store else None
+    op = b.router.operator(model.celerity_factor(laws.latent)) if model.learn_celerity else None
 
     def run(stores, q_prev, lake_s, water, lo, hi):
         out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], None if gates is None else gates[lo:hi], laws, b.pumping[lo:hi], keep_states=keep_snow is not None, forcing=b.inputs[lo:hi])
@@ -417,7 +439,7 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
             net_w = net_w - (b.pumping_local[lo:hi] - land * out["pumping_taken"]) * to_m3s  # demande locale moins ce que la nappe a fourni ; compte aussi la part que le plancher de la surface de terre (lacs routés) ne transmet pas à la nappe
         qs = []
         for d in range(hi - lo):
-            q_prev, lake_s = b.router.step(q_lat[d], q_prev, net_w[d], lake_s)
+            q_prev, lake_s = b.router.step(q_lat[d], q_prev, net_w[d], lake_s, op)
             qs.append(q_prev if all_nodes else q_prev[b.station_node])
         snow = out["storage"][:, keep_snow, SNOW] if keep_snow is not None else torch.zeros(hi - lo, 0, device=dev)
         flux = torch.stack([out[k].mean(0) for k in ("q_fast", "q_interflow", "q_base", "etr", "pumping_taken")], 0)

@@ -59,7 +59,8 @@ def main():
     weight_total = 0.0
     dev = torch.device(args.device)
     model = tg.GraphModel(cfg, n_forcing=len(D["forcing_names"]) + 1 + 2, n_static=D["static"].shape[1]).to(dev)
-    model.load_state_dict(torch.load(args.model, map_location=dev), strict=False)
+    loaded = model.load_state_dict(torch.load(args.model, map_location=dev), strict=False)
+    assert not loaded.unexpected_keys, f"poids du point de reprise absents du modèle décrit par la configuration : {loaded.unexpected_keys}"
     model.eval()
     spin_days = i_train
     month_t = torch.tensor(months, device=dev)

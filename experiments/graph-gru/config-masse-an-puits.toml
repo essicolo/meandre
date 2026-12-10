@@ -68,6 +68,8 @@ compile_step = true # pas journalier du routage compilé par torch.compile
 scheme = "travel_time" # muskingum : sous-pas à entrée constante, sans translation journalière ; travel_time : réservoir journalier par tronçon de retard moyen longueur / célérité (meandre, routing.scheme)
 celerity_m_s = 0.7 # temps de parcours = longueur du tronçon / célérité ; 0,7 m/s, valeur déclarée par meandre pour un entraînement depuis zéro (perte indistincte entre 0,5 et 1 m/s en passe avant)
 muskingum_x = 0.2
+learn_celerity = false # vrai : célérité de chaque tronçon apprise du vecteur de ses lois, facteur sur celerity_m_s borné par celerity_log_range (schéma à temps de parcours seulement)
+celerity_log_range = 1.386 # ln 4 : célérité entre le quart et le quadruple de la valeur déclarée, 0,18 à 2,8 m/s
 substeps = 24
 operator_block = 4096
 lake_k_default = 1e-4 # tarage des lacs sans bloc lac, comme [routed_lakes] de meandre
