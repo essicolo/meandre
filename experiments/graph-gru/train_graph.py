@@ -637,7 +637,10 @@ def main():
     if model.use_basin_codes:
         model.code_active.copy_(fit_all.to(model.code_active.device))
         log(f"champ par noyau : {int(fit_all.sum())} bassins à vecteur appris, portée de départ {cfg['cell']['kernel_length_km']} km")
-    opt = torch.optim.Adam(model.parameters(), lr=cfg["training"]["lr"])
+    code_params = [model.basin_codes, model.log_kernel_length] if model.use_basin_codes else []
+    other_params = [p_ for p_ in model.parameters() if all(p_ is not q_ for q_ in code_params)]
+    lr_factors = [1.0, cfg["training"]["code_lr_factor"]] if code_params else [1.0]  # les vecteurs des bassins ne reçoivent de gradient que des fenêtres de leur lot : un taux propre plus fort
+    opt = torch.optim.Adam([{"params": other_params}] + ([{"params": code_params}] if code_params else []), lr=cfg["training"]["lr"])
     epochs = args.epochs if args.epochs is not None else cfg["training"]["epochs"]
     lr_final = cfg["training"].get("lr_final", cfg["training"]["lr"])  # taux de la dernière époque ; décroissance en cosinus d'une époque à l'autre, constante si la clé est absente
     carry_recession = cfg["recession"].get("carry_windows", False)  # temps de vidange jugé sur toute la série : les sommes des autres fenêtres, du passage précédent, s'ajoutent sans gradient à celles de la fenêtre
@@ -654,8 +657,8 @@ def main():
         if epoch > 0:
             model.train()
             lr_now = lr_final + 0.5 * (cfg["training"]["lr"] - lr_final) * (1.0 + math.cos(math.pi * (epoch - 1) / max(epochs - 1, 1)))
-            for group in opt.param_groups:
-                group["lr"] = lr_now
+            for group, factor in zip(opt.param_groups, lr_factors):
+                group["lr"] = lr_now * factor
             log(f"époque {epoch} : taux d'apprentissage {lr_now:.3g}")
             for bi, bk in enumerate(rng.permutation(len(train_batches))):
                 group_ids = train_batches[bk]

@@ -92,6 +92,7 @@ high_quantile = 0.8 # hauts débits : quantile inférieur
 epochs = 20
 lr = 3e-3
 lr_final = 3e-3 # taux de la dernière époque, décroissance en cosinus ; égal à lr : taux constant
+code_lr_factor = 10.0 # multiplicateur du taux pour les vecteurs des bassins jaugés et la portée du noyau, qui ne reçoivent de gradient que des fenêtres de leur lot
 max_batch_nodes = 3500 # tronçons par lot ; le temps d'une époque suit le nombre de lots (boucle des jours séquentielle) ; 3 500 tronçons tiennent dans environ 7 Go, une seule course sur la carte
 seed = 7
 clip_grad_norm = 1.0
