@@ -9,3 +9,10 @@ gpu_wait_seconds = 300
 [folds]
 count = 5
 prefix = "bassins5" # plis écrits dans bench-folds/c9_bassins5-<k>.csv
+
+[province]
+data_root = "/home/essi/meandre-data/graph-gru/quebec-u" # domaine entier
+aux_root = "/home/essi/meandre-data/graph-gru/amont-u" # tables auxiliaires
+
+[assemble]
+sources = ["training", "province"] # séries de validation (jusqu'en 2021), puis passes provinciales (jusqu'en 2024)

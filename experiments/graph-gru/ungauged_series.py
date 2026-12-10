@@ -1,6 +1,6 @@
 """Séries cohérentes pour un tronçon non jaugé, éprouvées sur les stations écartées du pli : enveloppe d'une station jamais vue, scores empruntés à la station jaugée la plus proche.
 
-Chaque station écartée du pli (`validation.csv`, colonne `ecartee`) est simulée par le modèle du pli, qui ne l'a jamais vue, et son enveloppe vient de la tête ajustée sur les stations écartées (`seasonal_quantile_head.py --mode unseen`, appliquée à la série du pli). Les scores normaux des débits observés (`envelope_scores.py`) viennent de l'enveloppe du modèle livré aux stations jaugées. Générateurs, pour chaque année de `target_years`, un membre par année de `source_years` sauf l'année jugée (réordonnancement de Schaake, score manquant pris à une autre année source, sinon tiré indépendant) :
+La table des plis est soit la validation d'un pli (`validation.csv`, colonne `ecartee` : les stations écartées sont jugées, les autres sont donneuses), soit la table de `seed_fold_ensemble.py` (`plis.csv`, colonnes `station` et `pli` : toutes les stations sont jugées, et la donneuse d'une station est la plus proche d'un autre pli, entraînée par le modèle qui l'a écartée). Chaque station écartée est simulée par le modèle du pli, qui ne l'a jamais vue, et son enveloppe vient de la tête ajustée sur les stations écartées (`seasonal_quantile_head.py --mode unseen`, appliquée à la série du pli). Les scores normaux des débits observés (`envelope_scores.py`) viennent de l'enveloppe du modèle livré aux stations jaugées. Générateurs, pour chaque année de `target_years`, un membre par année de `source_years` sauf l'année jugée (réordonnancement de Schaake, score manquant pris à une autre année source, sinon tiré indépendant) :
 - `borrowed` : la station écartée prend les scores de la station non écartée la plus proche, dans son enveloppe de station jamais vue ; c'est le cas d'un tronçon non jaugé ;
 - `own_scores` : la station écartée prend ses propres scores du modèle livré, dans la même enveloppe ; écart à `borrowed` = coût de l'emprunt ;
 - `independent` : scores indépendants d'un jour et d'une station à l'autre, même enveloppe ;
@@ -9,7 +9,7 @@ Chaque station écartée du pli (`validation.csv`, colonne `ecartee`) est simul�
 Les quatre premiers générateurs emploient la première série du pli.
 Jugement comme `coherent_series.py` : rang du minimum estival sur 7 jours et du maximum annuel observés parmi les membres, CRPS et erreur du débit simulé, divisés par le débit moyen observé de `scale_years`.
 
-Usage : ungauged_series.py recette.toml quantiles-jaugees.npz validation.csv racine-donnees out_dir quantiles-pli.npz [quantiles-pli-graine.npz ...]
+Usage : ungauged_series.py recette.toml quantiles-jaugees.npz plis.csv|validation.csv racine-donnees out_dir quantiles-pli.npz [quantiles-pli-graine.npz ...]
 """
 import sys
 import tomllib
@@ -34,9 +34,14 @@ for z_ in z_folds:
 g_dates, f_dates = pd.DatetimeIndex(z_gauged["dates"]), pd.DatetimeIndex(z_fold["dates"])
 gauged, folds = Envelope(z_gauged), [Envelope(z_) for z_ in z_folds]
 fold = folds[0]
-held = pd.read_csv(sys.argv[3], index_col=0)["ecartee"].astype(bool).reindex(ids).to_numpy()
-h_idx, d_idx = np.flatnonzero(held), np.flatnonzero(~held)
-print(f"{len(h_idx)} stations écartées, {len(d_idx)} stations donneuses")
+fold_table = pd.read_csv(sys.argv[3])
+if "pli" in fold_table.columns:
+    assert fold_table["station"].tolist() == ids
+    fold_of = fold_table["pli"].to_numpy()
+else:
+    fold_of = np.where(fold_table.set_index(fold_table.columns[0])["ecartee"].astype(bool).reindex(ids).to_numpy(), 0, -1)
+h_idx = np.flatnonzero(fold_of >= 0)
+print(f"{len(h_idx)} stations jugées dans {len(np.unique(fold_of[h_idx]))} plis")
 
 score = gauged.obs_scores()
 print(f"Scores bornés à ±{rc['score_clip']} : {int((np.abs(score) > rc['score_clip']).sum())} jours-stations sur {int(np.isfinite(score).sum())}")
@@ -47,7 +52,8 @@ stations = np.load(data_root / "stations.npz", allow_pickle=True)
 assert [str(s_) for s_ in stations["station_ids"]] == ids
 lon, lat = graph["lon"][stations["station_idx"]], graph["lat"][stations["station_idx"]]
 dist_km = 6371.0 * np.hypot(np.radians(lon[None, :] - lon[:, None]) * np.cos(np.radians(0.5 * (lat[:, None] + lat[None, :]))), np.radians(lat[None, :] - lat[:, None]))
-donor = d_idx[np.argmin(dist_km[np.ix_(h_idx, d_idx)], axis=1)]
+# Donneuse : la station la plus proche d'un autre pli (pour une validation de pli unique, une station non écartée).
+donor = np.argmin(np.where(fold_of[h_idx][:, None] == fold_of[None, :], np.inf, dist_km[h_idx]), axis=1)
 donor_km = dist_km[h_idx, donor]
 print(f"Distance à la station donneuse : médiane {np.median(donor_km):.1f} km, quartiles {np.percentile(donor_km, 25):.1f} et {np.percentile(donor_km, 75):.1f} km, maximum {donor_km.max():.1f} km")
 pd.DataFrame({"station": [ids[k] for k in h_idx], "donneuse": [ids[k] for k in donor], "distance_km": donor_km.round(1)}).to_csv(out / "donneuses.csv", index=False)

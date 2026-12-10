@@ -12,9 +12,9 @@ Deux usages :
 - `--mode seen` : ajustement sur toutes les stations de la série, période d'entraînement ; jugement sur les mêmes stations, période de validation. C'est l'enveloppe des stations jaugées.
 - `--mode unseen` : chaque station prend la série du pli où elle est écartée (`--cross-fold series validation.csv`, colonne `ecartee`) ; ajustement sur ces stations, période d'entraînement ; jugement sur les mêmes, période de validation. C'est l'enveloppe d'un tronçon non jaugé.
 
-Le jugement donne la part des observations dans chacun des huit intervalles délimités par les sept quantiles, pour toute l'année et par saison, et la perte de quantiles. Avec `--apply series.npz`, chaque tête qui lit au moins une entrée du jour s'applique à la période `apply_start` à `apply_end` de la recette ; ses écarts au débit simulé sont écrits comme `apply_quantile_head.py`, avec la médiane.
+Le jugement donne la part des observations dans chacun des huit intervalles délimités par les sept quantiles, pour toute l'année et par saison, et la perte de quantiles. Avec `--apply series.npz [...]`, chaque tête qui lit au moins une entrée du jour s'applique à la période `apply_start` à `apply_end` de la recette ; ses écarts au débit simulé sont écrits comme `apply_quantile_head.py`, avec la médiane ; avec plusieurs séries, le nom de chaque sortie porte celui de sa série.
 
-Usage : seasonal_quantile_head.py config tete.toml series.npz out_dir --mode seen|unseen [--cross-fold series validation.csv] [--data-root R] [--weather basin_weather.npz] [--apply series.npz]
+Usage : seasonal_quantile_head.py config tete.toml series.npz out_dir --mode seen|unseen [--cross-fold series validation.csv] [--data-root R] [--weather basin_weather.npz] [--apply series.npz ...]
 """
 import argparse
 import sys
@@ -37,7 +37,7 @@ ap.add_argument("out_dir")
 ap.add_argument("--mode", choices=["seen", "unseen"], required=True)
 ap.add_argument("--cross-fold", nargs=2, default=None)
 ap.add_argument("--data-root", default="")
-ap.add_argument("--apply", default="")
+ap.add_argument("--apply", nargs="*", default=[])
 ap.add_argument("--weather", default="")
 args = ap.parse_args()
 hc = tomllib.loads(Path(args.head_recipe).read_text(encoding="utf-8"))["head"]
@@ -178,8 +178,8 @@ print("Part des observations de la période de jugement dans chaque intervalle e
 print(table.to_string(index=False))
 table.to_csv(out / f"jugement-{args.mode}.csv", index=False)
 
-if args.apply:
-    za = np.load(args.apply, allow_pickle=True)
+for apply_path in args.apply:
+    za = np.load(apply_path, allow_pickle=True)
     assert [str(s) for s in za["station_ids"]] == ids
     da = pd.DatetimeIndex(za["dates"])
     window = np.asarray((da >= hc["apply_start"]) & (da <= hc["apply_end"]))
@@ -195,6 +195,7 @@ if args.apply:
             # Écarts des six quantiles au débit simulé, comme `apply_quantile_head.py` : avec la médiane libre, ils portent aussi son déplacement.
             offsets = (q7[:, [k for k in range(len(taus) + 1) if k != n_low]] - torch.tensor(mu, device=device)[:, None]).cpu().numpy().reshape(window.sum(), len(ids), len(taus)) * scale[None, :, None]
             median = (med.cpu().numpy().reshape(window.sum(), len(ids)) * scale[None, :]).astype(np.float32)
-        target = out / f"stations-quantiles-{args.mode}-{name}-{hc['apply_start'][:4]}-{hc['apply_end'][:4]}.npz"
+        suffix = f"-{Path(apply_path).stem}" if len(args.apply) > 1 else ""
+        target = out / f"stations-quantiles-{args.mode}-{name}-{hc['apply_start'][:4]}-{hc['apply_end'][:4]}{suffix}.npz"
         np.savez_compressed(target, dates=za["dates"][window], station_ids=np.array(ids), q_sim=za["q_sim"][window], q_obs=za["q_obs"][window], q_quantiles=offsets.astype(np.float32), q_median=median, taus=np.array(taus))
         print(f"{target} : {window.sum()} jours, {len(ids)} stations, tête {name}")
