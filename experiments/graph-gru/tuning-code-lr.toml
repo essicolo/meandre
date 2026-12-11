@@ -1,0 +1,15 @@
+# Épreuve de réglage : taux propre des vecteurs des bassins ramené au taux commun (facteur 1 au lieu de 10), trois graines déclarées, premier pli par groupes de bassins ; lue par seed_fold_ensemble.py. Témoin : les mêmes graines et le même pli de ensemble-graines-plis.
+[ensemble]
+base_config = "/home/essi/meandre-data/graph-gru/runs/nuit/pods/rnc-resid-lue-report-tout-dec/config.toml" # configuration du modèle livré
+data_root = "/home/essi/meandre-data/graph-gru/amont-u"
+seeds = [0, 1, 2] # fixées avant tout entraînement
+epochs = 16
+gpu_wait_seconds = 300
+runs = ["bassins5-0"] # un pli : donne la perte d'entraînement, celle des stations vues et celle des stations jamais vues
+
+[ensemble.overrides.training]
+code_lr_factor = 1.0
+
+[folds]
+count = 5
+prefix = "bassins5"

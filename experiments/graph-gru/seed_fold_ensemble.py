@@ -2,7 +2,7 @@
 
 La recette (`[ensemble]`) nomme la configuration du modèle, la liste des graines et le nombre d'époques ; `[folds]` donne le nombre de plis. Les plis se construisent ici, une fois, de façon déterministe : les stations dont les bassins amont se touchent forment un groupe indivisible (une station écartée n'a donc jamais de station entraînée en amont ni en aval) ; les groupes, du plus grand au plus petit (égalité départagée par le premier identifiant), vont au pli qui compte le moins de stations (égalité départagée par le rang du pli). Chaque station est écartée une fois et une seule. Les plis s'écrivent dans `bench_folds` des données sous le nom `c9_<prefix>-<k>.csv`, colonne `ecartee`, que `train_graph.py --fold <prefix>-<k>` lit.
 
-Pour chaque graine, l'entraînement sur toutes les stations (`all`) puis un entraînement par pli, chacun dans `<sortie>/<pli>-s<graine>`, avec la configuration de base dont seule la graine change. Un entraînement dont la série de la dernière époque existe est sauté, ce qui permet de reprendre. Avant chaque entraînement, attente d'une carte sans autre calcul.
+Pour chaque graine, l'entraînement sur toutes les stations (`all`) puis un entraînement par pli, chacun dans `<sortie>/<pli>-s<graine>`, avec la configuration de base dont seule la graine change. Une épreuve de réglage déclare en plus `[ensemble] runs` (sous-ensemble de `all` et des noms de plis) et `[ensemble.overrides.<section>]` (clé = valeur, remplacée sur la ligne unique `clé = ...` de cette section de la configuration). Un entraînement dont la série de la dernière époque existe est sauté, ce qui permet de reprendre. Avant chaque entraînement, attente d'une carte sans autre calcul.
 
 Usage : seed_fold_ensemble.py recette.toml sortie
 """
@@ -61,6 +61,20 @@ log(f"{len(ids)} stations, {len(groups)} groupes de bassins (plus grand : {len(g
 # Entraînements.
 base = Path(ec["base_config"]).read_text(encoding="utf-8")
 assert len(re.findall(r"(?m)^seed = \d+$", base)) == 1, "la configuration de base doit porter une seule ligne seed = n"
+for section, table in ec.get("overrides", {}).items():
+    head = re.search(rf"(?m)^\[{re.escape(section)}\]$", base)
+    assert head, f"section [{section}] absente de la configuration de base"
+    nxt = re.search(r"(?m)^\[", base[head.end():])
+    end = head.end() + nxt.start() if nxt else len(base)
+    block = base[head.end():end]
+    for key, value in table.items():
+        pattern = rf"(?m)^{re.escape(key)} = [^#\n]*"
+        assert len(re.findall(pattern, block)) == 1, f"[{section}] doit porter une seule ligne {key} = ..."
+        block = re.sub(pattern, lambda m: f"{key} = {value!r} ".replace("'", '"'), block)
+        log(f"réglage modifié : [{section}] {key} = {value}")
+    base = base[:head.end()] + block + base[end:]
+runs = ec.get("runs", ["all"] + fold_names)
+assert set(runs) <= set(["all"] + fold_names), f"runs inconnus : {set(runs) - set(['all'] + fold_names)}"
 
 
 def gpu_busy():
@@ -69,7 +83,7 @@ def gpu_busy():
 
 
 for seed in ec["seeds"]:
-    for fold in ["all"] + fold_names:
+    for fold in runs:
         run = out / f"{fold}-s{seed}"
         if (run / f"series-e{ec['epochs']:02d}.npz").exists():
             continue
