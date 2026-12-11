@@ -1,0 +1,25 @@
+# Désaccord des graines (seed_disagreement.py) : configurations de l'épreuve des réglages du 11 décembre et ensemble de la nuit du 10 au 11, toutes lues à l'époque 16, période 2022-2024 jamais lue.
+[disagreement]
+base_config = "/home/essi/meandre-data/graph-gru/runs/nuit/pods/rnc-resid-lue-report-tout-dec/config.toml"
+data_root = "/home/essi/meandre-data/graph-gru/amont-u"
+folds_csv = "/home/essi/meandre-data/graph-gru/runs/jour/reglage-taux/abandon/plis.csv"
+low_quantile = 0.3 # bas débits : sous ce quantile des débits observés 2003-2018 de la station
+high_quantile = 0.9 # hauts débits : au-dessus de ce quantile
+
+[[disagreement.groups]]
+name = "pli0-abandon"
+epoch = 16
+held_fold = 0
+runs = ["/home/essi/meandre-data/graph-gru/runs/jour/reglage-taux/abandon/bassins5-0-s0", "/home/essi/meandre-data/graph-gru/runs/jour/reglage-taux/abandon/bassins5-0-s1", "/home/essi/meandre-data/graph-gru/runs/jour/reglage-taux/abandon/bassins5-0-s2"]
+
+[[disagreement.groups]]
+name = "pli0-nuit"
+epoch = 16
+held_fold = 0
+runs = ["/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/bassins5-0-s0", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/bassins5-0-s1", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/bassins5-0-s2", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/bassins5-0-s3", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/bassins5-0-s4"]
+
+[[disagreement.groups]]
+name = "complet-nuit"
+epoch = 16
+held_fold = -1
+runs = ["/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s0", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s1", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s2", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s3", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s4"]
