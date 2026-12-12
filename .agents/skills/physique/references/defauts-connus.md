@@ -60,3 +60,8 @@ Tenu à jour à chaque pièce (étape 6 du skill). Source : revue du 2026-11-18 
 ## Champ spatial
 
 - MESURÉ : douze sorties sur trente ne reçoivent rien du débit (`tests/test_field_outputs_read.py`) ; le modèle figé vit dans cinq directions de son champ (R572).
+
+## Modèle de graphe à cellules de masse
+
+- OUVERT (R695) : le minimum d'été ne suit pas les étés secs aux cours d'eau à faible soutien (pente des anomalies 0,05 contre 0,64 pour le GRU, 2019-2021) ; l'évapotranspiration ne puise que dans les cellules, la nappe alimente la rivière quelle que soit l'ETP de l'été (sensibilité −0,04 contre −0,26 observée). Correctif proposé : ETR non satisfaite prise en partie à la nappe, porte apprise, masse conservée.
+- MESURÉ (R695) : vitesse de vidange de la nappe à sa borne lente (trente fois sous la valeur commune) dans les bassins jaugés, stock non identifié (410 mm d'écart entre graines) ; l'accélérer à poids figés ne rend pas la réponse aux étés secs.
