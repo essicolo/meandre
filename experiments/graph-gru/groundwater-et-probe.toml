@@ -4,5 +4,6 @@ data_root = "/home/essi/meandre-data/graph-gru/amont-u"
 device = "cuda"
 epoch = 16
 fractions = [0.0, 0.1, 0.3, 1.0] # part de la demande non satisfaite par les cellules prise à la nappe ; 0 : porte absente, témoin à la même mise en régime
+write_each_run = false # vrai : série de chaque course en plus de la moyenne
 full_fraction_logit = 20.0 # biais de la porte pour la part 1 (sigmoïde de 20 : 1 à 2e-9 près)
 runs = ["/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s0", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s1", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s2", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s3", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s4"]
