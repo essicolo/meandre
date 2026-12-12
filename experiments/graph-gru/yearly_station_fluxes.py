@@ -55,11 +55,12 @@ def main():
     month_key = (days.year - days.year[0]) * 12 + days.month - 1
     n_months = int(month_key.max()) + 1
     month_days = np.bincount(month_key, minlength=n_months).astype(np.float64)
-    names = ("precip", "etp") + FLUX_KEYS + STORE_NAMES
-    acc = np.zeros((len(names), n_months, n_st))
-    weight = np.zeros(n_st)
     dev = torch.device(args.device)
     model = tg.GraphModel(cfg, n_forcing=len(D["forcing_names"]) + 1 + 2, n_static=D["static"].shape[1]).to(dev)
+    flux_keys = FLUX_KEYS + (("etr_groundwater",) if model.cell.config.groundwater_et_gate else ())  # part de l'ETR prise à la nappe, quand la porte existe
+    names = ("precip", "etp") + flux_keys + STORE_NAMES
+    acc = np.zeros((len(names), n_months, n_st))
+    weight = np.zeros(n_st)
     loaded = model.load_state_dict(torch.load(args.model, map_location=dev), strict=False)
     assert not loaded.unexpected_keys, f"poids du point de reprise absents du modèle décrit par la configuration : {loaded.unexpected_keys}"
     model.eval()
@@ -87,7 +88,7 @@ def main():
             for lo in range(i_train, end, chunk):
                 hi = min(lo + chunk, end)
                 out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], None if gates is None else gates[lo:hi], laws, b.pumping[lo:hi], keep_states=True, forcing=b.inputs[lo:hi])
-                series = [b.precip[lo:hi], b.etp[lo:hi]] + [out[k] for k in FLUX_KEYS] + [out["storage"][..., i] for i in range(len(STORE_NAMES))]
+                series = [b.precip[lo:hi], b.etp[lo:hi]] + [out[k] for k in flux_keys] + [out["storage"][..., i] for i in range(len(STORE_NAMES))]
                 m = month_t[lo - i_train:hi - i_train]
                 for i, s in enumerate(series):
                     per_day = s.double() @ W_t.T
