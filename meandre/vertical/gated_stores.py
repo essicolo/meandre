@@ -13,7 +13,7 @@ Flux du jour, dans l'ordre :
 
 Nappe : dS/dt = −c S^n, loi fixe dans le temps, dont le taux c vient des attributs du tronçon et l'exposant n de la configuration (n = 2, Dupuit-Boussinesq ; 2,27 en médiane des récessions observées). Le pas d'un jour est la solution exacte S (1 + (n − 1) c S^(n−1))^(−1/(n−1)), stable pour tout stock. Le réseau récurrent n'a aucune porte sur elle : après une période sèche, le débit ne peut venir que du stock, et un pompage constant réduit à terme le débit de base d'autant.
 
-Variante à cellules de masse (`mass_cells` > 0, avec `gru_reads_stores`), sur le modèle du LSTM conservatif de Hoedt et al. (2021) : la zone racinaire et le versant sont remplacés par K cellules d'eau en mm. Chaque jour, la pluie et la fonte se répartissent entre les cellules (softmax), l'eau des cellules se redistribue entre elles (matrice stochastique par ligne), puis chaque cellule rend une part sigmoïde de son eau, partagée (softmax) entre la rivière, l'évapotranspiration et la recharge de la nappe. L'évapotranspiration totale est bornée par l'ETP ; ce qui la dépasse retourne aux cellules d'où il venait. Neige et nappe gardent leurs lois. Toutes les fractions sortent de la GRU qui lit le niveau de chaque stock : le bilan ferme par construction et la réponse aux pluies n'a pas de forme imposée.
+Variante à cellules de masse (`mass_cells` > 0, avec `gru_reads_stores`), sur le modèle du LSTM conservatif de Hoedt et al. (2021) : la zone racinaire et le versant sont remplacés par K cellules d'eau en mm. Chaque jour, la pluie et la fonte se répartissent entre les cellules (softmax), l'eau des cellules se redistribue entre elles (matrice stochastique par ligne), puis chaque cellule rend une part sigmoïde de son eau, partagée (softmax) entre la rivière, l'évapotranspiration et la recharge de la nappe. L'évapotranspiration totale est bornée par l'ETP ; ce qui la dépasse retourne aux cellules d'où il venait. Neige et nappe gardent leurs lois. Avec `groundwater_et_gate`, la demande d'évaporation que les cellules ne satisfont pas (ETP moins ETR des cellules) est prise à la nappe pour une part sigmoïde d'une sortie de plus de la GRU, au plus l'eau de la nappe : c'est la remontée capillaire et le prélèvement des racines dans la frange saturée, sans quoi le débit d'été d'une nappe ne répond pas à la sécheresse de l'été même. L'ETR totale reste bornée par l'ETP. Toutes les fractions sortent de la GRU qui lit le niveau de chaque stock : le bilan ferme par construction et la réponse aux pluies n'a pas de forme imposée.
 
 Une porte qui lit un stock s'écrit sigmoïde(g_t + h(s)), s le stock rapporté à sa capacité, h une somme de sigmoïdes à poids et pentes positifs, donc croissante. g_t sort du réseau récurrent ; les poids, pentes et seuils de h, les capacités et le taux de la nappe sortent d'un réseau sur les attributs, fixes dans le temps. Les termes g_t se calculent pour toute la série en un appel ; la boucle des jours ne porte que des opérations élément par élément.
 """
@@ -55,6 +55,8 @@ class GatedStoresConfig:
     mass_cells: int = 0  # K > 0 : K cellules de masse remplacent la zone racinaire et le versant (exige gru_reads_stores)
     mass_output_bias: float = 0.0  # biais de départ de la porte de sortie des cellules ; négatif, les cellules gardent leur eau au départ
     gru_reads_groundwater: bool = True  # faux : la GRU des cellules de masse ne lit pas le stock de la nappe ; un pompage en nappe ne change alors ni les portes ni les cellules, seulement la nappe et le débit de base
+    groundwater_et_gate: bool = False  # vrai (cellules de masse) : la demande d'évaporation non satisfaite par les cellules est prise à la nappe pour une part sigmoïde d'une sortie de plus de la GRU
+    groundwater_et_bias: float = 0.0  # biais de départ de cette porte ; −2 : 12 % de la demande non satisfaite au départ
 
 
 @dataclass
@@ -115,13 +117,16 @@ class GatedStores(nn.Module):
         self.store_gates = STORE_GATES + ("split",) if c.split_reads_hillslope else STORE_GATES
         self.static_head = nn.Linear(c.latent_dim, 3 + 3 * len(self.store_gates) * c.n_monotone)
         assert c.gru_reads_groundwater or c.mass_cells > 0, "gru_reads_groundwater = false n'est codé que pour les cellules de masse"
+        assert not c.groundwater_et_gate or c.mass_cells > 0, "groundwater_et_gate n'est codé que pour les cellules de masse"
         if c.mass_cells > 0:
             assert c.gru_reads_stores, "les cellules de masse sont commandées par la GRU qui lit les stocks"
             k = c.mass_cells
             self.recurrent_cell = nn.GRUCell(c.n_forcing + c.latent_dim + k + 1 + int(c.gru_reads_groundwater), c.hidden)  # forçage du jour, vecteur du tronçon, niveaux de la neige, des K cellules et, si lue, de la nappe
-            self.gate_head = nn.Linear(c.hidden, 2 + k + k * k + k + 3 * k)  # neige (2), entrée (K), redistribution (K x K), sortie (K), destinations (K x 3)
+            self.gate_head = nn.Linear(c.hidden, 2 + k + k * k + k + 3 * k + int(c.groundwater_et_gate))  # neige (2), entrée (K), redistribution (K x K), sortie (K), destinations (K x 3), et si posée la porte de l'évaporation prise à la nappe, en dernier
             nn.init.zeros_(self.gate_head.bias)
             nn.init.constant_(self.gate_head.bias[2 + k + k * k:2 + 2 * k + k * k], c.mass_output_bias)
+            if c.groundwater_et_gate:
+                nn.init.constant_(self.gate_head.bias[-1:], c.groundwater_et_bias)
         elif c.gru_reads_stores:
             self.recurrent_cell = nn.GRUCell(c.n_forcing + c.latent_dim + 4, c.hidden)  # forçage du jour, vecteur du tronçon, niveaux des quatre stocks
             self.gate_head = nn.Linear(c.hidden, len(RECURRENT_GATES))
@@ -232,7 +237,7 @@ class GatedStores(nn.Module):
         hidden = state[:, 2 + k:]
         scale = torch.cat([torch.full((n, 1), c.snow_scale_mm, dtype=state.dtype, device=state.device), laws.capacity[:, :1].expand(-1, k).to(state.dtype), torch.full((n, 1), c.groundwater_storage_ref_mm, dtype=state.dtype, device=state.device)], dim=1)
         rate = laws.groundwater_rate
-        fluxes, stores = [], []
+        fluxes, stores, et_from_ground = [], [], []
         for day in range(precip.shape[0]):
             read = torch.cat([snow[:, None], cells, ground[:, None]], dim=-1) if c.gru_reads_groundwater else torch.cat([snow[:, None], cells], dim=-1)
             level = torch.log1p(torch.clamp(read, min=0.0) / scale[:, :read.shape[1]])
@@ -250,7 +255,7 @@ class GatedStores(nn.Module):
             water = inflow[:, None] * spread + torch.einsum("ni,nij->nj", cells, redistribution)
             leaving = torch.sigmoid(g[:, 2 + k + k * k:2 + 2 * k + k * k]) * water
             cells = water - leaving
-            destination = torch.softmax(g[:, 2 + 2 * k + k * k:].view(n, k, 3), dim=-1) * leaving[..., None]  # rivière, évapotranspiration, recharge
+            destination = torch.softmax(g[:, 2 + 2 * k + k * k:2 + 5 * k + k * k].view(n, k, 3), dim=-1) * leaving[..., None]  # rivière, évapotranspiration, recharge
             et_wanted = destination[..., 1].sum(-1)
             etr = torch.minimum(et_wanted, etp[day].clamp(min=0.0))
             returned = (et_wanted - etr) / et_wanted.clamp(min=1e-9)
@@ -260,6 +265,11 @@ class GatedStores(nn.Module):
             ground = ground + recharge
             taken = torch.minimum(pumping[day], ground)
             ground = ground - taken
+            if c.groundwater_et_gate:
+                et_ground = torch.minimum(torch.sigmoid(g[:, -1]) * (etp[day].clamp(min=0.0) - etr), ground)  # demande non satisfaite par les cellules, prise à la nappe au plus son eau
+                ground = ground - et_ground
+                etr = etr + et_ground
+                et_from_ground.append(et_ground)
             left = self.groundwater_step(ground, rate)
             base = ground - left
             ground = left
@@ -268,6 +278,8 @@ class GatedStores(nn.Module):
                 stores.append(torch.stack([snow, cells.sum(-1), torch.zeros_like(snow), ground], dim=-1))
         stacked = torch.stack(fluxes)
         out = {key: stacked[:, i] for i, key in enumerate(FLUXES)}
+        if c.groundwater_et_gate:
+            out["etr_groundwater"] = torch.stack(et_from_ground)  # part de l'ETR prise à la nappe, comprise dans `etr`
         if keep_states:
             out["storage"] = torch.stack(stores)
         return out, torch.cat([snow[:, None], ground[:, None], cells, hidden], dim=-1)

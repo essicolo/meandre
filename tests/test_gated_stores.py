@@ -254,3 +254,46 @@ def test_mass_cells_blind_to_groundwater_isolate_pumping():
     for key in ("q_fast", "etr", "recharge"):
         assert float((out_0[key] - out_p[key]).abs().max()) < 1e-12
     assert float((out_0["q_base"] - out_p["q_base"]).sum()) > 0.0
+
+
+def test_groundwater_et_gate_closes_balance_and_answers_dry_summer():
+    """Porte de l'évaporation prise à la nappe : bilan fermé, ETR totale bornée par l'ETP, nappe jamais négative. Sans pluie et cellules vides, le débit de base ne dépend de l'ETP qu'avec la porte : sans elle, une nappe que rien n'évapore ne voit pas la sécheresse de l'été."""
+    torch.manual_seed(7)
+    k = 5
+    days = 3 * 365
+    day = torch.arange(days, dtype=torch.float64)[:, None]
+    season = torch.cos(2.0 * math.pi * (day - 200.0) / 365.0)
+    temp = 5.0 + 15.0 * season + torch.randn(days, NODES, dtype=torch.float64) * 4.0
+    precip = torch.clamp(torch.randn(days, NODES, dtype=torch.float64) * 6.0 - 2.0, min=0.0)
+    etp = torch.clamp(2.0 + 2.5 * season, min=0.0).expand(days, NODES).clone()
+    forcing = torch.stack([precip / 5.0, temp / 10.0, etp / 3.0, season.expand(days, NODES)], dim=-1)
+    base_flow = {}
+    for gate in (False, True):
+        torch.manual_seed(3)
+        config = dataclasses.replace(CONFIG, gru_reads_stores=True, mass_cells=k, mass_output_bias=-1.0, groundwater_et_gate=gate, groundwater_et_bias=-1.0)
+        model = GatedStores(config).double()
+        for p in model.parameters():
+            torch.nn.init.normal_(p, std=0.5)
+        with torch.no_grad():
+            laws = model.static_laws(torch.randn(NODES, config.n_static, dtype=torch.float64))
+            start = model.initial_state(NODES, dtype=torch.float64)
+            pumping = torch.full_like(precip, 0.2)
+            out, end = model.run(start, precip, temp, etp, None, laws, pumping, keep_states=True, forcing=forcing)
+            left = out["q_fast"] + out["q_interflow"] + out["q_base"] + out["etr"] + out["pumping_taken"]
+            residual = precip.sum(0) - left.sum(0) - end[:, :2 + k].sum(-1)
+            assert float(residual.abs().max()) < 1e-8 * float(precip.sum(0).max())
+            assert bool((out["etr"] <= etp + 1e-12).all())
+            assert float(out["storage"].min()) >= -1e-12
+            assert ("etr_groundwater" in out) == gate
+            if gate:
+                assert float(out["etr_groundwater"].sum()) > 0.0
+                assert bool((out["etr_groundwater"] <= out["etr"] + 1e-12).all())
+            full = start.clone()
+            full[:, 1] = 300.0  # nappe pleine, cellules vides, aucune pluie : aucune recharge
+            dry = torch.zeros(90, NODES, dtype=torch.float64)
+            warm = torch.full((90, NODES), 20.0, dtype=torch.float64)
+            base_flow[gate] = [model.run(full, dry, warm, torch.full_like(dry, level), None, laws, torch.zeros_like(dry), forcing=forcing[:90])[0]["q_base"].sum(0) for level in (1.0, 5.0)]
+    low, high = base_flow[False]
+    assert float((low - high).abs().max()) < 1e-12
+    low, high = base_flow[True]
+    assert bool((high < low).all())
