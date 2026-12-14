@@ -403,9 +403,11 @@ def open_water_day(water, precip, etp, keep, is_lake):
     return new, flow
 
 
-def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_nodes=False):
-    """Simule les jours [start, stop) du lot. Rend les débits (T, S) en m³/s aux stations, ou (T, N) à tous les tronçons du lot avec `all_nodes`, la neige aux tronçons demandés, l'état final, et les flux moyens par tronçon pour le contrôle."""
+def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_nodes=False, log_rate_shift=0.0, start_sensitivity=None):
+    """Simule les jours [start, stop) du lot. Rend les débits (T, S) en m³/s aux stations, ou (T, N) à tous les tronçons du lot avec `all_nodes`, la neige aux tronçons demandés, l'état final, et les flux moyens par tronçon pour le contrôle. `log_rate_shift` : vitesse de vidange de la nappe multipliée par exp(log_rate_shift) (différence finie de la sensibilité). `start_sensitivity` (N, D) : sensibilité de l'état de départ de la cellule au logarithme de la vitesse de chaque tronçon ; l'état reçoit sensibilité × (θ − θ détaché), nul en valeur, par où le gradient atteint la vitesse à travers le stock hérité des fenêtres précédentes."""
     laws = model.cell.static_laws(b.static, model.reach_code(b.code_distance) if model.use_basin_codes else None)
+    if log_rate_shift:
+        laws.groundwater_rate = laws.groundwater_rate * math.exp(log_rate_shift)
     gates = None if model.cell.config.gru_reads_stores else model.cell.gate_terms(b.inputs[:stop], laws.latent)  # la GRU qui lit les stocks avance dans la boucle des jours
     dev = b.inputs.device
     if state is None:
@@ -416,6 +418,9 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
         stores, q_prev, lake_s, water = state
     if state is None:
         water = torch.zeros(b.n, device=dev)
+    if start_sensitivity is not None:
+        theta = torch.log(laws.groundwater_rate)
+        stores = stores + start_sensitivity * (theta - theta.detach())[:, None].to(stores.dtype)
     land = 1.0 - b.f_water
     to_m3s = b.area_km2 / 86.4
     keep = torch.exp(-1.0 / model.open_water_residence_days()) if model.open_water_store else None
@@ -476,6 +481,24 @@ def spinup(model, b, spin_days, passes):
         for _ in range(passes):
             _, _, state, _ = simulate(model, b, 0, spin_days, state=state, grad=False)
     return tuple(s.detach() for s in state)
+
+
+def spinup_sensitivity(model, b, spin_days, passes, step):
+    """Mise en régime, et sensibilité de l'état de la cellule au logarithme de la vitesse de vidange de la nappe de chaque tronçon, par différence finie de pas `step` (même mise en régime, vitesse multipliée par exp(step)). Les tronçons n'échangent rien dans la cellule : une seule passe déplacée donne la sensibilité de chaque tronçon à sa propre vitesse."""
+    with torch.no_grad():
+        state = shifted = None
+        for _ in range(passes):
+            _, _, state, _ = simulate(model, b, 0, spin_days, state=state, grad=False)
+            _, _, shifted, _ = simulate(model, b, 0, spin_days, state=shifted, grad=False, log_rate_shift=step)
+    return tuple(s.detach() for s in state), (shifted[0] - state[0]) / step
+
+
+def advance_sensitivity(model, b, start, stop, state, end_state, sensitivity, step):
+    """Sensibilité de l'état de la cellule à la fin des jours [start, stop), par différence finie : mêmes jours depuis l'état de départ déplacé de `step` fois la sensibilité de départ, vitesse multipliée par exp(step), comparés à `end_state`. Seul l'état de la cellule est transporté : la sensibilité du débit routé (`q_prev`) et du stock des lacs routés (`lake_s`), seule voie par laquelle la vitesse d'un tronçon d'amont agit sur un autre tronçon, est abandonnée à chaque coupure ; approximation qui peut peser en aval d'un grand lac."""
+    with torch.no_grad():
+        shifted = (state[0] + step * sensitivity,) + tuple(state[1:])
+        _, _, shifted, _ = simulate(model, b, start, stop, state=shifted, grad=False, log_rate_shift=step)
+    return (shifted[0] - end_state[0]) / step
 
 
 # ── Cibles auxiliaires ───────────────────────────────────────────────────────
@@ -679,6 +702,7 @@ def main():
     recession_memory = {}
     spin_days = i_train
     window_days = cfg["training"]["window_days"]
+    sensitivity_step = cfg["training"].get("rate_sensitivity_step", 0.0)  # > 0 : sensibilité de l'état de la cellule à la vitesse de la nappe transportée d'une fenêtre à la suivante (différence finie de ce pas en logarithme) ; 0 : état coupé entre fenêtres, le gradient ne voit pas l'effet de la vitesse sur le stock hérité
     q_obs_t = torch.tensor(q_obs)
     lowt, hight, taut = torch.tensor(low), torch.tensor(high), torch.tensor(tau)
     batch_cache = {}
@@ -703,10 +727,16 @@ def main():
                     model.code_keep = torch.rand(len(model.code_active), generator=code_rng).to(dev) >= code_dropout
                 snow_sel = np.flatnonzero(np.isin(b.global_nodes, snow_nodes))
                 snow_cols = np.searchsorted(snow_nodes, b.global_nodes[snow_sel]) if snow_sel.size else np.array([], int)
-                state = spinup(model, b, spin_days, p["spinup_passes"])
+                if sensitivity_step > 0:
+                    state, sensitivity = spinup_sensitivity(model, b, spin_days, p["spinup_passes"], sensitivity_step)
+                else:
+                    state, sensitivity = spinup(model, b, spin_days, p["spinup_passes"]), None
                 if window_days > 0:  # fenêtres successives, un pas d'optimisation par fenêtre, état transmis sans gradient ; 2001 et 2002 servent de mise en régime
                     with torch.no_grad():
+                        start_state = state
                         _, _, state, _ = simulate(model, b, i_train, i_score, state=state, grad=False)
+                        if sensitivity is not None:
+                            sensitivity = advance_sensitivity(model, b, i_train, i_score, start_state, state, sensitivity, sensitivity_step)
                     starts = list(range(i_score, i_train_end, window_days))
                     if len(starts) > 1 and i_train_end - starts[-1] < window_days // 2:
                         starts.pop()  # un reste de moins d'une demi-fenêtre rejoint la fenêtre précédente : la perte a besoin d'un été
@@ -715,7 +745,10 @@ def main():
                     spans = [(i_train, i_train_end)]
                 for si, (a_, z_) in enumerate(spans):
                     state = tuple(s_.detach() for s_ in state)
-                    q_sim, snow, state, flux = simulate(model, b, a_, z_, state=state, keep_snow=torch.tensor(snow_sel, device=dev) if snow_sel.size else None)
+                    start_state = state
+                    q_sim, snow, state, flux = simulate(model, b, a_, z_, state=state, keep_snow=torch.tensor(snow_sel, device=dev) if snow_sel.size else None, start_sensitivity=sensitivity)
+                    if sensitivity is not None:  # avant le pas d'optimisation : la sensibilité suit les poids qui ont produit l'état de fin
+                        sensitivity = advance_sensitivity(model, b, a_, z_, start_state, tuple(s_.detach() for s_ in state), sensitivity, sensitivity_step)
                     q_sim = q_sim.double().cpu()
                     stations = b.stations
                     fit = fit_all[stations]
@@ -757,6 +790,10 @@ def main():
                     opt.step()
                     n_batches_done += 1
                     line = dict(epoch=epoch, batch=bi, debut=str(D["dates"][a_])[:10], nodes=b.n, stations=int(fit.sum()), perte=float(loss.detach()), **{k: float(v.detach()) for k, v in terms.items()}, vidange_bas_rapport=tau_ratio[0], vidange_haut_rapport=tau_ratio[1], norme_gradient=gnorm, secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, etr_mm_an=float(flux[3].mean()) * 365.0, base_mm_an=float(flux[2].mean()) * 365.0)
+                    if sensitivity is not None:  # taille de la sensibilité transportée, pour voir tôt si elle enfle d'une fenêtre à l'autre
+                        mass = model.cell.config.mass_cells
+                        ground, first_hidden = (1, 2 + mass) if mass > 0 else (3, 4)  # rang de la nappe et du premier état caché : [neige, nappe, cellules, caché] avec cellules de masse, [neige, racines, versant, nappe, caché] sans
+                        line.update(sensibilite_nappe_max=float(sensitivity[:, ground].abs().max()), sensibilite_cache_max=float(sensitivity[:, first_hidden:].abs().max()) if sensitivity.shape[1] > first_hidden else 0.0)
                     for k_ in ("orages_rapport_c0", "orages_rapport_c1", "orages_rapport_c2", "orages_rapport_c3", "orages_rapport_sec", "orages_rapport_humide"):
                         if k_ in st_terms:
                             line[k_] = st_terms[k_]

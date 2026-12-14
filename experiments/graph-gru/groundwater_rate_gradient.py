@@ -1,6 +1,6 @@
 """Sonde de gradient : dans quel sens la perte d'entraînement pousse-t-elle la vitesse de vidange de la nappe, tronçon par tronçon, sans entraîner ?
 
-La vitesse de chaque tronçon est multipliée par `facteur · exp(l)`, où `l` est un vecteur nul par tronçon qui porte le gradient. Pour chaque course, facteur et nombre de passes de mise en régime de la recette : mise en régime sur l'année de départ, passe sans gradient de `train_start` à `train_end` (états au début de chaque fenêtre, sommes des récessions de chaque fenêtre), puis, sur les fenêtres déclarées, la perte d'entraînement de `train_graph.py` (mêmes termes, mêmes poids, temps de vidange sur toute la série par les sommes des autres fenêtres) et son gradient. dL/dl > 0 : accélérer la nappe du tronçon augmente la perte, l'optimiseur la ralentit. La somme de dL/dl sur tous les tronçons est le gradient de la valeur commune `log_groundwater_rate`, paramètre libre ; le gradient de l'écart propre au tronçon passe en plus par la tangente hyperbolique, dont la pente (1 − tanh²) est écrite. Écrit `gradient-<course>-vitesse-<f>-passes-<p>.npz` (par tronçon : gradient, pente de la tangente, position) et `resume.csv` (perte par terme, gradient de la valeur commune, par combinaison).
+La vitesse de chaque tronçon est multipliée par `facteur · exp(l)`, où `l` est un vecteur nul par tronçon qui porte le gradient. Pour chaque course, facteur et nombre de passes de mise en régime de la recette : mise en régime sur l'année de départ, passe sans gradient de `train_start` à `train_end` (états au début de chaque fenêtre, sommes des récessions de chaque fenêtre), puis, sur les fenêtres déclarées, la perte d'entraînement de `train_graph.py` (mêmes termes, mêmes poids, temps de vidange sur toute la série par les sommes des autres fenêtres) et son gradient. dL/dl > 0 : accélérer la nappe du tronçon augmente la perte, l'optimiseur la ralentit. La somme de dL/dl sur tous les tronçons est le gradient de la valeur commune `log_groundwater_rate`, paramètre libre ; le gradient de l'écart propre au tronçon passe en plus par la tangente hyperbolique, dont la pente (1 − tanh²) est écrite. `window_days` de la recette remplace celui de la configuration ; 0 donne le gradient sur toute la période 2001-2018 d'un seul tenant, sans coupure de l'état, qui voit l'effet de la vitesse sur le stock hérité des années précédentes. Écrit `gradient-<course>-vitesse-<f>-passes-<p>-fenetre-<jours>.npz` (par tronçon : gradient, pente de la tangente, position) et `resume.csv` (perte par terme, gradient de la valeur commune, par combinaison).
 
     python experiments/graph-gru/groundwater_rate_gradient.py recette.toml dossier_de_sortie
 """
@@ -70,12 +70,16 @@ def main():
         winter = torch.tensor(np.isin(months, w["snow_months"]))
         q_obs_t = torch.tensor(q_obs)
         lowt, hight, taut = torch.tensor(low), torch.tensor(high), torch.tensor(tau)
-        window_days = cfg["training"]["window_days"]
-        starts = list(range(i_score, i_train_end, window_days))
-        if len(starts) > 1 and i_train_end - starts[-1] < window_days // 2:
-            starts.pop()
-        spans = list(zip(starts, starts[1:] + [i_train_end]))
+        window_days = rc.get("window_days", cfg["training"]["window_days"])  # 0 : gradient sur toute la période d'entraînement d'un seul tenant, état jamais coupé (gradient de référence)
+        if window_days > 0:
+            starts = list(range(i_score, i_train_end, window_days))
+            if len(starts) > 1 and i_train_end - starts[-1] < window_days // 2:
+                starts.pop()
+            spans = list(zip(starts, starts[1:] + [i_train_end]))
+        else:
+            spans = [(i_train, i_train_end)]
         chosen = range(len(spans)) if rc["windows"] == "all" else rc["windows"]
+        step = rc.get("rate_sensitivity_step", 0.0)  # > 0 : sensibilité de l'état à la vitesse transportée d'une fenêtre à l'autre, comme `rate_sensitivity_step` de l'entraînement
 
         model = tg.GraphModel(cfg, n_forcing=len(D["forcing_names"]) + 1 + 2, n_static=D["static"].shape[1]).to(dev)
         loaded = model.load_state_dict(torch.load(run / f"modele-e{rc['epoch']:02d}.pt", map_location=dev), strict=False)
@@ -118,27 +122,38 @@ def main():
                     stations = b.stations
                     fit = fit_all[stations]
                     # passe sans gradient : état au début de chaque fenêtre, sommes des récessions de chaque fenêtre
-                    state = tg.spinup(model, b, i_train, passes)
+                    if step > 0:
+                        state, sensitivity = tg.spinup_sensitivity(model, b, i_train, passes, step)
+                    else:
+                        state, sensitivity = tg.spinup(model, b, i_train, passes), None
                     with torch.no_grad():
-                        _, _, state, _ = tg.simulate(model, b, i_train, i_score, state=state, grad=False)
-                        states, sums = [], []
+                        if window_days > 0:
+                            start_state = state
+                            _, _, state, _ = tg.simulate(model, b, i_train, i_score, state=state, grad=False)
+                            if sensitivity is not None:
+                                sensitivity = tg.advance_sensitivity(model, b, i_train, i_score, start_state, state, sensitivity, step)
+                        states, sums, senses = [], [], []
                         for a_, z_ in spans:
                             states.append(tuple(s_.detach() for s_ in state))
+                            senses.append(sensitivity)
+                            start_state = states[-1]
                             q_sim, _, state, _ = tg.simulate(model, b, a_, z_, state=state, grad=False)
+                            if sensitivity is not None:
+                                sensitivity = tg.advance_sensitivity(model, b, a_, z_, start_state, state, sensitivity, step)
                             ws = []
                             tg.recession_term(q_sim.double().cpu() / torch.tensor(to_m3s[stations]), lowt[a_ - i_train:z_ - i_train, stations], hight[a_ - i_train:z_ - i_train, stations], taut[:, stations], fit, band=log_band, sums=ws)
                             sums.append(torch.stack(ws))
                     scale["log"].requires_grad_(True)
                     for si in chosen:
                         a_, z_ = spans[si]
-                        q_sim, snow, _, _ = tg.simulate(model, b, a_, z_, state=states[si], keep_snow=keep_snow)
+                        q_sim, snow, _, _ = tg.simulate(model, b, a_, z_, state=states[si], keep_snow=keep_snow, start_sensitivity=senses[si])
                         q_sim = q_sim.double().cpu()
                         terms = {}
                         s0 = max(i_score, a_)
                         if bool(fit.any()):
                             terms["debit"] = tg.training_loss(q_obs_t[s0:z_][:, stations][:, fit], q_sim[s0 - a_:][:, fit], doy[s0:z_], thresholds[stations][fit])
                             sim_mm = q_sim / torch.tensor(to_m3s[stations])
-                            carried = sum(m_ for k_, m_ in enumerate(sums) if k_ != si)
+                            carried = sum(m_ for k_, m_ in enumerate(sums) if k_ != si) if len(sums) > 1 else None
                             terms["vidange"], _, terms["plage"] = tg.recession_term(sim_mm, lowt[a_ - i_train:z_ - i_train, stations], hight[a_ - i_train:z_ - i_train, stations], taut[:, stations], fit, band=log_band, carried=carried)
                             full = torch.zeros(z_ - a_, len(D["ids"]), dtype=torch.float64)
                             full[:, stations] = sim_mm
@@ -161,9 +176,9 @@ def main():
                         n_windows += 1
                     print(f"  lot de {b.n} tronçons : {time.time() - t0:.0f} s depuis le début de la combinaison", flush=True)
                     del b
-                name = f"{run.name}-vitesse-{f:g}-passes-{passes}"
+                name = f"{run.name}-vitesse-{f:g}-passes-{passes}-fenetre-{window_days}" + (f"-sensibilite-{step:g}" if step > 0 else "")
                 np.savez_compressed(out / f"gradient-{name}.npz", grad=grad, slope=slope, position=position, station_ids=np.array(D["ids"]), station_idx=st["station_idx"])
-                row = dict(course=run.name, facteur=f, passes=passes, fenetres=n_windows, gradient_valeur_commune=float(grad.sum()), part_troncons_vers_rapide=float(np.mean(grad[np.isfinite(position)] < 0)), secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, **{k: v / n_windows for k, v in terms_sum.items()})
+                row = dict(course=run.name, facteur=f, passes=passes, jours_par_fenetre=window_days, pas_sensibilite=step, fenetres=n_windows, gradient_valeur_commune=float(grad.sum()), part_troncons_vers_rapide=float(np.mean(grad[np.isfinite(position)] < 0)), secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, **{k: v / n_windows for k, v in terms_sum.items()})
                 rows.append(row)
                 pd.DataFrame(rows).to_csv(out / "resume.csv", index=False)
                 print(" | ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in row.items()), flush=True)
