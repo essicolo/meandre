@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 642 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 643 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -644,3 +644,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R699 | 2026-12-14 | ÉTABLI | nappe | La vitesse de vidange de la nappe du modèle de graphe est piégée à sa borne lente par trois causes cumulées
 - R700 | 2026-12-14 | ÉTABLI | évaporation | Parti du creux rapide (vitesse commune de la nappe × 300), le modèle de graphe livré affiné deux époques fait mieux que le même affinage parti du creux lent,...
 - R701 | 2026-12-14 | ÉTABLI | nappe | Dans le modèle de graphe, la poussée de l'entraînement vers une nappe lente vient de deux coupures de l'état de poids comparables (entre fenêtres d'un an, et...
+- R702 | 2026-12-14 | ÉTABLI | nappe | Avec la sensibilité transportée, l'entraînement du modèle de graphe depuis zéro ne glisse plus vers une nappe lente
