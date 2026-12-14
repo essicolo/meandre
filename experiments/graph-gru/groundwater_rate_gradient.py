@@ -1,0 +1,174 @@
+"""Sonde de gradient : dans quel sens la perte d'entraînement pousse-t-elle la vitesse de vidange de la nappe, tronçon par tronçon, sans entraîner ?
+
+La vitesse de chaque tronçon est multipliée par `facteur · exp(l)`, où `l` est un vecteur nul par tronçon qui porte le gradient. Pour chaque course, facteur et nombre de passes de mise en régime de la recette : mise en régime sur l'année de départ, passe sans gradient de `train_start` à `train_end` (états au début de chaque fenêtre, sommes des récessions de chaque fenêtre), puis, sur les fenêtres déclarées, la perte d'entraînement de `train_graph.py` (mêmes termes, mêmes poids, temps de vidange sur toute la série par les sommes des autres fenêtres) et son gradient. dL/dl > 0 : accélérer la nappe du tronçon augmente la perte, l'optimiseur la ralentit. La somme de dL/dl sur tous les tronçons est le gradient de la valeur commune `log_groundwater_rate`, paramètre libre ; le gradient de l'écart propre au tronçon passe en plus par la tangente hyperbolique, dont la pente (1 − tanh²) est écrite. Écrit `gradient-<course>-vitesse-<f>-passes-<p>.npz` (par tronçon : gradient, pente de la tangente, position) et `resume.csv` (perte par terme, gradient de la valeur commune, par combinaison).
+
+    python experiments/graph-gru/groundwater_rate_gradient.py recette.toml dossier_de_sortie
+"""
+import json
+import math
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import polars as pl
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import train_graph as tg  # noqa: E402
+
+TERM_WEIGHT = {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band"}
+
+
+def main():
+    rc = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["probe"]
+    out = Path(sys.argv[2])
+    out.mkdir(parents=True, exist_ok=True)
+    root = Path(rc["data_root"])
+    dev = torch.device(rc["device"])
+    rows = []
+    for run in map(Path, rc["runs"]):
+        cfg = tomllib.loads((run / "config.toml").read_text(encoding="utf-8"))
+        cfg["data"].update(root=str(root), auxiliary=str(root / "auxiliaires"), recession_targets=str(root / "cibles-rivieres.csv"), bench_folds=str(root / "bench-folds"))
+        cfg["_groundwater_exponent"] = 1.0 / (2.0 - float(pl.read_csv(root / "cibles-rivieres.csv")["b"].median()))
+        D = tg.load(cfg, "all")
+        D["static_raw"] = np.load(root / "static.npy")
+        D["static_raw_names"] = [d["name"] for d in json.loads((root / "static_names.json").read_text(encoding="utf-8"))]
+        D["withdrawals"] = dict(np.load(root / "withdrawals.npz"))
+        p = cfg["period"]
+        dates = D["days"]
+        i_train = int(np.searchsorted(D["dates"], np.datetime64(p["train_start"])))
+        i_train_end = int(np.searchsorted(D["dates"], np.datetime64(p["train_end"]), side="right"))
+        i_score = int(np.searchsorted(D["dates"], np.datetime64(p["score_start"])))
+        end = D["end"]
+        raw = np.concatenate([D["forcing"][i_train:i_train_end:7], D["etp"][i_train:i_train_end:7, :, None]], -1)
+        norm = (torch.tensor(raw.reshape(-1, raw.shape[-1]).mean(0), dtype=torch.float32), torch.tensor(raw.reshape(-1, raw.shape[-1]).std(0) + 1e-6, dtype=torch.float32))
+        del raw
+        # cibles, comme main() de train_graph.py
+        st = D["st"]
+        q_obs = st["q_obs"][:end].astype(np.float64)
+        to_m3s = D["g"]["area_km2_physical"][st["station_idx"]] / 86.4
+        q_mm = q_obs / to_m3s
+        p_basin = tg.basin_precip(D)
+        months = dates[:end].month.to_numpy()
+        tr = slice(i_train, i_train_end)
+        low, high, tau = tg.recession_masks(q_mm[tr], p_basin[tr], months[tr], cfg["recession"])
+        storms = tg.storm_targets({"dates": D["dates"][:end], "apport": p_basin, "q_obs": q_obs}, np.arange(i_train, i_train_end), to_m3s, D["ids"])
+        snow_obs, snow_nodes = tg.neisim_targets(cfg, D)
+        w = cfg["loss"]
+        log_band = math.log(w["band"])
+        thresholds = []
+        for s in range(len(D["ids"])):
+            qq = q_obs[i_train:i_train_end, s]
+            qq = qq[np.isfinite(qq)]
+            thresholds.append(float(np.quantile(qq, w["peak_quantile"])) if qq.size > w["min_valid_days"] else float("inf"))
+        thresholds = torch.tensor(thresholds, dtype=torch.float64)
+        fit_all = torch.tensor(~D["held"]) & torch.isfinite(thresholds)
+        doy = torch.tensor(dates[:end].dayofyear.to_numpy())
+        winter = torch.tensor(np.isin(months, w["snow_months"]))
+        q_obs_t = torch.tensor(q_obs)
+        lowt, hight, taut = torch.tensor(low), torch.tensor(high), torch.tensor(tau)
+        window_days = cfg["training"]["window_days"]
+        starts = list(range(i_score, i_train_end, window_days))
+        if len(starts) > 1 and i_train_end - starts[-1] < window_days // 2:
+            starts.pop()
+        spans = list(zip(starts, starts[1:] + [i_train_end]))
+        chosen = range(len(spans)) if rc["windows"] == "all" else rc["windows"]
+
+        model = tg.GraphModel(cfg, n_forcing=len(D["forcing_names"]) + 1 + 2, n_static=D["static"].shape[1]).to(dev)
+        loaded = model.load_state_dict(torch.load(run / f"modele-e{rc['epoch']:02d}.pt", map_location=dev), strict=False)
+        assert not loaded.unexpected_keys, loaded.unexpected_keys
+        model.eval()
+        if model.use_basin_codes:
+            model.code_active.copy_(fit_all.to(model.code_active.device))
+            model.code_keep = None
+        c = model.cell.config
+        rate_ref = c.groundwater_baseflow_ref_mm_day / c.groundwater_storage_ref_mm ** c.groundwater_exponent
+        base_laws = model.cell.static_laws
+        scale = {"factor": 1.0, "log": None}
+
+        def scaled_laws(*a, **k):  # vitesse multipliée par facteur · exp(l), l nul qui porte le gradient
+            laws = base_laws(*a, **k)
+            laws.groundwater_rate = laws.groundwater_rate * scale["factor"] * torch.exp(scale["log"])
+            return laws
+        model.cell.static_laws = scaled_laws
+        n_all = D["g"]["topo_order"].shape[0]
+        batches = tg.make_batches(D, cfg["training"]["max_batch_nodes"], np.random.default_rng(cfg["training"]["seed"]), train_only=True)
+        for f in rc["rate_factors"]:
+            for passes in rc["spinup_passes"]:
+                t0 = time.time()
+                scale["factor"] = f
+                grad = np.zeros(n_all)
+                slope = np.full(n_all, np.nan)
+                position = np.full(n_all, np.nan)
+                terms_sum, n_windows = {}, 0
+                for group_ids in batches:
+                    b = tg.Batch(cfg, D, group_ids, dev, norm)
+                    scale["log"] = torch.zeros(b.n, device=dev)
+                    with torch.no_grad():
+                        laws = base_laws(b.static, model.reach_code(b.code_distance) if model.use_basin_codes else None)
+                        th = (torch.log(laws.groundwater_rate / rate_ref) - model.cell.log_groundwater_rate) / c.groundwater_rate_log_range
+                        position[b.global_nodes] = th.cpu().numpy()
+                        slope[b.global_nodes] = (1.0 - th ** 2).cpu().numpy()
+                    snow_sel = np.flatnonzero(np.isin(b.global_nodes, snow_nodes))
+                    snow_cols = np.searchsorted(snow_nodes, b.global_nodes[snow_sel]) if snow_sel.size else np.array([], int)
+                    keep_snow = torch.tensor(snow_sel, device=dev) if snow_sel.size else None
+                    stations = b.stations
+                    fit = fit_all[stations]
+                    # passe sans gradient : état au début de chaque fenêtre, sommes des récessions de chaque fenêtre
+                    state = tg.spinup(model, b, i_train, passes)
+                    with torch.no_grad():
+                        _, _, state, _ = tg.simulate(model, b, i_train, i_score, state=state, grad=False)
+                        states, sums = [], []
+                        for a_, z_ in spans:
+                            states.append(tuple(s_.detach() for s_ in state))
+                            q_sim, _, state, _ = tg.simulate(model, b, a_, z_, state=state, grad=False)
+                            ws = []
+                            tg.recession_term(q_sim.double().cpu() / torch.tensor(to_m3s[stations]), lowt[a_ - i_train:z_ - i_train, stations], hight[a_ - i_train:z_ - i_train, stations], taut[:, stations], fit, band=log_band, sums=ws)
+                            sums.append(torch.stack(ws))
+                    scale["log"].requires_grad_(True)
+                    for si in chosen:
+                        a_, z_ = spans[si]
+                        q_sim, snow, _, _ = tg.simulate(model, b, a_, z_, state=states[si], keep_snow=keep_snow)
+                        q_sim = q_sim.double().cpu()
+                        terms = {}
+                        s0 = max(i_score, a_)
+                        if bool(fit.any()):
+                            terms["debit"] = tg.training_loss(q_obs_t[s0:z_][:, stations][:, fit], q_sim[s0 - a_:][:, fit], doy[s0:z_], thresholds[stations][fit])
+                            sim_mm = q_sim / torch.tensor(to_m3s[stations])
+                            carried = sum(m_ for k_, m_ in enumerate(sums) if k_ != si)
+                            terms["vidange"], _, terms["plage"] = tg.recession_term(sim_mm, lowt[a_ - i_train:z_ - i_train, stations], hight[a_ - i_train:z_ - i_train, stations], taut[:, stations], fit, band=log_band, carried=carried)
+                            full = torch.zeros(z_ - a_, len(D["ids"]), dtype=torch.float64)
+                            full[:, stations] = sim_mm
+                            fit_full = torch.zeros(len(D["ids"]), dtype=torch.bool)
+                            fit_full[stations] = fit
+                            st_terms = tg.storm_term(full, tg.storms_in(storms, a_ - i_train, z_ - i_train), fit_full, band=log_band)
+                            terms["orages"] = st_terms["sig_orages"] if torch.isfinite(st_terms["sig_orages"]) else q_sim.new_tensor(0.0)
+                            if torch.isfinite(st_terms["orages_hors_bande"]):
+                                terms["plage"] = terms["plage"] + st_terms["orages_hors_bande"]
+                        if snow_sel.size:
+                            obs = torch.tensor(snow_obs[a_:z_][:, snow_cols], device=dev)
+                            ok = torch.isfinite(obs) & winter[a_:z_].to(dev)[:, None]
+                            terms["neige"] = torch.where(ok, (snow - torch.nan_to_num(obs)).abs(), 0.0).sum() / torch.clamp(torch.where(ok, obs, 0.0).sum(), min=1.0)
+                        loss = sum(w["w_" + TERM_WEIGHT[k]] * v.to(dev) for k, v in terms.items())
+                        g_, = torch.autograd.grad(loss, scale["log"])
+                        grad[b.global_nodes] += g_.cpu().numpy()
+                        for k, v in terms.items():
+                            terms_sum[k] = terms_sum.get(k, 0.0) + float(v.detach())
+                        terms_sum["perte"] = terms_sum.get("perte", 0.0) + float(loss.detach())
+                        n_windows += 1
+                    print(f"  lot de {b.n} tronçons : {time.time() - t0:.0f} s depuis le début de la combinaison", flush=True)
+                    del b
+                name = f"{run.name}-vitesse-{f:g}-passes-{passes}"
+                np.savez_compressed(out / f"gradient-{name}.npz", grad=grad, slope=slope, position=position, station_ids=np.array(D["ids"]), station_idx=st["station_idx"])
+                row = dict(course=run.name, facteur=f, passes=passes, fenetres=n_windows, gradient_valeur_commune=float(grad.sum()), part_troncons_vers_rapide=float(np.mean(grad[np.isfinite(position)] < 0)), secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, **{k: v / n_windows for k, v in terms_sum.items()})
+                rows.append(row)
+                pd.DataFrame(rows).to_csv(out / "resume.csv", index=False)
+                print(" | ".join(f"{k} {v:.4g}" if isinstance(v, float) else f"{k} {v}" for k, v in row.items()), flush=True)
+        model.cell.static_laws = base_laws
+
+
+if __name__ == "__main__":
+    main()
