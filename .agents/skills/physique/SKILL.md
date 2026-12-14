@@ -38,6 +38,7 @@ Exemples du 2026-11-25, à ne pas refaire. Un essai sur la sénescence des cultu
 ## Ce qui est interdit
 
 - Entraîner pour découvrir l'effet d'une pièce. Un entraînement ne sert qu'à la dernière question, une fois toutes les pièces passées par leur banc : l'optimiseur atteint-il ce que la physique réparée permet. Écrire d'abord, en une phrase, ce qu'aucun test rapide ne dit.
+- Lancer un long test dont on ne connaît pas assez bien l'issue. Règle d'Essi (2026-12-14) : privilégier des tests rapides et distribués, plusieurs petits tests en parallèle plutôt qu'un seul long. Même « l'optimiseur quitte-t-il cette borne » se pose d'abord à une sonde de gradient sur le point de reprise, puis à un affinage lu après une ou deux époques. Le crochet `.agents/hooks/garde_long.py` refuse tout entraînement de plus de deux époques et tout ensemble tant qu'Essi n'a pas choisi « Lancer le calcul long » dans une question AskUserQuestion ; une autonomie accordée n'est pas cette approbation (AGENTS.md, principe premier).
 - Juger une pièce sur la perte seule, ou conclure d'un effet à poids figés qu'une pièce est fausse : un modèle co-adapté à l'ancienne loi perd d'abord à toute loi nouvelle. Le jugement physique de l'étape 5 tranche, pas l'écart de perte.
 - Laisser un paramètre appris compenser une loi fausse. Un paramètre doit avoir un sens mesurable et des bornes tirées de la littérature ou des données ; s'il n'en a pas, le dire.
 - Calibrer une constante par territoire. Chercher la cause physique.
