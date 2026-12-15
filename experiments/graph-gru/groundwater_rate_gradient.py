@@ -1,6 +1,6 @@
 """Sonde de gradient : dans quel sens la perte d'entraînement pousse-t-elle la vitesse de vidange de la nappe, tronçon par tronçon, sans entraîner ?
 
-La vitesse de chaque tronçon est multipliée par `facteur · exp(l)`, où `l` est un vecteur nul par tronçon qui porte le gradient. Pour chaque course, facteur et nombre de passes de mise en régime de la recette : mise en régime sur l'année de départ, passe sans gradient de `train_start` à `train_end` (états au début de chaque fenêtre, sommes des récessions de chaque fenêtre), puis, sur les fenêtres déclarées, la perte d'entraînement de `train_graph.py` (mêmes termes, mêmes poids, temps de vidange sur toute la série par les sommes des autres fenêtres) et son gradient. dL/dl > 0 : accélérer la nappe du tronçon augmente la perte, l'optimiseur la ralentit. La somme de dL/dl sur tous les tronçons est le gradient de la valeur commune `log_groundwater_rate`, paramètre libre ; le gradient de l'écart propre au tronçon passe en plus par la tangente hyperbolique, dont la pente (1 − tanh²) est écrite. `window_days` de la recette remplace celui de la configuration ; 0 donne le gradient sur toute la période 2001-2018 d'un seul tenant, sans coupure de l'état, qui voit l'effet de la vitesse sur le stock hérité des années précédentes. Avec `gate_bias`, la porte de prise d'évaporation dans la nappe (`groundwater_et_gate`) est ajoutée au modèle chargé, de poids nuls et de ce biais, plus un logit nul par tronçon qui porte un second gradient : dL/dg > 0, ouvrir la porte du tronçon augmente la perte, l'optimiseur la fermerait ; la somme sur les tronçons est le gradient du biais commun. Avec `gate_by_month`, le logit est propre au tronçon et au mois du calendrier (douze valeurs), pour lire en quelle saison ouvrir la porte réduirait la perte ; le mois de chaque jour se déduit du décalage de la tranche de forçage que reçoit la cellule, si bien que le recalcul des points de contrôle au retour du gradient retrouve les mêmes mois. Écrit `gradient-<course>-vitesse-<f>-passes-<p>-fenetre-<jours>.npz` (par tronçon : gradient, pente de la tangente, position, et gradient de la porte si posée) et `resume.csv` (perte par terme, gradient de la valeur commune, par combinaison).
+La vitesse de chaque tronçon est multipliée par `facteur · exp(l)`, où `l` est un vecteur nul par tronçon qui porte le gradient. Pour chaque course, facteur et nombre de passes de mise en régime de la recette : mise en régime sur l'année de départ, passe sans gradient de `train_start` à `train_end` (états au début de chaque fenêtre, sommes des récessions de chaque fenêtre), puis, sur les fenêtres déclarées, la perte d'entraînement de `train_graph.py` (mêmes termes, mêmes poids, temps de vidange sur toute la série par les sommes des autres fenêtres) et son gradient. dL/dl > 0 : accélérer la nappe du tronçon augmente la perte, l'optimiseur la ralentit. La somme de dL/dl sur tous les tronçons est le gradient de la valeur commune `log_groundwater_rate`, paramètre libre ; le gradient de l'écart propre au tronçon passe en plus par la tangente hyperbolique, dont la pente (1 − tanh²) est écrite. `window_days` de la recette remplace celui de la configuration ; avec `continuous`, la perte est découpée en ces fenêtres mais l'état n'est jamais coupé : une seule simulation avec gradient depuis la sortie de la mise en régime, gradient exact de l'objectif d'entraînement, référence pour juger la sensibilité transportée ; 0 donne le gradient sur toute la période 2001-2018 d'un seul tenant, sans coupure de l'état, qui voit l'effet de la vitesse sur le stock hérité des années précédentes. Avec `gate_bias`, la porte de prise d'évaporation dans la nappe (`groundwater_et_gate`) est ajoutée au modèle chargé, de poids nuls et de ce biais, plus un logit nul par tronçon qui porte un second gradient : dL/dg > 0, ouvrir la porte du tronçon augmente la perte, l'optimiseur la fermerait ; la somme sur les tronçons est le gradient du biais commun. Avec `gate_by_month`, le logit est propre au tronçon et au mois du calendrier (douze valeurs), pour lire en quelle saison ouvrir la porte réduirait la perte ; le mois de chaque jour se déduit du décalage de la tranche de forçage que reçoit la cellule, si bien que le recalcul des points de contrôle au retour du gradient retrouve les mêmes mois. Écrit `gradient-<course>-vitesse-<f>-passes-<p>-fenetre-<jours>.npz` (par tronçon : gradient, pente de la tangente, position, et gradient de la porte si posée) et `resume.csv` (perte par terme, gradient de la valeur commune, par combinaison).
 
     python experiments/graph-gru/groundwater_rate_gradient.py recette.toml dossier_de_sortie
 """
@@ -80,6 +80,7 @@ def main():
         else:
             spans = [(i_train, i_train_end)]
         chosen = range(len(spans)) if rc["windows"] == "all" else rc["windows"]
+        continuous = bool(rc.get("continuous", False)) and window_days > 0  # vrai : perte découpée en fenêtres, mais état jamais coupé (gradient exact de l'objectif d'entraînement)
         step = rc.get("rate_sensitivity_step", 0.0)  # > 0 : sensibilité de l'état à la vitesse transportée d'une fenêtre à l'autre, comme `rate_sensitivity_step` de l'entraînement
 
         model = tg.GraphModel(cfg, n_forcing=len(D["forcing_names"]) + 1 + 2, n_static=D["static"].shape[1]).to(dev)
@@ -161,6 +162,7 @@ def main():
                         state, sensitivity = tg.spinup_sensitivity(model, b, i_train, passes, step)
                     else:
                         state, sensitivity = tg.spinup(model, b, i_train, passes), None
+                    spin_state, spin_sens = state, sensitivity
                     with torch.no_grad():
                         if window_days > 0:
                             start_state = state
@@ -183,9 +185,7 @@ def main():
                     if "gate_bias" in rc:
                         gate["logit"].requires_grad_(True)
                         leaves.append(gate["logit"])
-                    for si in chosen:
-                        a_, z_ = spans[si]
-                        q_sim, snow, _, _ = tg.simulate(model, b, a_, z_, state=states[si], keep_snow=keep_snow, start_sensitivity=senses[si])
+                    def window_loss(q_sim, snow, a_, z_, si):  # perte d'entraînement de la fenêtre si, comme train_graph.py
                         q_sim = q_sim.double().cpu()
                         terms = {}
                         s0 = max(i_score, a_)
@@ -206,7 +206,22 @@ def main():
                             obs = torch.tensor(snow_obs[a_:z_][:, snow_cols], device=dev)
                             ok = torch.isfinite(obs) & winter[a_:z_].to(dev)[:, None]
                             terms["neige"] = torch.where(ok, (snow - torch.nan_to_num(obs)).abs(), 0.0).sum() / torch.clamp(torch.where(ok, obs, 0.0).sum(), min=1.0)
-                        loss = sum(w["w_" + TERM_WEIGHT[k]] * v.to(dev) for k, v in terms.items())
+                        return sum(w["w_" + TERM_WEIGHT[k]] * v.to(dev) for k, v in terms.items()), terms
+
+                    if continuous:  # une seule simulation avec gradient depuis la sortie de la mise en régime, perte découpée en fenêtres : gradient exact de l'objectif par fenêtres, sans coupure de l'état
+                        q_all, snow_all, _, _ = tg.simulate(model, b, i_train, i_train_end, state=spin_state, keep_snow=keep_snow, start_sensitivity=spin_sens)
+                        parts = [window_loss(q_all[a_ - i_train:z_ - i_train], snow_all[a_ - i_train:z_ - i_train], a_, z_, si) for si, (a_, z_) in enumerate(spans) if si in chosen]
+                        work = [(sum(l_ for l_, _ in parts), {k: sum(tt[k] for _, tt in parts if k in tt) for k in set().union(*(tt.keys() for _, tt in parts))}, len(parts))]
+                    else:
+                        work = None
+                    for si in ([None] if continuous else chosen):
+                        if continuous:
+                            loss, terms, count = work[0]
+                        else:
+                            a_, z_ = spans[si]
+                            q_sim, snow, _, _ = tg.simulate(model, b, a_, z_, state=states[si], keep_snow=keep_snow, start_sensitivity=senses[si])
+                            loss, terms = window_loss(q_sim, snow, a_, z_, si)
+                            count = 1
                         g_ = torch.autograd.grad(loss, leaves)
                         grad[b.global_nodes] += g_[0].cpu().numpy()
                         if len(g_) > 1:
@@ -214,10 +229,10 @@ def main():
                         for k, v in terms.items():
                             terms_sum[k] = terms_sum.get(k, 0.0) + float(v.detach())
                         terms_sum["perte"] = terms_sum.get("perte", 0.0) + float(loss.detach())
-                        n_windows += 1
+                        n_windows += count
                     print(f"  lot de {b.n} tronçons : {time.time() - t0:.0f} s depuis le début de la combinaison", flush=True)
                     del b
-                name = f"{run.name}-vitesse-{f:g}-passes-{passes}-fenetre-{window_days}" + (f"-sensibilite-{step:g}" if step > 0 else "") + (f"-porte-{rc['gate_bias']:g}" if "gate_bias" in rc else "") + ("-mois" if by_month else "")
+                name = f"{run.name}-vitesse-{f:g}-passes-{passes}-fenetre-{window_days}" + (f"-sensibilite-{step:g}" if step > 0 else "") + (f"-porte-{rc['gate_bias']:g}" if "gate_bias" in rc else "") + ("-mois" if by_month else "") + ("-continu" if continuous else "")
                 extra = (dict(grad_gate=grad_gate.sum(1), grad_gate_month=grad_gate) if by_month else dict(grad_gate=grad_gate)) if "gate_bias" in rc else {}
                 np.savez_compressed(out / f"gradient-{name}.npz", grad=grad, slope=slope, position=position, station_ids=np.array(D["ids"]), station_idx=st["station_idx"], **extra)
                 gate_cols = dict(gradient_porte=float(grad_gate.sum()), part_troncons_porte_ouverte=float(np.mean(grad_gate.reshape(n_all, -1).sum(1)[np.isfinite(position)] < 0)), **({f"gradient_porte_mois_{m + 1}": float(grad_gate[:, m].sum()) for m in range(12)} if by_month else {})) if "gate_bias" in rc else {}
