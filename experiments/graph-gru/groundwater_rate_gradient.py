@@ -1,6 +1,6 @@
 """Sonde de gradient : dans quel sens la perte d'entraînement pousse-t-elle la vitesse de vidange de la nappe, tronçon par tronçon, sans entraîner ?
 
-La vitesse de chaque tronçon est multipliée par `facteur · exp(l)`, où `l` est un vecteur nul par tronçon qui porte le gradient. Pour chaque course, facteur et nombre de passes de mise en régime de la recette : mise en régime sur l'année de départ, passe sans gradient de `train_start` à `train_end` (états au début de chaque fenêtre, sommes des récessions de chaque fenêtre), puis, sur les fenêtres déclarées, la perte d'entraînement de `train_graph.py` (mêmes termes, mêmes poids, temps de vidange sur toute la série par les sommes des autres fenêtres) et son gradient. dL/dl > 0 : accélérer la nappe du tronçon augmente la perte, l'optimiseur la ralentit. La somme de dL/dl sur tous les tronçons est le gradient de la valeur commune `log_groundwater_rate`, paramètre libre ; le gradient de l'écart propre au tronçon passe en plus par la tangente hyperbolique, dont la pente (1 − tanh²) est écrite. `window_days` de la recette remplace celui de la configuration ; 0 donne le gradient sur toute la période 2001-2018 d'un seul tenant, sans coupure de l'état, qui voit l'effet de la vitesse sur le stock hérité des années précédentes. Avec `gate_bias`, la porte de prise d'évaporation dans la nappe (`groundwater_et_gate`) est ajoutée au modèle chargé, de poids nuls et de ce biais, plus un logit nul par tronçon qui porte un second gradient : dL/dg > 0, ouvrir la porte du tronçon augmente la perte, l'optimiseur la fermerait ; la somme sur les tronçons est le gradient du biais commun. Écrit `gradient-<course>-vitesse-<f>-passes-<p>-fenetre-<jours>.npz` (par tronçon : gradient, pente de la tangente, position, et gradient de la porte si posée) et `resume.csv` (perte par terme, gradient de la valeur commune, par combinaison).
+La vitesse de chaque tronçon est multipliée par `facteur · exp(l)`, où `l` est un vecteur nul par tronçon qui porte le gradient. Pour chaque course, facteur et nombre de passes de mise en régime de la recette : mise en régime sur l'année de départ, passe sans gradient de `train_start` à `train_end` (états au début de chaque fenêtre, sommes des récessions de chaque fenêtre), puis, sur les fenêtres déclarées, la perte d'entraînement de `train_graph.py` (mêmes termes, mêmes poids, temps de vidange sur toute la série par les sommes des autres fenêtres) et son gradient. dL/dl > 0 : accélérer la nappe du tronçon augmente la perte, l'optimiseur la ralentit. La somme de dL/dl sur tous les tronçons est le gradient de la valeur commune `log_groundwater_rate`, paramètre libre ; le gradient de l'écart propre au tronçon passe en plus par la tangente hyperbolique, dont la pente (1 − tanh²) est écrite. `window_days` de la recette remplace celui de la configuration ; 0 donne le gradient sur toute la période 2001-2018 d'un seul tenant, sans coupure de l'état, qui voit l'effet de la vitesse sur le stock hérité des années précédentes. Avec `gate_bias`, la porte de prise d'évaporation dans la nappe (`groundwater_et_gate`) est ajoutée au modèle chargé, de poids nuls et de ce biais, plus un logit nul par tronçon qui porte un second gradient : dL/dg > 0, ouvrir la porte du tronçon augmente la perte, l'optimiseur la fermerait ; la somme sur les tronçons est le gradient du biais commun. Avec `gate_by_month`, le logit est propre au tronçon et au mois du calendrier (douze valeurs), pour lire en quelle saison ouvrir la porte réduirait la perte ; le mois de chaque jour se déduit du décalage de la tranche de forçage que reçoit la cellule, si bien que le recalcul des points de contrôle au retour du gradient retrouve les mêmes mois. Écrit `gradient-<course>-vitesse-<f>-passes-<p>-fenetre-<jours>.npz` (par tronçon : gradient, pente de la tangente, position, et gradient de la porte si posée) et `resume.csv` (perte par terme, gradient de la valeur commune, par combinaison).
 
     python experiments/graph-gru/groundwater_rate_gradient.py recette.toml dossier_de_sortie
 """
@@ -86,7 +86,9 @@ def main():
         loaded = model.load_state_dict(torch.load(run / f"modele-e{rc['epoch']:02d}.pt", map_location=dev), strict=False)
         assert not loaded.unexpected_keys, loaded.unexpected_keys
         model.eval()
-        gate = {"logit": None}
+        gate = {"logit": None, "day": 0, "precip": None}
+        by_month = bool(rc.get("gate_by_month", False))
+        month_of_day = torch.tensor(D["days"].month.to_numpy() - 1, device=dev)
         if "gate_bias" in rc:  # porte ajoutée : sortie de plus de la GRU, poids nuls, biais déclaré, plus un logit par tronçon qui porte le gradient
             head = model.cell.gate_head
             gated = torch.nn.Linear(head.in_features, head.out_features + 1).to(dev)
@@ -99,8 +101,19 @@ def main():
             class GateWithLogit(torch.nn.Module):
                 def forward(self, hidden):
                     g = gated(hidden)
-                    return torch.cat([g[:, :-1], g[:, -1:] + gate["logit"][:, None]], dim=1)
+                    if by_month:
+                        extra = gate["logit"][:, month_of_day[gate["day"]]]
+                        gate["day"] += 1
+                    else:
+                        extra = gate["logit"]
+                    return torch.cat([g[:, :-1], g[:, -1:] + extra[:, None]], dim=1)
             model.cell.gate_head = GateWithLogit()
+            base_run = model.cell.run
+
+            def dated_run(stores, precip, *a, **k):  # premier jour de la tranche, lu dans le décalage de la vue du forçage du lot
+                gate["day"] = (precip.storage_offset() - gate["precip"].storage_offset()) // gate["precip"].stride(0)
+                return base_run(stores, precip, *a, **k)
+            model.cell.run = dated_run
             model.cell.config = dataclasses.replace(model.cell.config, groundwater_et_gate=True)
         if model.use_basin_codes:
             model.code_active.copy_(fit_all.to(model.code_active.device))
@@ -122,7 +135,7 @@ def main():
                 t0 = time.time()
                 scale["factor"] = f
                 grad = np.zeros(n_all)
-                grad_gate = np.zeros(n_all)
+                grad_gate = np.zeros((n_all, 12) if by_month else n_all)
                 slope = np.full(n_all, np.nan)
                 position = np.full(n_all, np.nan)
                 terms_sum, n_windows = {}, 0
@@ -130,7 +143,8 @@ def main():
                     b = tg.Batch(cfg, D, group_ids, dev, norm)
                     scale["log"] = torch.zeros(b.n, device=dev)
                     if "gate_bias" in rc:
-                        gate["logit"] = torch.zeros(b.n, device=dev)
+                        gate["logit"] = torch.zeros((b.n, 12) if by_month else b.n, device=dev)
+                        gate["precip"] = b.precip
                     with torch.no_grad():
                         laws = base_laws(b.static, model.reach_code(b.code_distance) if model.use_basin_codes else None)
                         th = (torch.log(laws.groundwater_rate / rate_ref) - model.cell.log_groundwater_rate) / c.groundwater_rate_log_range
@@ -202,10 +216,10 @@ def main():
                         n_windows += 1
                     print(f"  lot de {b.n} tronçons : {time.time() - t0:.0f} s depuis le début de la combinaison", flush=True)
                     del b
-                name = f"{run.name}-vitesse-{f:g}-passes-{passes}-fenetre-{window_days}" + (f"-sensibilite-{step:g}" if step > 0 else "") + (f"-porte-{rc['gate_bias']:g}" if "gate_bias" in rc else "")
-                extra = dict(grad_gate=grad_gate) if "gate_bias" in rc else {}
+                name = f"{run.name}-vitesse-{f:g}-passes-{passes}-fenetre-{window_days}" + (f"-sensibilite-{step:g}" if step > 0 else "") + (f"-porte-{rc['gate_bias']:g}" if "gate_bias" in rc else "") + ("-mois" if by_month else "")
+                extra = (dict(grad_gate=grad_gate.sum(1), grad_gate_month=grad_gate) if by_month else dict(grad_gate=grad_gate)) if "gate_bias" in rc else {}
                 np.savez_compressed(out / f"gradient-{name}.npz", grad=grad, slope=slope, position=position, station_ids=np.array(D["ids"]), station_idx=st["station_idx"], **extra)
-                gate_cols = dict(gradient_porte=float(grad_gate.sum()), part_troncons_porte_ouverte=float(np.mean(grad_gate[np.isfinite(position)] < 0))) if "gate_bias" in rc else {}
+                gate_cols = dict(gradient_porte=float(grad_gate.sum()), part_troncons_porte_ouverte=float(np.mean(grad_gate.reshape(n_all, -1).sum(1)[np.isfinite(position)] < 0)), **({f"gradient_porte_mois_{m + 1}": float(grad_gate[:, m].sum()) for m in range(12)} if by_month else {})) if "gate_bias" in rc else {}
                 row = dict(course=run.name, facteur=f, passes=passes, jours_par_fenetre=window_days, pas_sensibilite=step, fenetres=n_windows, gradient_valeur_commune=float(grad.sum()), part_troncons_vers_rapide=float(np.mean(grad[np.isfinite(position)] < 0)), **gate_cols, secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, **{k: v / n_windows for k, v in terms_sum.items()})
                 rows.append(row)
                 pd.DataFrame(rows).to_csv(out / "resume.csv", index=False)
