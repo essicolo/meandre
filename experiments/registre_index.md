@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 644 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 645 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -646,3 +646,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R701 | 2026-12-14 | ÉTABLI | nappe | Dans le modèle de graphe, la poussée de l'entraînement vers une nappe lente vient de deux coupures de l'état de poids comparables (entre fenêtres d'un an, et...
 - R702 | 2026-12-14 | ÉTABLI | nappe | Avec la sensibilité transportée, l'entraînement du modèle de graphe depuis zéro ne glisse plus vers une nappe lente
 - R703 | 2026-12-14 | ÉTABLI | nappe | Dans le modèle de graphe, la sensibilité transportée ne nuit pas à un affinage court parti du creux rapide de la nappe et inverse le sens de la poussée sur l...
+- R704 | 2026-12-14 | OUVERT | nappe | Dans le modèle de graphe avec sensibilité transportée, des fenêtres de deux ans font mieux que des fenêtres d'un an à nombre de pas égal et moins bien à nomb...
