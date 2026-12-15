@@ -90,6 +90,7 @@ def main():
         by_month = bool(rc.get("gate_by_month", False))
         month_of_day = torch.tensor(D["days"].month.to_numpy() - 1, device=dev)
         if "gate_bias" in rc:  # porte ajoutée : sortie de plus de la GRU, poids nuls, biais déclaré, plus un logit par tronçon qui porte le gradient
+            assert not model.cell.config.groundwater_et_gate, "le modèle chargé a déjà la porte : la sortie ajoutée ne serait pas celle que lit la cellule"
             head = model.cell.gate_head
             gated = torch.nn.Linear(head.in_features, head.out_features + 1).to(dev)
             with torch.no_grad():
