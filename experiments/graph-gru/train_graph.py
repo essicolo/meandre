@@ -771,6 +771,20 @@ def main():
                         fit_full[stations] = fit
                         st_terms = storm_term(full, storms_in(storms, a_ - i_train, z_ - i_train), fit_full, band=log_band)
                         terms["orages"] = st_terms["sig_orages"] if torch.isfinite(st_terms["sig_orages"]) else q_sim.new_tensor(0.0)
+                        if w.get("w_regime", 0.0) > 0.0:  # régime mensuel : écart absolu du logarithme du volume simulé sur observé de chaque mois de la fenêtre, jours mesurés ; absent des configurations antérieures
+                            qo_r = q_obs_t[s0:z_][:, stations][:, fit]
+                            qs_r = q_sim[s0 - a_:][:, fit]
+                            mo_r = torch.tensor(months[s0:z_])
+                            gaps = []
+                            for m_ in torch.unique(mo_r):
+                                sel = mo_r == m_
+                                ok_r = torch.isfinite(qo_r[sel])
+                                so_r = torch.where(ok_r, qo_r[sel], 0.0).sum(0)
+                                ss_r = torch.where(ok_r, qs_r[sel], 0.0).sum(0)
+                                use_r = (ok_r.sum(0) >= w["regime_min_days"]) & (so_r > 0)
+                                gaps.append((torch.log(torch.clamp(ss_r[use_r], min=1e-9)) - torch.log(so_r[use_r])).abs())
+                            gaps = torch.cat(gaps)
+                            terms["regime"] = gaps.mean() if gaps.numel() else q_sim.new_tensor(0.0)
                         if torch.isfinite(st_terms["orages_hors_bande"]):
                             terms["plage"] = terms["plage"] + st_terms["orages_hors_bande"]  # cases régionales des orages (classe de pluie et humidité préalable) hors de la plage admise
                     else:
@@ -780,7 +794,7 @@ def main():
                         obs = torch.tensor(snow_obs[a_:z_][:, snow_cols], device=dev)
                         ok = torch.isfinite(obs) & winter[a_:z_].to(dev)[:, None]
                         terms["neige"] = torch.where(ok, (snow - torch.nan_to_num(obs)).abs(), 0.0).sum() / torch.clamp(torch.where(ok, obs, 0.0).sum(), min=1.0)
-                    loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band"}[k]] * v.to(dev) for k, v in terms.items())
+                    loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band", "regime": "regime"}[k]] * v.to(dev) for k, v in terms.items())
                     opt.zero_grad()
                     loss.backward()
                     gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["training"]["clip_grad_norm"]))
