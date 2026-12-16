@@ -297,3 +297,22 @@ def test_groundwater_et_gate_closes_balance_and_answers_dry_summer():
     assert float((low - high).abs().max()) < 1e-12
     low, high = base_flow[True]
     assert bool((high < low).all())
+
+
+def test_extra_rate_range_starts_identical_and_widens_the_bound():
+    """L'extension de la plage du taux de la nappe part d'une tête nulle : mêmes taux au départ, gradient non nul sur la tête, et la borne passe de log 30 à log 30 + l'extension."""
+    torch.manual_seed(5)
+    base = GatedStores(CONFIG)
+    wide = GatedStores(dataclasses.replace(CONFIG, groundwater_rate_extra_log_range=2.0))
+    missing = wide.load_state_dict(base.state_dict(), strict=False).missing_keys
+    assert set(missing) == {"rate_extra_head.weight", "rate_extra_head.bias"}
+    static = torch.randn(NODES, CONFIG.n_static)
+    assert torch.equal(base.static_laws(static).groundwater_rate, wide.static_laws(static).groundwater_rate)
+    wide.static_laws(static).groundwater_rate.log().sum().backward()
+    assert wide.rate_extra_head.weight.grad.abs().sum() > 0
+    with torch.no_grad():
+        wide.rate_extra_head.bias.fill_(50.0)
+        wide.static_head.bias[2] = 50.0
+        rate_ref = CONFIG.groundwater_baseflow_ref_mm_day / CONFIG.groundwater_storage_ref_mm ** CONFIG.groundwater_exponent
+        top = wide.static_laws(static).groundwater_rate / (rate_ref * torch.exp(wide.log_groundwater_rate))
+    assert torch.allclose(top.log(), torch.full((NODES,), math.log(30.0) + 2.0), atol=1e-4)

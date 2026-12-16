@@ -57,6 +57,7 @@ class GatedStoresConfig:
     gru_reads_groundwater: bool = True  # faux : la GRU des cellules de masse ne lit pas le stock de la nappe ; un pompage en nappe ne change alors ni les portes ni les cellules, seulement la nappe et le débit de base
     groundwater_et_gate: bool = False  # vrai (cellules de masse) : la demande d'évaporation non satisfaite par les cellules est prise à la nappe pour une part sigmoïde d'une sortie de plus de la GRU
     groundwater_et_bias: float = 0.0  # biais de départ de cette porte ; −2 : 12 % de la demande non satisfaite au départ
+    groundwater_rate_extra_log_range: float = 0.0  # > 0 : le logarithme du taux de la nappe reçoit en plus un terme par tronçon borné par cette valeur, d'une tête nulle au départ (même modèle au départ, plage élargie à groundwater_rate_log_range + cette valeur)
 
 
 @dataclass
@@ -136,6 +137,10 @@ class GatedStores(nn.Module):
         self.snowfall_slope_raw = nn.Parameter(torch.zeros(()))
         self.melt_slope_raw = nn.Parameter(torch.zeros(()))
         self.log_groundwater_rate = nn.Parameter(torch.zeros(()))
+        if c.groundwater_rate_extra_log_range > 0.0:
+            self.rate_extra_head = nn.Linear(c.latent_dim, 1)
+            nn.init.zeros_(self.rate_extra_head.weight)
+            nn.init.zeros_(self.rate_extra_head.bias)
         self._day = torch.compile(day_step, dynamic=True) if c.compile_step else day_step
 
     def static_laws(self, static: torch.Tensor, code: torch.Tensor | None = None) -> StaticLaws:
@@ -150,7 +155,10 @@ class GatedStores(nn.Module):
         reference = torch.tensor([c.root_capacity_mm, c.hillslope_capacity_mm], dtype=raw.dtype, device=raw.device)
         capacity = reference * torch.exp(c.capacity_log_range * torch.tanh(raw[:, :2]))
         rate_ref = c.groundwater_baseflow_ref_mm_day / c.groundwater_storage_ref_mm ** c.groundwater_exponent
-        rate = rate_ref * torch.exp(self.log_groundwater_rate + c.groundwater_rate_log_range * torch.tanh(raw[:, 2]))
+        log_rate = self.log_groundwater_rate + c.groundwater_rate_log_range * torch.tanh(raw[:, 2])
+        if c.groundwater_rate_extra_log_range > 0.0:
+            log_rate = log_rate + c.groundwater_rate_extra_log_range * torch.tanh(self.rate_extra_head(latent)[:, 0])
+        rate = rate_ref * torch.exp(log_rate)
         weight = nn.functional.softplus(raw[:, 3:3 + j]).view(shape)
         slope = nn.functional.softplus(raw[:, 3 + j:3 + 2 * j]).view(shape)
         knot = raw[:, 3 + 2 * j:3 + 3 * j].view(shape)
