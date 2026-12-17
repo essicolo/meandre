@@ -44,10 +44,10 @@ The loss is the one used for training and selection. It has seven terms, grouped
 | 2022-2024, 126 stations | Median loss | Median KGE | Summer 7-day low flow | Annual maximum flow | Volume |
 |---|---|---|---|---|---|
 | meandre | 0.95 | 0.81 | 0.87 | 0.87 | 0.89 |
-| Hydrotel, mean of the six calibrations | 1.25 | 0.76 | 0.95 | 0.80 | 0.96 |
-| Hydrotel, range of the six calibrations | 1.31 to 1.83 | 0.70 to 0.76 | 0.63 to 1.12 | 0.79 to 0.99 | 0.89 to 1.00 |
+| Hydrotel, discharge averaged over the six calibrations | 1.25 | 0.76 | 0.95 | 0.80 | 0.96 |
+| Hydrotel, each calibration alone (lowest to highest) | 1.31 to 1.83 | 0.70 to 0.76 | 0.63 to 1.12 | 0.79 to 0.99 | 0.89 to 1.00 |
 
-The KGE of meandre per station has an interquartile range of 0.74 to 0.85, and 99 % of the stations are above 0.5. Its loss is lower than that of the mean of the six calibrations at 78 % of the stations. It is unknown whether the Hydrotel calibrations saw 2022-2024.
+The KGE of meandre per station has an interquartile range of 0.74 to 0.85, and 99 % of the stations are above 0.5. Its loss is lower than that of the averaged Hydrotel discharge at 78 % of the stations. Averaging the six discharges cancels part of their errors, so the average scores better than any single calibration. It is unknown whether the Hydrotel calibrations saw 2022-2024.
 
 On 25 stations removed from training, judged on 2019-2021, meandre reaches a median loss of 1.08.
 
