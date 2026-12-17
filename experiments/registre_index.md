@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 654 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 655 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -656,3 +656,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R711 | 2026-12-16 | ÉTABLI | nappe | La borne rapide de la vitesse de la nappe du modèle par tronçon est dimensionnelle
 - R712 | 2026-12-16 | OUVERT | perte | Le modèle de graphe par tronçon manque d'eau de juin à août et en a trop en automne, à volume annuel juste ; localement, autour de la référence, la perte ne ...
 - R713 | 2026-12-16 | OUVERT | perte | Le stock d'eau total du modèle de graphe par tronçon atteint son minimum de juin à août, celui de GRACE en septembre
+- R714 | 2026-12-17 | OUVERT | neige-gel | Une contrainte de forme sur GRACE est presque orthogonale au débit dans le modèle de graphe par tronçon ; en affinage court elle relève juin et déplace la ba...
