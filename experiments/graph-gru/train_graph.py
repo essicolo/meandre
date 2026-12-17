@@ -624,6 +624,9 @@ def main():
     ap.add_argument("--no-initial-validation", action="store_true")  # test de coût : pas de validation du modèle de départ
     args = ap.parse_args()
     cfg = tomllib.loads(Path(args.config).read_text(encoding="utf-8"))
+    if cfg.get("training", {}).get("term_gradient_probe", False):  # la sonde rétropropage plusieurs fois le même graphe : la compilation ne doit pas réutiliser ses tampons
+        import torch._functorch.config
+        torch._functorch.config.donated_buffer = False
     if args.data_root:  # jeu réduit copié sur une autre machine : tout est sous ce dossier
         r_ = Path(args.data_root)
         cfg["data"].update(root=str(r_), auxiliary=str(r_ / "auxiliaires"), recession_targets=str(r_ / "cibles-rivieres.csv"), bench_folds=str(r_ / "bench-folds"))
@@ -795,19 +798,39 @@ def main():
                         ok = torch.isfinite(obs) & winter[a_:z_].to(dev)[:, None]
                         terms["neige"] = torch.where(ok, (snow - torch.nan_to_num(obs)).abs(), 0.0).sum() / torch.clamp(torch.where(ok, obs, 0.0).sum(), min=1.0)
                     loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band", "regime": "regime"}[k]] * v.to(dev) for k, v in terms.items())
+                    probe = {}
+                    probing = cfg["training"].get("term_gradient_probe", False)
+                    if probing:  # sonde : gradient de chaque terme pondéré, norme et cosinus avec celui du débit, sans pas d'optimisation ; absent des configurations antérieures
+                        params = [p_ for p_ in model.parameters() if p_.requires_grad]
+                        vecs = {}
+                        for k, v in terms.items():
+                            wk = w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band", "regime": "regime"}[k]]
+                            if wk == 0.0 or not v.requires_grad:
+                                continue
+                            g_ = torch.autograd.grad(wk * v.to(dev), params, retain_graph=True, allow_unused=True)
+                            vecs[k] = torch.cat([(gi if gi is not None else torch.zeros_like(pi)).flatten() for gi, pi in zip(g_, params)]).double()
+                        total = sum(vecs.values())
+                        for k, g_ in vecs.items():
+                            probe["gnorme_" + k] = float(g_.norm())
+                            if "debit" in vecs and k != "debit":
+                                probe["cos_debit_" + k] = float(torch.dot(g_, vecs["debit"]) / (g_.norm() * vecs["debit"].norm() + 1e-30))
+                            rest = total - g_
+                            probe["cos_reste_" + k] = float(torch.dot(g_, rest) / (g_.norm() * rest.norm() + 1e-30))
                     opt.zero_grad()
                     loss.backward()
                     gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["training"]["clip_grad_norm"]))
                     if not math.isfinite(gnorm):
                         bad = [n_ for n_, p_ in model.named_parameters() if p_.grad is not None and not torch.isfinite(p_.grad).all()]
                         raise SystemExit(f"gradient non fini au lot {bi} de l'époque {epoch} : {bad}")
-                    opt.step()
+                    if not probing:
+                        opt.step()
                     n_batches_done += 1
                     line = dict(epoch=epoch, batch=bi, debut=str(D["dates"][a_])[:10], nodes=b.n, stations=int(fit.sum()), perte=float(loss.detach()), **{k: float(v.detach()) for k, v in terms.items()}, vidange_bas_rapport=tau_ratio[0], vidange_haut_rapport=tau_ratio[1], norme_gradient=gnorm, secondes=time.time() - t0, memoire_go=torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0, etr_mm_an=float(flux[3].mean()) * 365.0, base_mm_an=float(flux[2].mean()) * 365.0)
                     if sensitivity is not None:  # taille de la sensibilité transportée, pour voir tôt si elle enfle d'une fenêtre à l'autre
                         mass = model.cell.config.mass_cells
                         ground, first_hidden = (1, 2 + mass) if mass > 0 else (3, 4)  # rang de la nappe et du premier état caché : [neige, nappe, cellules, caché] avec cellules de masse, [neige, racines, versant, nappe, caché] sans
                         line.update(sensibilite_nappe_max=float(sensitivity[:, ground].abs().max()), sensibilite_cache_max=float(sensitivity[:, first_hidden:].abs().max()) if sensitivity.shape[1] > first_hidden else 0.0)
+                    line.update(probe)
                     for k_ in ("orages_rapport_c0", "orages_rapport_c1", "orages_rapport_c2", "orages_rapport_c3", "orages_rapport_sec", "orages_rapport_humide"):
                         if k_ in st_terms:
                             line[k_] = st_terms[k_]
