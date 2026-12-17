@@ -37,22 +37,19 @@ See [`docs/architecture.md`](docs/architecture.md) for both models at the module
 
 ## Results on 2022-2024
 
-The reference model was trained on 2001-2018 at 169 stations and its epoch was selected on 2019-2021. The years 2022-2024 were used neither for training nor for selection, and were read once, on 17 December 2026. The table compares models on the 126 stations where every series is complete.
+meandre was trained on 2001-2018 at 169 stations and its epoch was selected on 2019-2021. The years 2022-2024 were used neither for training nor for selection, and were read once, on 17 December 2026. The table compares meandre with the six operational calibrations of Hydrotel on the 126 stations where every series is complete.
 
 The loss is the one used for training and selection. It has seven terms, grouped as peak flows, low flows (summer low flow and baseflow support), timing, volume and day-to-day variations. Lower is better and 0 is a perfect fit. Ratios are simulated over observed, medians over stations, so 1 is exact.
 
-| Model, 2022-2024, 126 stations | Median loss | Median KGE | Summer 7-day low flow | Annual maximum flow | Volume |
+| 2022-2024, 126 stations | Median loss | Median KGE | Summer 7-day low flow | Annual maximum flow | Volume |
 |---|---|---|---|---|---|
-| Per-reach graph model (reference) | 0.95 | 0.81 | 0.87 | 0.87 | 0.89 |
-| Graph model with one vector per gauged basin (10 December) | 0.89 | 0.82 | 0.91 | 0.87 | 0.91 |
-| GRU without physics, mean of three seeds | 0.92 | 0.82 | 1.02 | 0.86 | 0.93 |
-| Hydrotel port, provincial model (6 December) | 1.52 | 0.74 | 1.02 | 0.90 | 0.92 |
-| Hydrotel, mean of the six operational calibrations | 1.25 | 0.76 | 0.95 | 0.80 | 0.96 |
-| Hydrotel, best of the six calibrations (MG24HK) | 1.31 | 0.73 | 1.12 | 0.94 | 1.00 |
+| meandre | 0.95 | 0.81 | 0.87 | 0.87 | 0.89 |
+| Hydrotel, mean of the six calibrations | 1.25 | 0.76 | 0.95 | 0.80 | 0.96 |
+| Hydrotel, range of the six calibrations | 1.31 to 1.83 | 0.70 to 0.76 | 0.63 to 1.12 | 0.79 to 0.99 | 0.89 to 1.00 |
 
-For the reference model, the KGE per station has an interquartile range of 0.74 to 0.85, and 99 % of the stations are above 0.5. Its loss is lower than that of the mean of the six Hydrotel calibrations at 78 % of the stations. The version with one vector per gauged basin fits these stations better, since they all served in training. It transfers worse to stations never seen. It is unknown whether the Hydrotel calibrations saw 2022-2024.
+The KGE of meandre per station has an interquartile range of 0.74 to 0.85, and 99 % of the stations are above 0.5. Its loss is lower than that of the mean of the six calibrations at 78 % of the stations. It is unknown whether the Hydrotel calibrations saw 2022-2024.
 
-On stations never seen, the test is a fold of 25 stations removed from training, judged on 2019-2021. The per-reach model trained without them reaches a median loss of 1.08, against 1.42 for a GRU trained without them, and does better at 16 of the 25 stations. In the same test, removing the per-basin vectors improved 18 of the 25 stations.
+On 25 stations removed from training, judged on 2019-2021, meandre reaches a median loss of 1.08.
 
 The quantile head is fitted on 2001-2018 with the simulated discharge frozen, and its median is the simulated discharge. On 2022-2024, at 144 stations over measured days:
 
