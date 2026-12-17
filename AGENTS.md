@@ -26,11 +26,15 @@ Règle d'Essi, répétée des dizaines de fois et ignorée autant (2026-10-02). 
 
 ## What is meandre?
 
-Differentiable end-to-end neural-physics hybrid hydrological model in PyTorch.
-Reimagines Hydrotel (INRS-ETE) as a fully differentiable pipeline:
-**Spatial Encoder (NeRF + z_n latents) -> Hydrotel Column (faithful physics clone) -> Routing (Muskingum-Cunge, operator mode) -> Quantile head -> Loss**
+Differentiable hydrological model of Quebec in PyTorch, vectorised over river reaches (tronçons). The repository holds two models.
 
-All operations are vectorised over n_nodes (river reaches/troncons).
+**Modèle de référence depuis le 2026-12-16 : le graphe par tronçon.** Chaque tronçon porte neige, huit cellules d'eau (LSTM conservatif de Hoedt et al., 2021) et une nappe dS/dt = −c S^n ; une GRU de 16 unités, commune à tous les tronçons, lit le forçage, un vecteur tiré des attributs et le niveau des stocks, et ne rend que des fractions, si bien que le bilan ferme par construction. Routage par temps de parcours avec célérité apprise, lacs, prélèvements et rejets par tronçon. Cellule : `meandre/vertical/gated_stores.py` ; graphe, perte et entraînement : `experiments/graph-gru/train_graph.py` ; recette : `experiments/graph-gru/reference-per-reach-2026-12-16.toml` (point figé et manifeste sous `donnees-meandre/modele-2026-12-16-par-troncon/` sur le poste). Description : `docs/architecture.md`, première section. Sur 2022-2024, lue une fois le 2026-12-17 (registre R743) : perte médiane 0,948 et KGE médian 0,81 sur 126 stations, contre 1,252 et 0,76 pour la moyenne des six calages d'Hydrotel.
+
+- meandre est un modèle PAR TRONÇON (Essi, 2026-12-16) : jamais de vecteur par bassin jaugé (`basin_codes = false`) ni par maille de grille. Les paramètres d'un tronçon viennent de ses attributs et de sa position.
+- Le coût d'une époque est dominé par la boucle séquentielle des jours (lancements de noyaux) : une plus grosse carte n'accélère presque pas une course, seules des courses en parallèle raccourcissent une série d'essais.
+
+**Le portage d'Hydrotel**, modèle provincial jusqu'en décembre 2026, sert encore à éprouver un processus physique à la fois :
+**Spatial Encoder (NeRF + z_n latents) -> Hydrotel Column (faithful physics clone) -> Routing (Muskingum-Cunge, operator mode) -> Quantile head -> Loss**. Les sections « Key architecture decisions » à « Identifiabilité » ci-dessous le décrivent.
 Le GRU temporel, le correcteur résiduel, le bruit d'état, les têtes de bruit sigma, la tête de mélange, la tête de quantiles contextuelle et l'attention de temps de transfert ont été RETIRÉS du paquet le 2026-10-23 (branche `nettoyage`). Aucun modèle en service ne les employait ; leurs clés d'init sont filtrées au chargement (`OBSOLETE_INIT_KEYS`), si bien que les anciens points de reprise se relisent.
 
 ## Language
@@ -66,7 +70,15 @@ Without this, K_sat starts ~50x too high (0.5 vs 0.01 m/day), making convergence
 # Install
 uv sync
 
-# Point d'entrée unique : la recette TOML définit le modèle, le lancement ne pose que le
+# Modèle de graphe par tronçon : extraire le domaine québécois une fois, puis entraîner (20 époques, 2 à 4 min par époque sur Ubuntu)
+python experiments/graph-gru/extract_domain.py D:/meandre-data/graph-gru/quebec --region quebec
+python experiments/graph-gru/train_graph.py experiments/graph-gru/reference-per-reach-2026-12-16.toml <sortie> --fold all --data-root <données>
+# Rejouer un point de reprise sans entraîner
+python experiments/graph-gru/train_graph.py <recette.toml> <sortie> --epochs 0 --resume modele-e20.pt --data-root <données>
+# Jeu réduit aux tronçons en amont des stations, pour une autre machine
+python experiments/graph-gru/export_upstream.py <recette.toml> <sortie>
+
+# Portage d'Hydrotel. Point d'entrée unique : la recette TOML définit le modèle, le lancement ne pose que le
 # territoire (ou une liste, qui forme un domaine), les époques, l'étiquette et le départ.
 # Passe sans entraînement sur deux territoires (environ 15 min) :
 python -m meandre run .runs/quebec/recipe.toml --region labi,cndc --epochs 0 --tag=-essai --warm-from .runs/quebec/checkpoints/best-quebec-etl-qv848-e32.pt --dump-q q.npz
@@ -93,7 +105,7 @@ meandre/
                   # calib loaders (hydrotel_calib), MODIS, GRACE
   spatial/        # NeRF field network, positional encoding, latent codes
   temporal/       # phenology_modulator.py (phénologie du couvert) seulement
-  vertical/       # HydrotelColumn + ET modes + spatial melt
+  vertical/       # gated_stores.py (cellule du modèle de graphe) ; HydrotelColumn + ET modes + spatial melt
   routing/        # Graph, kinematic/operator routing, message passing, lakes
   training/       # Trainer, loss (incl. pinball), autopilot
   utils/          # State, metrics, quantile head, settings (réglages déclarés)
@@ -111,11 +123,21 @@ experiments/      # registre_hypotheses.md = ÉTAT COURANT, statut par hypothès
                   #   chiffre, et à RÉVISER à chaque verdict. experiment_log.md raconte
                   #   l'histoire, le registre dit ce qui est vrai aujourd'hui.
                   # RAPPORT_QUEBEC.md, chantiers_a_venir.md ; un dossier par expérience
+                  # graph-gru/ : modèle de graphe par tronçon (entraînement, évaluation, analyses, recettes)
 docs/             # architecture, schéma de la base
 tests/            # Mirrors meandre/ structure ; tests/data/ : séries de référence
 ```
 
 Hors du dépôt : le prétraitement météo (PyGMET, correction de CaSR) est dans `../meandre-meteo/`, les analyses et rapports dans `../meandre-analyse/`. Les sorties générées vont dans `.reports/` (ignoré) ou sous `MEANDRE_DATA` ; les données locales du dépôt dans `.data/` (ignoré). Convention : un dossier à point est un espace local, jamais suivi. Les dossiers `reports/`, `figs/`, `notebooks/` et `vendor/` ont été retirés le 2026-10-26 ; ne pas les recréer.
+
+## Dossiers de travail (worktrees)
+
+Le 2026-12-17, le dépôt portait 30 dossiers de travail répartis entre `meandre`, `meandre-recette`, `meandre-worktrees`, `meandre-wt` et `.claude/worktrees`, un par essai, jamais retirés ; 27 ont été retirés, leurs branches gardées et leurs fichiers ignorés archivés sous `D:/meandre-data/sauvegardes/worktrees-20261217/`.
+
+- Un agent qui crée un worktree le place sous `../meandre-worktrees/<nom>`, sur une branche `essai/<nom>`, jamais ailleurs ni en tête détachée.
+- Il le retire par `git worktree remove` dès que l'essai est intégré à `nettoyage` ou abandonné ; la branche reste et garde le code.
+- Avant de le retirer, il copie ce qui n'est pas suivi par git et sert encore (scripts de lancement, journaux, points de reprise) sous `MEANDRE_DATA`.
+- Le modèle en service ne vit pas durablement dans un worktree : une branche d'essai retenue se fusionne dans `nettoyage`.
 
 ## Config
 
