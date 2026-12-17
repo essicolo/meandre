@@ -1,8 +1,65 @@
 # Meandre: Model Architecture
 
-Updated 2026-10-26. Part 1 describes the provincial model frozen in October 2026, as it runs today. Part 2 describes the target architecture decided on 2026-10-26, which reorganises the same model around a domain contract so that it can be driven from a single recipe and applied outside Quebec. Each step of Part 2 states what exists, what changes and how it is verified.
+Updated 2026-12-17. The first section describes the reference model since 16 December 2026, a graph of reaches with conservative water stores. Part 1 describes the differentiable port of Hydrotel, the provincial model frozen in October 2026. Part 2 describes the target architecture decided on 2026-10-26 for the Hydrotel port. It reorganises that model around a domain contract so that it can be driven from a single configuration file and applied outside Quebec.
 
-## Part 1: the model as it runs
+## The reference model: a graph of reaches with conservative stores
+
+Code: `meandre/vertical/gated_stores.py` for the cell of a reach, `experiments/graph-gru/train_graph.py` for the graph, the loss and training. Configuration: `experiments/graph-gru/reference-per-reach-2026-12-16.toml`.
+
+```mermaid
+flowchart LR
+    Met["<b>Weather</b><br/>raw CaSR v3.2, PET"]:::input
+    Att["<b>Reach attributes</b><br/>land cover and texture (ilr), slope, lakes<br/>+ Fourier encoding of position"]:::input
+    Att --> Stat["<b>Parameter network</b><br/>capacities, aquifer rate, gate shapes,<br/>celerity, one vector per reach"]:::neural
+    Met --> GRU["<b>GRU, 16 units</b><br/>shared by all reaches,<br/>reads forcing, vector and store levels"]:::neural
+    Stat --> GRU
+    subgraph Cell["Water stores of one reach (mm over land)"]
+        direction TB
+        Snow["<b>Snow</b>"]:::physics
+        Cells["<b>8 water cells</b><br/>mass-conserving LSTM"]:::physics
+        Aq["<b>Aquifer</b><br/>dS/dt = −c S^n"]:::physics
+        Snow --> Cells --> Aq
+    end
+    GRU -- "fractions only" --> Cell
+    Cell --> Route["<b>Routing on the graph</b><br/>travel time per reach, learned celerity,<br/>lakes, withdrawals and returns"]:::physics
+    Route --> Q["<b>Q_sim at stations</b><br/>+ seasonal quantile head"]:::output
+    classDef input fill:#eef,stroke:#669
+    classDef neural fill:#fee,stroke:#966
+    classDef physics fill:#efe,stroke:#696
+    classDef output fill:#ffe,stroke:#996
+```
+
+### Water stores of a reach
+
+Each reach holds snow, K = 8 water cells and an aquifer, in millimetres over the land area of the reach. The daily fluxes are fractions of the store they leave, so no store becomes negative and the water balance closes by construction.
+
+- Precipitation splits into snow and rain by a gate that decreases with air temperature; snow melts by a gate that increases with it.
+- Rain and melt are shared among the cells by a softmax. Water moves between cells through a row-stochastic matrix, following the mass-conserving LSTM of Hoedt et al. (2021). Each cell releases a sigmoid fraction of its water, shared by a softmax between the river, evapotranspiration and recharge of the aquifer.
+- Total evapotranspiration is bounded by the potential evapotranspiration; the excess returns to the cells it came from.
+- The aquifer drains as dS/dt = −c S^n with n = 2, solved exactly over one day, so the step is stable for any storage. The rate c comes from the attributes of the reach, within a factor bounded in the configuration around a common value. No gate acts on the aquifer: after a dry spell, river flow can only come from it.
+- Groundwater pumping is taken from the aquifer while it holds water; the deficit is taken from the river of the reach.
+
+### Recurrent network and parameter network
+
+The GRU is the same for every reach. It advances day by day inside the loop of the stores, so its hidden state and the stores form together the state of the reach. It reads the forcing of the day, a vector derived from the attributes of the reach and the level of each store, and returns only gate terms. It never carries water.
+
+The parameter network reads the attributes and the Fourier encoding of the position. It returns that vector, the capacities, the aquifer rate and the shape of the gates that read a store level. These shapes are sums of sigmoids with positive weights, so a gate that reads a store can only increase with its filling. The reference model has no vector attached to a gauged basin (`basin_codes = false`): every parameter of a reach comes from its own attributes and position.
+
+### Routing
+
+The lateral outflow of each reach is routed along the river graph in topological order. Each reach is a daily reservoir whose mean delay is its length divided by a celerity. The celerity of each reach is learned within a factor of four around 0.7 m/s. Routed lakes have their own storage-outflow relation; withdrawals and returns are imposed per reach from the provincial records.
+
+### Loss and training
+
+The loss sums the seven streamflow terms of the training stations, grouped as peak flows, low flows, timing, volume and day-to-day variations. It adds three auxiliary targets: NEISIM snow water equivalent from November to May, recession times of dry summer days, and the share of summer storm rain that runs off. Training runs on one-year windows, one optimisation step per window, with the state carried from one window to the next without gradient. The sensitivity of the cell state to the aquifer rate is carried across windows, so that the slow store receives a gradient from its delayed effect. Before training and before every forward pass, 20 passes over the year 2000 bring the aquifer to equilibrium with the withdrawals.
+
+The reference was trained for 20 epochs on 2001-2018, with the epoch chosen on 2019-2021 and the years 2022-2024 kept for evaluation. A quantile head is then fitted with the simulated discharge frozen: six quantiles around the simulated discharge, which stays the median.
+
+### Cost
+
+The day loop is sequential and bound by kernel launches, so a larger GPU barely shortens an epoch. An epoch takes 2 to 4 minutes on an 8 GB GPU for the reaches upstream of the 169 stations. Several runs in parallel are the only way to shorten a set of experiments.
+
+## Part 1: the Hydrotel port, as frozen in October 2026
 
 ```mermaid
 flowchart LR
@@ -11,7 +68,7 @@ flowchart LR
     Net["<b>River network</b><br/>27 834 reaches, lakes"]:::input
     Qobs["<b>Observations</b><br/>gauged discharge<br/>+ satellite ET"]:::input
 
-    Pay --> SE["<b>Spatial parameter field</b><br/>coordinate network (Fourier features)<br/>→ 43 physical parameters / reach"]:::neural
+    Pay --> SE["<b>Spatial parameter field</b><br/>coordinate network (Fourier features)<br/>→ 30 physical parameters / reach"]:::neural
     Met --> VC
 
     subgraph VC["Vertical physics (faithful Hydrotel clone + additions)"]
@@ -57,7 +114,7 @@ The 15 PHYSITEL territories are loaded as a single domain of 27 834 reaches and 
 
 ### Spatial parameter field (`meandre/spatial/field_network.py`)
 
-A small MLP maps longitude, latitude and landscape attributes to the 43 physical parameters of each reach. Coordinates go through Fourier positional encoding after an isotropic map projection; raw degrees made the field anisotropic and collapsed it to near-uniform values. Sigmoid or softplus bounds keep each parameter in its physical range.
+A small MLP maps longitude, latitude and landscape attributes to the 30 physical parameters of each reach (43 until 2026-11-07, when thirteen outputs that no computation read were removed). Coordinates go through Fourier positional encoding after an isotropic map projection; raw degrees made the field anisotropic and collapsed it to near-uniform values. Sigmoid or softplus bounds keep each parameter in its physical range.
 
 * Saturated conductivity of each soil layer is bounded per reach within a factor of 3 of the value given by the mapped soil texture (SIIGSOL, PHYSITEL as fallback). The field adjusts conductivity but cannot invert the pedology.
 * Field capacity is derived from the retention curve at -33 kPa instead of being learned beside it.

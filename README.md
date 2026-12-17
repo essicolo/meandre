@@ -1,63 +1,68 @@
 # meandre
 
-> Research prototype, not yet an operational tool. `main` is a periodic snapshot of the development branch. Results below are those of the provincial model frozen in October 2026.
+> Research prototype, not yet an operational tool. `main` is a periodic snapshot of the development branch. The reference model since 16 December 2026 is the per-reach graph model described below; the differentiable port of Hydrotel remains in the package.
 
-meandre is a differentiable hydrological model written in PyTorch. It reimplements the physics of Hydrotel (INRS-ETE) and learns its parameters by gradient descent on observed streamflow. A neural field predicts the parameters of every river reach from its location and landscape, so the model also runs on ungauged reaches.
+meandre is a differentiable hydrological model of Quebec written in PyTorch. Every river reach carries its own water stores, and the network routes their outflow to the gauging stations. The parameters of each reach come from its landscape attributes and its position, never from a calibration per gauged basin, so the model runs on ungauged reaches.
 
-## What it does
+## Two models in one repository
+
+The reference model is a graph of reaches with conservative water stores. Each reach holds snow, eight water cells and an aquifer. A small recurrent network (GRU, 16 units) is shared by all reaches. It reads the weather of the day, the attributes of the reach and the level of each store, and returns only fractions. Each flux is a fraction of the store it leaves, so no store becomes negative and the water balance closes by construction. Evapotranspiration never exceeds the potential evapotranspiration.
 
 ```
-Spatial parameter field              Hydrotel column (faithful port)
-(lon, lat, landscape)          →     snow → frost → evapotranspiration
-43 parameters per reach              → 3-layer soil → wetlands → aquifer
-                                              ↓
-                       Routing: Muskingum-Cunge solved as one linear
-                       operator, lakes with learned storage-outflow
-                                              ↓
-                       Q_sim(t, reach) + quantile head (6 quantiles,
-                       median = Q_sim, so deterministic skill is kept)
-                                              ↓
-                       Loss: KGE, volume bias, log errors, low-flow
-                       terms, MOD16 evapotranspiration
+Weather (raw CaSR v3.2)        Reach attributes + position
+          ↓                               ↓
+GRU, shared by all reaches  ←  parameter network (no per-basin vector)
+          ↓ fractions
+snow → 8 water cells (conservative LSTM) → aquifer dS/dt = −c S^n
+          ↓                    ↓                    ↓
+     quick flow           evapotranspiration    baseflow, pumping
+          ↓
+Routing on the river graph: travel time per reach with learned celerity, lakes, withdrawals and returns
+          ↓
+Q_sim(t, reach) + seasonal quantile head (6 quantiles around Q_sim)
 ```
 
-All operations are vectorised over the river reaches. The vertical physics is a line-by-line port of Hydrotel C++ 4.3.6, validated to the decimal against the compiled binary on thousands of computational units. Departures from Hydrotel are documented options, for instance an unconfined aquifer that returns baseflow, a mass-conserving wetland exchange and a viscosity correction of soil conductivity. See [`docs/architecture.md`](docs/architecture.md) for the module-level description.
+- The water cells follow the mass-conserving LSTM of Hoedt et al. (2021). They replace a fixed soil structure. Rain and melt are shared among the cells and water moves between them. Each cell then releases a fraction of its water to the river, to evapotranspiration or to the aquifer.
+- The aquifer drains as dS/dt = −c S^n, with n = 2 (Dupuit-Boussinesq). Its rate c comes from the reach attributes and does not vary in time. After a dry spell, river flow can only come from this store, and a constant pumping lowers baseflow by the same amount.
+- Withdrawals and returns are imposed per reach, from surface water or from the aquifer. Pumping that the local aquifer cannot supply is taken from the river.
+- The loss combines streamflow with three auxiliary targets: NEISIM snow water equivalent, recession times of dry summer days, and the share of summer storm rain that runs off.
 
-## Why
+The second model is a line-by-line port of Hydrotel C++ 4.3.6 (INRS-ETE), validated to the decimal against the compiled binary. It covers snow, soil frost, Penman evapotranspiration, a three-layer soil, wetlands and an aquifer. A neural field predicts its 30 parameters per reach. It was the provincial model until December 2026 and is still used to test physical processes one at a time.
 
-Operational hydrological modelling in Quebec relies on Hydrotel calibrated region by region. The operational reference is in fact an ensemble of six calibrations whose regional rankings disagree. meandre:
+See [`docs/architecture.md`](docs/architecture.md) for both models at the module level.
 
-* calibrates the whole province at once, in about ten hours on a single 8 GB GPU;
-* learns one continuous parameter field instead of several discrete calibrations;
-* quantifies uncertainty with a quantile head trained on the frozen deterministic model;
-* keeps Hydrotel's physics where it was validated, and departs from it only through documented options.
+## Results on 2022-2024
 
-## Current results
+The reference model was trained on 2001-2018 at 169 stations and its epoch was selected on 2019-2021. The years 2022-2024 were used neither for training nor for selection, and were read once, on 17 December 2026. The table compares models on the 126 stations where every series is complete.
 
-One model covers the province: the 15 PHYSITEL territories form a single domain of 27 834 reaches. It is forced by the raw CaSR v3.2 reanalysis (ECCC), trained on 2001-2018 and selected on 2019-2021. The figures below are for 2022-2024, a period used neither for training nor for selection.
+The loss is the one used for training and selection. It has seven terms, grouped as peak flows, low flows (summer low flow and baseflow support), timing, volume and day-to-day variations. Lower is better and 0 is a perfect fit. Ratios are simulated over observed, medians over stations, so 1 is exact.
 
-| Measure, 2022-2024 | Value |
-|---|---|
-| Stations with at least one year of observations | 143 |
-| Median KGE per station | 0.70 |
-| Interquartile range of KGE per station | 0.60 to 0.81 |
-| Share of stations with KGE above 0.5 | 88 % |
+| Model, 2022-2024, 126 stations | Median loss | Median KGE | Summer 7-day low flow | Annual maximum flow | Volume |
+|---|---|---|---|---|---|
+| Per-reach graph model (reference) | 0.95 | 0.81 | 0.87 | 0.87 | 0.89 |
+| Graph model with one vector per gauged basin (10 December) | 0.89 | 0.82 | 0.91 | 0.87 | 0.91 |
+| GRU without physics, mean of three seeds | 0.92 | 0.82 | 1.02 | 0.86 | 0.93 |
+| Hydrotel port, provincial model (6 December) | 1.52 | 0.74 | 1.02 | 0.90 | 0.92 |
+| Hydrotel, mean of the six operational calibrations | 1.25 | 0.76 | 0.95 | 0.80 | 0.96 |
+| Hydrotel, best of the six calibrations (MG24HK) | 1.31 | 0.73 | 1.12 | 0.94 | 1.00 |
 
-Low flows and small streams, with a typical low flow under 0.5 m³/s, remain the hardest cases. Their low-flow error is about 1.7 times that of the other stations.
+For the reference model, the KGE per station has an interquartile range of 0.74 to 0.85, and 99 % of the stations are above 0.5. Its loss is lower than that of the mean of the six Hydrotel calibrations at 78 % of the stations. The version with one vector per gauged basin fits these stations better, since they all served in training. It transfers worse to stations never seen. It is unknown whether the Hydrotel calibrations saw 2022-2024.
 
-The quantile head was trained on 2001-2018 with the deterministic model frozen. Its median is the deterministic discharge, to within 3e-7 in relative terms. On 2022-2024, over the same 143 stations:
+On stations never seen, the test is a fold of 25 stations removed from training, judged on 2019-2021. The per-reach model trained without them reaches a median loss of 1.08, against 1.42 for a GRU trained without them, and does better at 16 of the 25 stations. In the same test, removing the per-basin vectors improved 18 of the 25 stations.
+
+The quantile head is fitted on 2001-2018 with the simulated discharge frozen, and its median is the simulated discharge. On 2022-2024, at 144 stations over measured days:
 
 | Nominal interval | Share of observations inside |
 |---|---|
-| 50 % | 51 % |
-| 80 % | 80 % |
-| 90 % | 90 % |
+| 50 % | 47 % |
+| 80 % | 76 % |
+| 90 % | 86 % |
 
-The 90 % interval covers between 88 % (summer) and 94 % (autumn) of the observations depending on the season. Its median width is 2.2 times the median discharge. Coverage is lowest on three of the five North Shore territories, which have few and partly regulated stations (76 to 86 %).
+The 90 % interval covers 84 % of the observations from December to March, and 87 % from April to June and from July to November. Its median width is 1.4 times the simulated discharge.
 
 ## Forcing
 
-The model is forced by raw CaSR v3.2, with no correction. Hydrotel's soil calibration compensates the biases of its own kriged weather, so it is not imported. meandre learns soil and evapotranspiration on the forcing it actually receives. Weather preprocessing is a separate task, outside this repository. The forcing file is named in the model's configuration (`[forcing] suffix`).
+The model is forced by raw CaSR v3.2 (ECCC), with no correction. Hydrotel's soil calibration compensates the biases of its own kriged weather, so it is not imported. meandre learns soil and evapotranspiration on the forcing it actually receives. Weather preprocessing is a separate task, outside this repository.
 
 ## Repository layout
 
@@ -65,16 +70,18 @@ The model is forced by raw CaSR v3.2, with no correction. Hydrotel's soil calibr
 meandre/
   data/         basin caches (DuckDB), PHYSITEL loader, forcing, MODIS, GRACE,
                 snow, groundwater levels, withdrawals, soil texture
-  spatial/      parameter field, Fourier encoding, latent codes
-  vertical/     HydrotelColumn and the processes added to it
-  routing/      river graph, Muskingum-Cunge operator, lakes, withdrawals
-  training/     trainer, loss terms (including pinball), autopilot
+  spatial/      parameter field of the Hydrotel port, Fourier encoding
+  vertical/     gated_stores.py (cells of the graph model), HydrotelColumn and its processes
+  routing/      river graph, Muskingum-Cunge operator, travel-time routing, lakes, withdrawals
+  training/     trainer and loss terms of the Hydrotel port
   utils/        state, metrics, quantile head, declared settings
   hydrotel/     ports of the Hydrotel C++ physics, validated per unit against the binary
-  model.py      HydroModel, the top-level orchestrator
-.runs/quebec/   recipe.toml only: the provincial model recipe
-meandre/run/    the pilot, territory and province assembly (python -m meandre run <recipe>)
-experiments/    hypothesis register, experiment log and ongoing experiments (in French)
+  run/          pilot of the Hydrotel port (python -m meandre run <recipe>)
+  model.py      HydroModel, the Hydrotel port
+experiments/
+  graph-gru/    training, evaluation and analysis scripts of the graph model, and its recipes
+                (reference: reference-per-reach-2026-12-16.toml)
+  registre_hypotheses.md, registre_index.md   hypothesis register, in French
 docs/           architecture, basin database schema
 tests/          unit tests, mirroring meandre/
 ```
@@ -84,41 +91,42 @@ tests/          unit tests, mirroring meandre/
 ```bash
 uv sync
 
-# Train the provincial model (about 10 h on an 8 GB GPU)
-python -m meandre run .runs/quebec/recipe.toml --region quebec
+# Graph model: extract the Quebec domain once, then train (20 epochs, 40 to 80 min on an 8 GB GPU)
+python experiments/graph-gru/extract_domain.py <data dir> --region quebec
+python experiments/graph-gru/train_graph.py experiments/graph-gru/reference-per-reach-2026-12-16.toml <out dir> --fold all --data-root <data dir>
 
-# Forward pass on a frozen checkpoint, no training
+# Replay a trained graph model without training
+python experiments/graph-gru/train_graph.py <recipe.toml> <out dir> --epochs 0 --resume <model.pt> --data-root <data dir>
+
+# Hydrotel port: forward pass on a checkpoint, no training
 python -m meandre run .runs/quebec/recipe.toml --region quebec --epochs 0 --warm-from <checkpoint.pt>
-
-# Quantile head on the frozen model
-ETL_QUANTILE=1 python -m meandre run .runs/quebec/recipe.toml --region quebec --warm-from <checkpoint.pt>
 
 # Tests
 pytest tests/ -x -q
 ```
 
-Data paths are read from `MEANDRE_DATA` and related variables (`meandre/utils/paths.py`).
+Data paths are read from the recipe (`[data] root`) and from `MEANDRE_DATA` and related variables (`meandre/utils/paths.py`).
 
 ## Configuration
 
-A model is defined by a TOML file. Every setting of the package and the pilot is declared once in `meandre/utils/settings.py`, with its key in the file, a legacy environment alias, a default and a role; an alias set in the environment takes precedence over the file, and the file over the default. An unknown key in a declared section stops the run. Each checkpoint writes the configuration that produced it to `<name>.recette.toml`, readable without torch. The frozen provincial model is described by `experiments/archive/config/modele-provincial-2026-10.toml`.
-
-The other sections carry the physics: `[soil]` declares processes per layer, `[et]` the evapotranspiration formula, `[phenology]` the seasonal cycle of vegetation, `[loss]` the loss weights, `[training]` the optimiser settings.
+A model is defined by a TOML file, never by environment variables or code constants. The graph model reads every value from its configuration file, with keys in English and comments in French. For the Hydrotel port, every setting is declared once in `meandre/utils/settings.py`. Each declaration gives the key in the file, a legacy environment alias, a default and a role. An unknown key in a declared section stops the run. Each checkpoint of the Hydrotel port writes the configuration that produced it to `<name>.recette.toml`, readable without torch.
 
 ## Design rules
 
-* Validate any ported physics against its C++ reference on the smallest unit before integrating it.
-* Answer a question with the shortest test that can answer it, such as a forward pass, a water balance audit or a gradient probe, before any training.
-* Judge models on the same loss, over the same period, on years never used for training or selection.
-* Fix a systematic seasonal error in the physics, not by tuning a parameter or a weight.
-* Judge auxiliary observations on what they make identifiable, not on the KGE they bring.
+- Answer a question with the shortest test that can answer it, such as a forward pass, a water balance audit or a gradient probe, before any training.
+- Judge models on the same loss, over the same period, station by station, on years never used for training or selection.
+- Keep a model per reach: no parameter attached to a gauged basin or to a grid cell.
+- Judge auxiliary observations on what they make identifiable, such as the agreement between seeds, not on the KGE they bring.
+- Validate any ported physics against its C++ reference on the smallest unit before integrating it.
 
 ## Known limitations
 
-* Low flows and small streams remain the largest share of the loss.
-* Regulated rivers carry the signature of reservoir operations, which are not modelled.
-* GPU computations are not bit-reproducible: two runs with the same seed differ by up to about 0.01 in loss.
+- Summer is too dry in the reference model: volume is 0.89 of the observed, the summer 7-day low flow 0.87. Water is missing from June to August and in excess in autumn.
+- The total water storage of the model is lowest from June to August, while GRACE gravimetry places the minimum in September.
+- Annual maximum flows are underestimated by about 13 %.
+- Regulated rivers carry the signature of reservoir operations, which are not modelled.
+- GPU computations are not bit-reproducible, and the reference is a single declared seed.
 
 ## Context
 
-Builds on Hydrotel (Fortin et al., INRS-ETE, C++ 4.3.6) and the literature on hybrid neural and physical models. Forcing: CaSR v3.2 (ECCC). Auxiliary observations: MOD16A2GF evapotranspiration, NEISIM snow water equivalent, groundwater levels from the provincial monitoring network. License: GNU GPL v3.
+Builds on Hydrotel (Fortin et al., INRS-ETE, C++ 4.3.6), on the mass-conserving LSTM (Hoedt et al., 2021) and on the literature on hybrid neural and physical models. Forcing: CaSR v3.2 (ECCC). Auxiliary observations: NEISIM snow water equivalent (Gouvernement du Québec), MOD16A2GF evapotranspiration, GRACE mascons, groundwater levels from the provincial monitoring network. License: GNU GPL v3.
