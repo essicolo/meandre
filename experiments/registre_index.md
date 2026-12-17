@@ -1,6 +1,6 @@
 # Index du registre des hypothèses
 
-Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 652 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
+Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.md` ; ne pas éditer à la main. 653 entrées. Une ligne : numéro, date, statut, composante, titre court. Lire l'entrée complète dans le registre avant de la citer.
 
 - R57 | 2026-09-01 | sans statut | autre | La migration vers une grappe de l'Alliance est validée
 - R58 | 2026-09-02 | sans statut | autre | L'Outaouais amont n'échouait pas, son réseau était inversé
@@ -654,3 +654,4 @@ Généré par `experiments/registre_index.py` à partir de `registre_hypotheses.
 - R709 | 2026-12-15 | ÉTABLI | champ | Avec la sensibilité transportée, le modèle de graphe entraîné depuis zéro sans porte rejoint, aux stations à faible soutien d'été, le modèle avec porte, et f...
 - R710 | 2026-12-16 | ÉTABLI | champ | Sans vecteurs de bassins jaugés, le modèle de graphe par tronçon généralise mieux aux stations jamais vues que le même modèle avec vecteurs
 - R711 | 2026-12-16 | ÉTABLI | nappe | La borne rapide de la vitesse de la nappe du modèle par tronçon est dimensionnelle
+- R712 | 2026-12-16 | ÉTABLI | perte | Le modèle de graphe par tronçon manque d'eau de juin à août et en a trop en automne, à volume annuel juste ; aucun terme de la perte ne l'y pousse, et la cau...
