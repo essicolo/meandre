@@ -8,18 +8,22 @@ meandre is a differentiable hydrological model of Quebec written in PyTorch. Eve
 
 The reference model is a graph of reaches with conservative water stores. Each reach holds snow, eight water cells and an aquifer. A small recurrent network (GRU, 16 units) is shared by all reaches. It reads the weather of the day, the attributes of the reach and the level of each store, and returns only fractions. Each flux is a fraction of the store it leaves, so no store becomes negative and the water balance closes by construction. Evapotranspiration never exceeds the potential evapotranspiration.
 
-```
-Weather (raw CaSR v3.2)        Reach attributes + position
-          ↓                               ↓
-GRU, shared by all reaches  ←  parameter network (no per-basin vector)
-          ↓ fractions
-snow → 8 water cells (conservative LSTM) → aquifer dS/dt = −c S^n
-          ↓                    ↓                    ↓
-     quick flow           evapotranspiration    baseflow, pumping
-          ↓
-Routing on the river graph: travel time per reach with learned celerity, lakes, withdrawals and returns
-          ↓
-Q_sim(t, reach) + seasonal quantile head (6 quantiles around Q_sim)
+```mermaid
+flowchart TB
+    W["Weather<br/>raw CaSR v3.2"] --> GRU
+    A["Reach attributes<br/>and position"] --> P["Parameter network<br/>no per-basin vector"]
+    P --> GRU["GRU<br/>shared by all reaches"]
+    GRU -- "fractions only" --> R
+    subgraph R["Water stores of each reach"]
+        direction LR
+        S["Snow"] --> C["8 water cells<br/>mass-conserving LSTM"] --> G["Aquifer<br/>dS/dt = −c S^n"]
+    end
+    C --> ET["Evapotranspiration"]
+    C --> Q["Quick flow"]
+    G --> B["Baseflow"]
+    Q --> RT["Routing on the river graph<br/>learned celerity, lakes,<br/>withdrawals and returns"]
+    B --> RT
+    RT --> O["Discharge at every reach<br/>+ quantile head"]
 ```
 
 - The water cells follow the mass-conserving LSTM of Hoedt et al. (2021). They replace a fixed soil structure. Rain and melt are shared among the cells and water moves between them. Each cell then releases a fraction of its water to the river, to evapotranspiration or to the aquifer.
