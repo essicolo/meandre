@@ -625,8 +625,8 @@ def main():
     args = ap.parse_args()
     cfg = tomllib.loads(Path(args.config).read_text(encoding="utf-8"))
     if cfg.get("training", {}).get("term_gradient_probe", False):  # la sonde rétropropage plusieurs fois le même graphe : la compilation ne doit pas réutiliser ses tampons
-        import torch._functorch.config
-        torch._functorch.config.donated_buffer = False
+        from torch._functorch import config as functorch_config  # nom propre : un « import torch... » ici rendrait torch local à main
+        functorch_config.donated_buffer = False
     if args.data_root:  # jeu réduit copié sur une autre machine : tout est sous ce dossier
         r_ = Path(args.data_root)
         cfg["data"].update(root=str(r_), auxiliary=str(r_ / "auxiliaires"), recession_targets=str(r_ / "cibles-rivieres.csv"), bench_folds=str(r_ / "bench-folds"))
