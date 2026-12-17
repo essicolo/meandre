@@ -40,8 +40,50 @@ def matric_stress(log_psi: Tensor, psi50, shape) -> Tensor:
     return torch.sigmoid(-float(shape) * (log_psi - math.log(float(psi50))))
 
 
+def _potential_transpiration(etp, evapo, esnu, ratio, capped_by_demand):
+    """Transpiration potentielle du couvert (m) : (ETP − evapo) × (BETA + (1 − BETA) × ratio) (bv3c2.cpp:2290), bornée par ETP − esnu sous capped_by_demand."""
+    tp = (etp - evapo) * (BETA + (1.0 - BETA) * ratio)
+    if capped_by_demand:
+        tp = torch.minimum(tp, torch.clamp(etp - esnu, min=0.0))
+    return tp
+
+
+def root_fractions(tops: Tensor, bottoms: Tensor, root_depth: Tensor, beta_per_cm: float) -> Tensor:
+    """Part de la masse racinaire dans chaque compartiment [haut, bas] (m, (M, K), haut 0 à la surface), distribution de Jackson et al. (1996) Y(d) = 1 − beta^d, d en cm, tronquée à la profondeur racinaire D (m, (M,)) et au bas du dernier compartiment, puis renormalisée : la somme vaut 1."""
+    depth = torch.minimum(root_depth, bottoms[:, -1])
+    depth = torch.clamp(depth, min=1e-6)
+    log_beta = math.log(float(beta_per_cm))
+    cumul = lambda d: -torch.expm1(100.0 * log_beta * torch.minimum(d, depth[:, None]))
+    total = -torch.expm1(100.0 * log_beta * depth)
+    return (cumul(bottoms) - cumul(tops)) / total[:, None]
+
+
+def root_zone_uptake(log_psi: Tensor, tops: Tensor, bottoms: Tensor, etp_classes, root_depth, leaf_index, des, coef_assech, psi50, shape, compensation, beta_per_cm, capped_by_demand=False) -> Tensor:
+    """ETR par compartiment (m, (M, K)), le compartiment 0 étant la couche 1 et les suivants les tranches du sol profond (column.root_uptake = root_zone, 2026-12-01).
+
+    Chaque classe de couvert prélève sur sa seule zone racinaire, de la surface à sa profondeur racinaire, selon la distribution de Jackson et al. (1996) (`root_fractions`) ; un compartiment sous cette profondeur ne cède rien aux racines, son eau ne remonte que par l'écoulement entre tranches (remontée capillaire de Darcy). Le facteur de stress de chaque compartiment est la loi en S de van Genuchten (1987), a_k = 1 / (1 + (psi_k / psi50)^p), sur la succion log_psi du compartiment (ln m), celle de la loi que ce compartiment emploie réellement ; une succion nulle ou négative (eau sous pression) donne a_k = 1, sans réduction par manque d'oxygène. Indice omega = somme r_k a_k et compensation de Jarvis (1989), transpiration = coef_assech × demande × omega / (omega_c + (1 − omega_c) omega), répartie au prorata de r_k a_k. Évaporation du sol nu sur la couche 1 comme dans `calcule_etr`. Les demandes de classe sont déjà pondérées par leur part du tronçon : les sorties sont des hauteurs du tronçon."""
+    stress = matric_stress(log_psi, psi50, shape)
+    wc = float(compensation)
+    etr = torch.zeros_like(log_psi)
+    for etp, z, lai in zip(etp_classes, root_depth, leaf_index):
+        pos = etp > 0.0
+        evapo = etp * torch.exp(-des * lai)
+        esnu = (coef_assech * stress[:, 0]) * evapo
+        zt = z if torch.is_tensor(z) else torch.full_like(etp, float(z))
+        weights = root_fractions(tops, bottoms, zt, beta_per_cm) * stress
+        omega = weights.sum(1)
+        kat = omega / (wc + (1.0 - wc) * omega)
+        ratio = torch.where(evapo > 0.0, esnu / torch.clamp(evapo, min=1e-12), torch.zeros_like(evapo))
+        tp = (coef_assech * kat) * _potential_transpiration(etp, evapo, esnu, ratio, capped_by_demand)
+        share = weights / torch.clamp(omega, min=1e-12)[:, None]
+        day = tp[:, None] * share
+        day = torch.cat([day[:, :1] + esnu[:, None], day[:, 1:]], dim=1)
+        etr = etr + torch.where(pos[:, None], day, torch.zeros_like(day))
+    return etr
+
+
 def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
-                thetacc, thetapf, alpha, z11, z22, z33, des, coef_assech, layered=None, matric=None):
+                thetacc, thetapf, alpha, z11, z22, z33, des, coef_assech, layered=None, matric=None, capped_by_demand=False):
     """CalculeEtr (bv3c2.cpp:2211), un pas de temps, sommé sur les classes
     perméables. Tout vectorisé sur les nœuds ; les listes par classe sont des
     listes Python (peu de classes).
@@ -55,6 +97,7 @@ def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
     utile de chaque couche ponderee par sa part racinaire (2026-10-29, R445). Hydrotel suppose une
     texture homogene ; une couche 1 organique jugeait les couches minerales presque seches.
     matric : None (eau utile ci-dessus), ou un dictionnaire {"layers": ((thetas, n, theta_r, alpha_vg) par couche), "psi50", "shape", "compensation"} (column.water_stress = "matric", 2026-11-26). Le facteur de chaque couche est la loi en S de van Genuchten (1987) sur la succion de sa courbe de rétention ; l'évaporation du sol nu lit celui de la couche 1. La transpiration totale lit l'indice de stress pondéré par les racines omega = somme r_i a_i (Jarvis 1989), r_i part de la profondeur racinaire dans la couche i, par la forme continue omega / (omega_c + (1 - omega_c) omega) : omega_c = 1 sans compensation, plus petit une couche humide compense davantage une couche sèche. La transpiration se répartit entre couches au prorata de r_i a_i : une couche sèche cède sa part aux couches humides. Ni capacité au champ ni point de flétrissement, ni le alpha d'assèchement appris.
+    capped_by_demand : faux (clone), la transpiration potentielle vaut (ETP − évaporation interceptée par Beer) × (1,1 − 0,1 × esnu / evapo) : sol de surface sec et couvert dense, l'ETR totale atteint 1,1 × (ETP − evapo), au-delà de l'ETP dès que exp(−des × LAI) < 1/11 (1,045 fois la demande à LAI 5, audit du 2026-12-01). Vrai (column.etr_capped_by_demand), la transpiration potentielle est bornée par ETP − esnu : l'énergie que le sol sec n'emploie pas passe au couvert, sans que le total dépasse la demande.
     Retourne (etr1, etr2, etr3) [m]."""
     z1 = z11
     z2 = z11 + z22
@@ -62,7 +105,8 @@ def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
     etr1 = torch.zeros_like(theta1)
     etr2 = torch.zeros_like(theta1)
     etr3 = torch.zeros_like(theta1)
-    denom_cc = (thetacc - thetapf)
+    # Sous matric, thetacc et thetapf ne sont pas lus (None sous column.vg_direct).
+    denom_cc = (thetacc - thetapf) if matric is None else None
     if matric is not None:
         _psi50, _shape, _wc = matric["psi50"], matric["shape"], float(matric["compensation"])
         s1, s2, s3 = (matric_stress(log_suction_vg(th, *layer), _psi50, _shape) for th, layer in zip((theta1, theta2, theta3), matric["layers"]))
@@ -96,7 +140,7 @@ def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
             omega = w1 + w2 + w3
             kat = omega / (_wc + (1.0 - _wc) * omega)
             ratio = torch.where(evapo > 0.0, esnu / torch.clamp(evapo, min=1e-12), torch.zeros_like(evapo))
-            tp = (coef_assech * kat) * ((etp - evapo) * (BETA + (1.0 - BETA) * ratio))
+            tp = (coef_assech * kat) * _potential_transpiration(etp, evapo, esnu, ratio, capped_by_demand)
             ok = pos & (zc > 0.0)
             omega_safe = torch.clamp(omega, min=1e-12)
             etr1 = etr1 + torch.where(ok, tp * w1 / omega_safe, torch.zeros_like(tp))
@@ -113,7 +157,7 @@ def calcule_etr(theta1, theta2, theta3, etp_classes, root_depth, leaf_index,
             ftheta_rz = torch.clamp(useful / torch.clamp(capacity, min=1e-12), 0.0, 1.0)
         kat = _stress(ftheta_rz, alpha)
         ratio = torch.where(evapo > 0.0, esnu / torch.clamp(evapo, min=1e-12), torch.zeros_like(evapo))
-        tp = (coef_assech * kat) * ((etp - evapo) * (BETA + (1.0 - BETA) * ratio))
+        tp = (coef_assech * kat) * _potential_transpiration(etp, evapo, esnu, ratio, capped_by_demand)
 
         denom = theta_rz * zc
         ok = pos & (zc > 0.0) & (denom != 0.0)

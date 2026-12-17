@@ -274,7 +274,9 @@ def load_domain(names: list[str], lcfg: dict, device: str = "cuda", schema_names
     # d'autre d'une frontiere recevraient des attributs incomparables.
     _settings.override("spatial.global_normalization", "1", force=True)
 
-    parts = [load_region(n, dict(lcfg), device="cpu", drainage_table=drainage_table, ceiling_table=ceiling_table) for n in names]
+    # Un territoire repete (copies d'un sous-bassin, un jeu de parametres par copie, meandre/run/parameter_copies.py) n'est lu qu'une fois.
+    loaded = {n: load_region(n, dict(lcfg), device="cpu", drainage_table=drainage_table, ceiling_table=ceiling_table) for n in dict.fromkeys(names)}
+    parts = [loaded[n] for n in names]
     sizes = [p["n_nodes"] for p in parts]
     offs = np.cumsum([0] + sizes)
     n_total = int(offs[-1])

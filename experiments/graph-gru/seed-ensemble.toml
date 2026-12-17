@@ -1,0 +1,3 @@
+# Ensemble de graines du modèle de graphe livré sur le pli du banc ; lue par pack_seed_ensemble.py.
+[seeds]
+epoch = 16 # époque retenue, la même que celle du modèle livré

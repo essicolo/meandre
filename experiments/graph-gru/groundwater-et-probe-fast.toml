@@ -1,0 +1,10 @@
+# Nappe sans porte mais bien plus rapide : une vidange de quelques semaines à quelques mois, sans évaporation prise à la nappe, rend-elle les décrues d'automne, l'écart des décrues d'été et d'automne et les minimums d'été observés aux cours d'eau à faible soutien ? Si oui, la porte peut compenser une vidange trop lente ; sinon, la vitesse seule ne remplace pas la porte. À poids figés (groundwater_et_probe.py) : cinq graines du modèle complet de l'ensemble de la nuit du 10 décembre, époque 16, 2001-2021, période 2022-2024 non simulée. Facteurs par rapport au taux appris (collé à la borne lente, qui est 30 fois sous la valeur commune) : 900 atteint la borne rapide de la plage apprise.
+[probe]
+data_root = "/home/essi/meandre-data/graph-gru/amont-u"
+device = "cuda"
+epoch = 16
+fractions = [0.0] # porte absente : le modèle tel qu'entraîné, vitesse seule changée
+rate_factor = [100.0, 300.0, 900.0] # vitesse de vidange de la nappe multipliée, une série par facteur
+write_each_run = false # vrai : série de chaque course en plus de la moyenne
+full_fraction_logit = 20.0 # biais de la porte pour la part 1 (sigmoïde de 20 : 1 à 2e-9 près)
+runs = ["/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s0", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s1", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s2", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s3", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s4"]

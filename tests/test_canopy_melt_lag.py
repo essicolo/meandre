@@ -23,7 +23,7 @@ def test_n_params_coherent():
     # inoffensif, ce qui deplace mecaniquement ce qui precede.
     i = name_list.index("dT_canopee_feu")
     assert name_list[i:i + 2] == ["dT_canopee_feu", "dT_canopee_conif"]
-    assert name_list[-10:] == ["k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness"], "les sorties ajoutees restent en queue, dans l'ordre d'ajout"
+    assert name_list[-15:] == ["k_sub", "k_vert_3", "k_lat_3", "c_conn_3", "hillslope_factor", "K_aquifer", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness", "vg_alpha_1", "vg_n_1", "vg_alpha_deep", "vg_n_deep", "river_bed_factor"], "les sorties ajoutees restent en queue, dans l'ordre d'ajout"
 
 
 def test_krec_index_follows_the_field():

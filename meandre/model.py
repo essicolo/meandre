@@ -449,6 +449,10 @@ class HydroModel(nn.Module):
         days = min(int(days), forcing.shape[0])
         tolerance = float(settings.get("column.equilibrium_start_tolerance_mm"))
         max_cycles = int(settings.get("column.equilibrium_start_max_cycles"))
+        statistic = settings.get("column.equilibrium_start_statistic")
+        if statistic not in ("mean", "max"):
+            raise ValueError(f"column.equilibrium_start_statistic inconnu : {statistic!r} (mean ou max)")
+        measure = (lambda c: float(c.mean())) if statistic == "mean" else (lambda c: float(c.max()))
         cycle = dict(forcing=forcing[:days], graph=graph, node_coords=node_coords, territorial=territorial, withdrawals=withdrawals.slice(0, days), day_of_year=day_of_year[:days], dam_data=dam_data)
         self._equilibrium_running = True
         try:
@@ -468,11 +472,19 @@ class HydroModel(nn.Module):
                     current = soil_water_mm(state)
                     change = (current - previous).abs()
                     previous = current
-                    if float(change.mean()) < tolerance:
+                    if measure(change) < tolerance:
                         break
         finally:
             self._equilibrium_running = False
-        converged = change is not None and float(change.mean()) < tolerance
+        converged = change is not None and measure(change) < tolerance
+        if getattr(self, "keep_equilibrium_point", False):
+            # Gradient de l'equilibre (trainer.equilibrium_gradient) : etat, etat interne des modules et cycle, pour rejouer le cycle avec graphe.
+            from meandre.training.selection_years import capture
+            self.equilibrium_point = dict(capture(self, state, 0, continue_state=True), cycle=cycle)
+        if change is not None and not converged:
+            # Troncons qui varient le plus au dernier cycle : indice dans le domaine et variation (mm), pour trouver ce qui ne converge pas.
+            _top = torch.topk(change.detach().flatten(), k=min(5, change.numel()))
+            print("[equilibre] troncons les plus lents (indice : mm au dernier cycle) : " + ", ".join(f"{int(i)} : {float(v):.1f}" for v, i in zip(_top.values, _top.indices)), flush=True)
         print(f"[equilibre] depart a l'equilibre : {n_cycles} cycles de {days} jours, {'atteint' if converged else 'NON ATTEINT'} ; variation de l'eau du sol au dernier cycle {float(change.mean()) if change is not None else float('nan'):.2f} mm en moyenne, {float(change.max()) if change is not None else float('nan'):.1f} mm au plus ; eau du sol moyenne {float(first.mean()):.0f} mm apres le premier cycle, {float(previous.mean()):.0f} mm au dernier", flush=True)
         return state.detach()
 
@@ -540,6 +552,10 @@ class HydroModel(nn.Module):
         spatial_params = self.spatial_encoder(
             node_coords, territorial.to_tensor(),
         )
+        # Gradient de l'equilibre : les sorties du champ deviennent une feuille dont on lit la jacobienne du cycle.
+        _leaf_hook = getattr(self, "spatial_leaf_hook", None)
+        if _leaf_hook is not None:
+            spatial_params = _leaf_hook(spatial_params)
         # Clone BV3C2 : charge une fois les fractions d'occupation brutes par nœud.
         if getattr(self.vertical_column, "soil_mode", "meandre") == "clone" \
                 and getattr(self.vertical_column, "_clone_static", "x") is None:
@@ -563,7 +579,7 @@ class HydroModel(nn.Module):
                 state = dataclasses.replace(
                     state,
                     theta1=frac * spatial_params.porosity_1,
-                    theta2=frac * spatial_params.porosity_2,
+                    theta2=frac * (spatial_params.porosity_3 if (getattr(self.vertical_column, "deep_slices", 0) and settings.get("column.slices_single_porosity")) else spatial_params.porosity_2),
                     theta3=frac * spatial_params.porosity_3)
             self.vertical_column.setup_simulate(
                 spatial_params, territorial, node_coords, state,
@@ -646,7 +662,7 @@ class HydroModel(nn.Module):
                              "s_gw", "canopy", "wetland",
                              "prod_surf", "prod_hypo", "prod_base",
                              "etr1", "etr2", "etr3",
-                             "etr_mh_mm", "wet_vol_mm", "subl_mm",
+                             "etr_mh_mm", "wet_vol_mm", "subl_mm", "etp_reach",
                              # PROFONDEUR DE GEL : calculee par Rankinen sur tout le
                              # profil (~3.2 m) mais jamais exposee, donc invisible aux
                              # diagnostics. Or son effet hydrologique est tronque a
@@ -788,8 +804,21 @@ class HydroModel(nn.Module):
                     hgm_queue = torch.zeros(self.n_nodes, _hgm_k.shape[1],
                                             device=lateral_inflow.device,
                                             dtype=lateral_inflow.dtype)
-                hgm_queue = hgm_queue + _hgm_k.to(lateral_inflow.device) * lateral_inflow.unsqueeze(1)
-                lateral_inflow = hgm_queue[:, 0]
+                # PORTEE DU NOYAU (routing.hillslope_kernel_scope, audit du 2026-12-01) : sous « surface », seul le ruissellement de surface
+                # est etale ; l'ecoulement hypodermique et de base, dont le transit de versant est deja dans sa loi, rejoint le troncon le jour meme.
+                _scope = settings.get("routing.hillslope_kernel_scope")
+                if _scope == "all":
+                    _spread, _direct = lateral_inflow, None
+                elif _scope == "surface":
+                    _fast = (getattr(vc_out, "diag", None) or {}).get("prod_fast")
+                    if _fast is None:
+                        raise ValueError("routing.hillslope_kernel_scope = 'surface' demande la colonne d'Hydrotel, qui rend le ruissellement de surface (prod_fast)")
+                    _spread = torch.minimum(torch.clamp(_fast, min=0.0), torch.clamp(lateral_inflow, min=0.0))
+                    _direct = lateral_inflow - _spread
+                else:
+                    raise ValueError(f"routing.hillslope_kernel_scope inconnu : {_scope!r} (all ou surface)")
+                hgm_queue = hgm_queue + _hgm_k.to(lateral_inflow.device) * _spread.unsqueeze(1)
+                lateral_inflow = hgm_queue[:, 0] if _direct is None else hgm_queue[:, 0] + _direct
                 hgm_queue = torch.cat([hgm_queue[:, 1:],
                                        torch.zeros_like(hgm_queue[:, :1])], dim=1)
 
@@ -932,7 +961,7 @@ class HydroModel(nn.Module):
                 step["etp"] = vc_out.diag["etp"]
                 step["etr"] = vc_out.diag["etr"]
                 step["snowmelt"] = vc_out.diag["snowmelt"]
-                for _k in ("etr_mh_mm", "wet_vol_mm", "subl_mm", "prof_gel_cm", "temps_non_traite",
+                for _k in ("etr_mh_mm", "wet_vol_mm", "subl_mm", "etp_reach", "prof_gel_cm", "temps_non_traite",
                            "profondeur_nappe_m", "etr_nappe", "capillary_rise_mm", "gw_withdrawal_mm", "layer3_lateral"):
                     # La colonne nomme `untreated_time` ce que le fichier de sortie nomme `temps_non_traite` : depuis le
                     # renommage du 2026-10-28 ce diagnostic n'etait plus collecte (corrige le 2026-11-18).
@@ -1059,6 +1088,7 @@ class HydroModel(nn.Module):
             etr_mh=stack_diagnostic("etr_mh_mm"),
             wet_vol=stack_diagnostic("wet_vol_mm"),
             sublimation=stack_diagnostic("subl_mm"),
+            etp_reach=stack_diagnostic("etp_reach"),
             frost_depth_cm=stack_diagnostic("prof_gel_cm"),
             prod_surf=stack_diagnostic("prod_surf"),
             prod_hypo=stack_diagnostic("prod_hypo"),
@@ -1342,6 +1372,15 @@ class HydroModel(nn.Module):
             return
         import torch as _t
         self._lake_area_km2 = _t.clamp(_t.as_tensor(lake_area_km2, dtype=_t.float32), min=1e-3)
+
+    def keep_start_under_new_slopes(self) -> bool:
+        """Garde le facteur du lit du point de reprise quand la pente de river_bed_factor change (`field_constraints.river_bed_slope_from`) ; rend vrai si la sortie a ete remise a l'echelle."""
+        before = float(settings.get("field_constraints.river_bed_slope_from"))
+        now = float(settings.get("field_constraints.river_bed_slope"))
+        if before <= 0.0 or before == now:
+            return False
+        self.spatial_encoder.rescale_raw_output("river_bed_factor", before / now)
+        return True
 
     def load(self, path: str | Path) -> None:
         """Load weights and module flags into this model instance in-place."""

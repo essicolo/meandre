@@ -1,0 +1,11 @@
+# La nappe part vide et l'entraînement ne fait que deux passes de mise en régime sur l'an 2000, contre vingt pour les passes de prévision : pendant les années notées de l'entraînement, la nappe lente se remplit encore (débit de base moyen du domaine 82 mm/an en 2003, 155 en 2010). Dans ces conditions, une nappe plus rapide coûte-t-elle à la perte de 2003-2018 aux cours d'eau à faible soutien, alors qu'elle y gagne avec la mise en régime de prévision ? Si oui, la mise en régime courte explique la vitesse collée à la borne lente. Même sonde que groundwater-et-probe-fast.toml (ensemble du modèle livré, poids figés, sans porte), avec la mise en régime de l'entraînement.
+[probe]
+data_root = "/home/essi/meandre-data/graph-gru/amont-u"
+device = "cuda"
+epoch = 16
+fractions = [0.0] # porte absente : le modèle tel qu'entraîné
+rate_factor = [1.0, 10.0, 100.0, 300.0] # vitesse de vidange de la nappe multipliée, une série par facteur
+spinup_passes = 2 # mise en régime de l'entraînement (spinup_passes de la configuration), au lieu de prediction_spinup_passes
+write_each_run = false # vrai : série de chaque course en plus de la moyenne
+full_fraction_logit = 20.0 # biais de la porte pour la part 1 (sigmoïde de 20 : 1 à 2e-9 près)
+runs = ["/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s0", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s1", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s2", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s3", "/home/essi/meandre-data/graph-gru/runs/nuit/ensemble-graines-plis/all-s4"]

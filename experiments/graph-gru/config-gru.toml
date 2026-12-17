@@ -1,0 +1,93 @@
+# Modèle de graphe à stocks commandés par une GRU (plan du 2026-12-09, .data/graph-gru/plan.md). Chaque valeur lue par train_graph.py est ici.
+
+[data]
+root = "D:/meandre-data/graph-gru/quebec"
+auxiliary = "D:/meandre-data/derives/auxiliaires"
+recession_targets = ".data/colonne-nappe/cibles-rivieres.csv" # exposant de récession b par station, relatif à la racine du dépôt principal
+bench_folds = "D:/meandre-data/graph-gru/bench-folds" # validations du banc de colonne, colonne « ecartee » : plis des stations jamais vues
+# Attributs du tronçon exclus de l entrée : position dans le réseau (aire drainée, ordre, distance à l exutoire), coefficients de calage d Hydrotel (pas des données), fractions brutes d occupation et texture de PHYSITEL (compositions, remplacées par leurs ilr)
+excluded_static = ["drainage_area_km2", "strahler_order", "dist_to_outlet_km", "c_ev_raw", "c_prod_raw", "ksat_bs_raw", "f_forest", "f_agriculture", "f_urban", "f_wetland", "f_water", "f_sand", "f_silt", "f_clay", "f_agriculture_raw", "f_bare_raw", "f_forest_conifer_raw", "f_forest_deciduous_raw", "f_forest_mixed_raw", "f_forest_raw", "f_urban_raw", "f_water_raw", "f_wetland_raw"]
+# Occupation du sol, entrée en ilr ; la texture de PHYSITEL est remplacée par celle de SIIGSOL, déjà en ilr
+cover_parts = ["f_forest_conifer_raw", "f_forest_deciduous_raw", "f_forest_mixed_raw", "f_agriculture_raw", "f_urban_raw", "f_water_raw", "f_wetland_raw", "f_bare_raw"]
+cover_zero_delta = 1e-4
+
+[period]
+spinup_start = "2000-01-01"
+train_start = "2001-01-01"
+train_end = "2018-12-31"
+score_start = "2003-01-01" # la perte d'entraînement commence ici, après deux ans de mise en régime dans le graphe
+val_start = "2019-01-01"
+val_end = "2021-12-31"
+spinup_passes = 2 # passages de l'année de mise en régime, sans gradient, pour remplir la nappe
+
+[cell]
+hidden = 16
+latent_dim = 8
+static_hidden = 32
+n_monotone = 3
+root_capacity_mm = 150.0
+hillslope_capacity_mm = 50.0
+hillslope_max_residence_days = 20.0 # au-delà de trois semaines sèches, le débit vient de la nappe
+groundwater_storage_ref_mm = 100.0
+groundwater_baseflow_ref_mm_day = 0.5
+groundwater_rate_log_range = 3.4 # facteur 30 au plus autour de la valeur commune
+capacity_log_range = 1.6 # facteur 5 au plus
+temperature_scale_c = 5.0
+min_land_share = 0.05 # part de terre minimale d'un tronçon pour ramener le pompage à la surface de terre
+groundwater_floor_mm = 1e-3 # plancher du stock dans la puissance n-1 de la loi de vidange, pour un gradient fini quand le pompage vide la nappe
+gate_chunk_days = 365 # jours par point de contrôle du gradient, pour la GRU et la boucle des stocks et du routage
+compile_step = true # pas journalier de la cellule compilé par torch.compile (opérations fusionnées, mêmes calculs)
+split_reads_hillslope = true # le partage entre écoulement hypodermique et recharge lit le remplissage du versant : un versant bas envoie son eau à la nappe
+gru_reads_stores = true # vrai : la GRU avance jour par jour dans la boucle des stocks et lit leur niveau (neige, zone racinaire, versant, nappe)
+snow_scale_mm = 100.0 # échelle du stock de neige lu par la GRU
+mass_cells = 0 # K > 0 : K cellules de masse (LSTM conservatif) remplacent la zone racinaire et le versant
+mass_output_bias = 0.0 # biais de départ de la porte de sortie des cellules
+open_water_in_cell = true # vrai : la pluie sur l'eau libre hors lacs routés passe par la cellule comme le reste du tronçon, sans chemin propre
+open_water_store = false # eau libre hors lacs routés : réservoir linéaire de temps de séjour appris (faux : la pluie sur l'eau libre va à la rivière le jour même)
+pumping_deficit_from_river = false # vrai : le pompage que la nappe locale ne fournit pas est pris à la rivière du tronçon (recharge induite par le puits)
+open_water_residence_days = 10.0 # temps de séjour de départ de l'eau libre hors lacs routés, en jours
+open_water_residence_log_range = 2.302585 # le temps de séjour appris reste entre la valeur de départ divisée et multipliée par 10
+# Biais de départ des portes (neige, fonte, ruissellement, évapotranspiration, percolation, vidange du versant, part hypodermique)
+initial_gate_bias = [0.0, -3.0, -3.0, 1.0, -2.0, -2.0, 0.0]
+
+[routing]
+compile_step = true # pas journalier du routage compilé par torch.compile
+scheme = "travel_time" # muskingum : sous-pas à entrée constante, sans translation journalière ; travel_time : réservoir journalier par tronçon de retard moyen longueur / célérité (meandre, routing.scheme)
+celerity_m_s = 0.7 # temps de parcours = longueur du tronçon / célérité ; 0,7 m/s, valeur déclarée par meandre pour un entraînement depuis zéro (perte indistincte entre 0,5 et 1 m/s en passe avant)
+muskingum_x = 0.2
+substeps = 24
+operator_block = 4096
+lake_k_default = 1e-4 # tarage des lacs sans bloc lac, comme [routed_lakes] de meandre
+lake_beta_default = 1.5
+
+[loss]
+w_flow = 1.0
+w_snow = 0.5 # NEISIM, équivalent en eau du stock de neige
+w_recession = 1.0 # temps de vidange des jours secs d'été, bas et hauts débits ; doublé le 9 décembre : aux hauts débits, la vidange ne convergeait pas à 0,5 (pli 0, époques 1 à 5)
+w_storms = 0.5 # part ruisselée des orages d'été par classe de pluie et humidité préalable
+band = 1.5 # plage admise des cibles auxiliaires, rapport simulé sur observé
+w_band = 0.0 # part des écarts des cibles auxiliaires (temps de vidange, cases régionales des orages) qui sort de la plage admise ; nul : la plage ne sert qu'au jugement
+peak_quantile = 0.75 # seuil des pointes de la perte de débit, quantile des débits observés d'entraînement
+min_valid_days = 100 # jours observés minimaux pour qu'une station entre dans la perte
+snow_months = [11, 12, 1, 2, 3, 4, 5] # mois où NEISIM entre dans la perte
+
+[recession]
+months = [6, 7, 8, 9, 10] # mois des récessions d'été
+dry_precip_mm = 1.0 # pluie de bassin maximale la veille, le jour et le lendemain d'un jour sec
+min_days = 50 # jours secs minimaux par station
+low_quantile = 0.2 # bas débits : quantile supérieur
+high_quantile = 0.8 # hauts débits : quantile inférieur
+
+[training]
+epochs = 20
+lr = 3e-3
+max_batch_nodes = 3500 # tronçons par lot ; le temps d'une époque suit le nombre de lots (boucle des jours séquentielle) ; 3 500 tronçons tiennent dans environ 7 Go, une seule course sur la carte
+seed = 7
+clip_grad_norm = 1.0
+window_days = 0 # > 0 : un pas d optimisation par fenêtre de ce nombre de jours, état transmis sans gradient d une fenêtre à la suivante ; 0 : un pas par lot sur toute la période
+
+[quantile]
+taus = [0.05, 0.10, 0.25, 0.75, 0.90, 0.95] # niveaux de la tête de quantiles, autour de la médiane qu'est le débit simulé
+hidden = 32 # largeur de la couche cachée de la tête
+lr = 1e-2 # taux d'apprentissage de la tête, débit simulé gelé
+iterations = 500 # itérations de la tête, sur toute la période d'entraînement à la fois

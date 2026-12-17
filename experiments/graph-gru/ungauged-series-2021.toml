@@ -1,0 +1,10 @@
+# Séries de tronçon non jaugé de l'ensemble de graines et de plis, séries de validation jusqu'en 2021 : enveloppe des stations jamais vues, scores empruntés à la station la plus proche d'un autre pli ; lue par ungauged_series.py.
+[ungauged]
+target_years = [2019, 2021] # années jugées ; la série du pli s'arrête en 2021
+source_years = [2002, 2021] # années des scores de la moyenne des graines, l'année jugée exclue
+scale_years = [2002, 2018] # années du débit moyen observé qui divise les grandeurs jugées
+summer_months = [6, 7, 8, 9]
+min_summer_share = 0.9 # part des jours d'été mesurés pour juger le minimum sur 7 jours
+min_year_share = 0.9 # part des jours de l'année mesurés pour juger le maximum annuel
+score_clip = 8.0 # borne des scores empruntés ; les années 2002-2018 vont de -9,1 à 7,2
+seed = 0

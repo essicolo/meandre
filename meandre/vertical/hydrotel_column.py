@@ -23,6 +23,7 @@ DÉCISIONS Phase A (paramètres du constructeur) :
     → alimente la porte gel du sol (remplace le frost.py problématique).
 """
 from __future__ import annotations
+import math
 import os
 
 from dataclasses import dataclass
@@ -53,6 +54,24 @@ def _interp1d(x, xp, fp):
 
 
 _HILLSLOPE_LENGTH_CACHE: dict = {}
+_MISSING_REPORTED: set = set()
+
+
+def _lookup(table, median, keys, setting_key, path):
+    """Valeurs d'une table par troncon pour les cles donnees. Un troncon absent prend la mediane de la table sous
+    column.auxiliary_table_missing = median (defaut, annonce une fois par table et par domaine) et arrete sous « error »."""
+    values = [table.get(k) for k in keys]
+    missing = sum(v is None for v in values)
+    if missing:
+        mode = settings.get("column.auxiliary_table_missing")
+        if mode == "error":
+            raise ValueError(f"{setting_key} : {missing} troncons sur {len(keys)} absents de {path}")
+        if mode != "median":
+            raise ValueError(f"column.auxiliary_table_missing inconnu : {mode!r} (attendu median ou error)")
+        if (path, len(keys)) not in _MISSING_REPORTED:
+            print(f"[tables] {setting_key} : {missing} troncons sur {len(keys)} absents de la table, mis a sa mediane {median:.3g}")
+            _MISSING_REPORTED.add((path, len(keys)))
+    return [median if v is None else v for v in values]
 
 
 def hillslope_length_at(node_coords):
@@ -72,7 +91,7 @@ def hillslope_length_at(node_coords):
     table, median = _HILLSLOPE_LENGTH_CACHE[path]
     c = node_coords.detach().cpu().double().numpy()
     keys = np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)
-    return torch.tensor([table.get(k, median) for k in keys.tolist()], dtype=torch.float32)
+    return torch.tensor(_lookup(table, median, keys.tolist(), "groundwater.hillslope_length_table", path), dtype=torch.float32)
 
 _INITIAL_DEPTH_CACHE: dict = {}
 
@@ -94,6 +113,8 @@ def initial_water_table_depth_at(node_coords):
 
 
 _ROCK_CACHE: dict = {}
+# Plancher de la fraction de sol fsa dans les divisions qui rapportent une hauteur du troncon a la surface de sol (ETR, prelevement souterrain, infiltration du milieu humide) ; le bilan du pilote (meandre/run/water_balance.py) rapporte l'eau du sol au troncon avec le meme plancher.
+SOIL_FRACTION_FLOOR = 1e-3
 _BEDROCK_CACHE: dict = {}
 
 
@@ -110,7 +131,30 @@ def bedrock_depth_at(node_coords):
         _BEDROCK_CACHE[path] = (dict(zip(keys, t["depth_to_bedrock_m"].tolist())), float(t["depth_to_bedrock_m"].median()))
     table, median = _BEDROCK_CACHE[path]
     c = node_coords.detach().cpu().double().numpy()
-    return torch.tensor([table.get(k, median) for k in (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist()], dtype=torch.float32)
+    return torch.tensor(_lookup(table, median, (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist(), "column.bedrock_depth_table", path), dtype=torch.float32)
+
+
+_RIVER_HAND_CACHE: dict = {}
+
+
+def river_bed_hand_at(node_coords):
+    """Hauteur moyenne au-dessus du drainage (m) de chaque troncon, lue dans column.river_bed_hand_table (colonnes lon, lat,
+    river_depth_m ; experiments/topographic-index/build_river_depth_table.py) et appariee aux coordonnees [lon, lat] arrondies a
+    1e-4 degre ; un troncon absent suit column.auxiliary_table_missing (2026-12-01)."""
+    import numpy as np
+    import pandas as pd
+    path = settings.get("column.river_bed_hand_table")
+    if not path:
+        raise ValueError("column.river_bed_depth = hand_plus_channel demande column.river_bed_hand_table")
+    path = os.path.expandvars(str(path).replace("{DERIVES}", os.environ.get("MEANDRE_DERIVES", "")))
+    if path not in _RIVER_HAND_CACHE:
+        t = pd.read_parquet(path, columns=["lon", "lat", "river_depth_m"])
+        t = t[np.isfinite(t["river_depth_m"].to_numpy())]
+        keys = (np.round(t["lon"].to_numpy().astype(np.float64), 4) * 1e6 + np.round(t["lat"].to_numpy().astype(np.float64), 4)).tolist()
+        _RIVER_HAND_CACHE[path] = (dict(zip(keys, t["river_depth_m"].tolist())), float(t["river_depth_m"].median()))
+    table, median = _RIVER_HAND_CACHE[path]
+    c = node_coords.detach().cpu().double().numpy()
+    return torch.tensor(_lookup(table, median, (np.round(c[:, 0], 4) * 1e6 + np.round(c[:, 1], 4)).tolist(), "column.river_bed_hand_table", path), dtype=torch.float32)
 
 
 def layers_to_bedrock(z1, z2, z3, depth):
@@ -122,6 +166,65 @@ def layers_to_bedrock(z1, z2, z3, depth):
     deep = depth >= learned
     scale = depth / torch.clamp(learned, min=1e-6)
     return (torch.where(deep, z1, z1 * scale), torch.where(deep, z2, z2 * scale), torch.where(deep, depth - z1 - z2, z3 * scale))
+
+
+def compartment_bounds(z1, z2, z3, n_slices):
+    """Haut et bas (m sous la surface, (M, 1 + N)) de la couche 1 puis des N tranches egales du sol profond, d'epaisseur (Z2 + Z3) / N."""
+    dz = (z2 + z3) / n_slices
+    i = torch.arange(n_slices + 1, device=z1.device, dtype=z1.dtype)
+    edges = torch.cat([torch.zeros_like(z1)[:, None], z1[:, None] + i[None, :] * dz[:, None]], dim=1)
+    return edges[:, :-1], edges[:, 1:]
+
+
+def intercept_snow(stored, snow, f_forest, rain_capacity, tmax, snow_capacity_mm, unloading_per_day):
+    """Neige interceptee par le couvert forestier (mm du troncon). Chargement de Hedstrom et Pomeroy (1998), I <- I + (I_max - I)(1 - exp(-f S / I_max)),
+    I_max = f x snow_capacity_mm, f la fraction forestiere, S la neige du jour ; puis la part du reservoir au-dela de la capacite de pluie tombe au sol,
+    entiere si tmax > 0 degre, sinon au taux unloading_per_day. Rend (reservoir, neige qui atteint le sol) ; la masse se conserve :
+    reservoir + neige au sol = reservoir de la veille + neige du jour."""
+    s_max = f_forest * snow_capacity_mm
+    room = torch.clamp(s_max - stored, min=0.0)
+    caught = room * -torch.expm1(-f_forest * snow / torch.clamp(s_max, min=1e-9))
+    caught = torch.where(s_max > 0.0, torch.minimum(caught, snow), torch.zeros_like(caught))
+    stored = stored + caught
+    excess = torch.clamp(stored - rain_capacity, min=0.0)
+    rate = torch.where(tmax > 0.0, torch.ones_like(tmax), torch.full_like(tmax, unloading_per_day))
+    unloaded = excess * rate
+    return stored - unloaded, snow - caught + unloaded
+
+
+def withdraw_from_layer3(theta3, theta_r3, z3, fsa, withdrawal_mm, on_reach_area):
+    """Prelevement (negatif) ou rejet (positif) souterrain pris dans l'eau de la couche 3 du profil jusqu'au roc. withdrawal_mm est une hauteur
+    sur l'aire locale du troncon (mm/j) ; theta3 une teneur par unite de surface de sol, sur l'epaisseur z3 (m). Sous on_reach_area, la hauteur
+    est divisee par la fraction de sol fsa, et l'eau disponible au-dessus de theta_r3 multipliee par fsa : le troncon perd exactement le
+    prelevement, borne par cette eau. Sinon (modele anterieur) le troncon n'en perd que fsa fois. Rend (theta3, hauteur prise en mm du troncon
+    sous on_reach_area, de sol sinon)."""
+    z3_mm = z3 * 1000.0
+    if on_reach_area:
+        z3_mm = z3_mm * torch.clamp(fsa, min=SOIL_FRACTION_FLOOR)
+    available = torch.clamp(theta3 - theta_r3, min=0.0) * z3_mm
+    taken = torch.maximum(withdrawal_mm, -available)
+    return theta3 + taken / z3_mm, taken
+
+
+def saturated_below_bed(slices, z1, z2, z3, bed_depth, thetas):
+    """Teneurs de depart des tranches saturees sous le lit de la riviere (column.cold_start_saturated_below_bed, 2026-12-01).
+    Sous le lit, l'eau ne s'ecoule pas vers le troncon et la base est fermee : a l'equilibre, cette partie du profil est saturee. Partir
+    de 0,9 de la porosite obligeait la mise a l'equilibre a la remplir par la seule percolation, plus de 50 cycles annuels au Saint-Laurent
+    sud-ouest. La part de chaque tranche situee sous le lit (profondeur sous la surface) prend la teneur a saturation ; le reste garde la sienne."""
+    n = slices.shape[1]
+    dz = (z2 + z3) / n
+    i = torch.arange(n, device=slices.device, dtype=slices.dtype)
+    top = torch.as_tensor(z1, dtype=slices.dtype, device=slices.device).reshape(-1, 1) + i[None, :] * dz[:, None]
+    share = torch.clamp((top + dz[:, None] - bed_depth[:, None]) / torch.clamp(dz[:, None], min=1e-9), 0.0, 1.0)
+    return slices * (1.0 - share) + thetas[:, None] * share
+
+
+def bedrock_depth_with_floor(depth, minimum):
+    """Profondeur du profil au-dessus du roc bornée par column.bedrock_depth_min_m (2026-12-01) : la carte moyennée sur un tronçon
+    descend à 1 cm sur le roc affleurant, où les tranches deviennent des lamelles et le pas implicite singulier. None : inchangée."""
+    if minimum is None:
+        return depth
+    return torch.clamp(depth, min=float(minimum))
 
 
 
@@ -161,6 +264,8 @@ class HydrotelColumnState:
     uh_s2: Tensor | None = None
     uh_s3: Tensor | None = None
     uh_s4: Tensor | None = None
+    # Teneurs des tranches profondes (column.deep_slices), (n_nodes, N) ; None sans tranches ou avant le premier pas.
+    slices: Tensor | None = None
 
     def detach(self) -> "HydrotelColumnState":
         sn = {}
@@ -170,7 +275,7 @@ class HydrotelColumnState:
         return HydrotelColumnState(
             self.theta1.detach(), self.theta2.detach(), self.theta3.detach(),
             sn, self.frost_profile.detach(), self.wet_vol.detach(),
-            _d(self.uh_s1), _d(self.uh_s2), _d(self.uh_s3), _d(self.uh_s4))
+            _d(self.uh_s1), _d(self.uh_s2), _d(self.uh_s3), _d(self.uh_s4), _d(self.slices))
 
 
 class HydrotelColumn(nn.Module):
@@ -261,6 +366,16 @@ class HydrotelColumn(nn.Module):
         # à 0.63/0.55 d'Hydrotel contre 0.96/0.95 sur OUTV).
         self.soil = BV3C2Clone(n_substep=soil_n_substep, static=soil_static,
                                frozen_gate_continuous=frozen_gate_continuous)
+        # SOL A N TRANCHES (column.deep_slices, 2026-11-29) : les couches 2 et 3 deviennent un seul sol decoupe en tranches egales
+        # (meandre/vertical/deep_slices.py) ; 0 garde le clone, sans rien changer.
+        self.deep_slices = int(settings.get("column.deep_slices") or 0)
+        self.deep_soil = None
+        # Crochet du gradient propage (trainer.propagated_state_gradient, etat « slices ») : appele en fin de setup_simulate
+        # avec l'etat interne, il remplace les teneurs des tranches par des feuilles ; None hors de ce reglage.
+        self.slices_start_hook = None
+        if self.deep_slices:
+            from meandre.vertical.deep_slices import DeepSliceSoil
+            self.deep_soil = DeepSliceSoil(self.deep_slices, soil_n_substep, frozen_gate_continuous=frozen_gate_continuous)
         if compile_soil:
             # FORMES DYNAMIQUES, opt-in (2026-09-15). A formes fixes, chaque domaine d'une
             # taille differente recompile de zero : mesure du jour, huit minutes et demie
@@ -374,7 +489,16 @@ class HydrotelColumn(nn.Module):
         f_water = z("f_water_raw", 0.0); f_lake = z("lake_fraction_raw", 0.0)
         f_urban = z("f_urban_raw", 0.0); f_forest = z("f_forest_raw", 0.0)
         f_wet = z("f_wetland_raw", 0.0)
-        fse = torch.clamp(f_water + f_lake, 0.0, 1.0)
+        # FRACTION D'EAU LIBRE (column.open_water_fraction, audit du 2026-12-01) : lake_fraction_raw vaut la fraction d'eau de tout troncon
+        # qui n'est pas un lac et n'existe que dans la base de l'Outaouais moyen ; ajoutee a f_water_raw, elle double l'eau libre de ce
+        # territoire simule seul, et disparait du domaine provincial (intersection des attributs). « land_cover » ne lit que f_water_raw.
+        _owf = settings.get("column.open_water_fraction")
+        if _owf == "land_cover":
+            fse = torch.clamp(f_water, 0.0, 1.0)
+        elif _owf == "water_and_lake":
+            fse = torch.clamp(f_water + f_lake, 0.0, 1.0)
+        else:
+            raise ValueError(f"column.open_water_fraction inconnu : {_owf!r} (water_and_lake ou land_cover)")
         fsi = torch.clamp(f_urban, 0.0, 1.0)
         fsa = torch.clamp(1.0 - fse - fsi, 0.0, 1.0)
         # GARDE-FOU D'ENTRÉES (dette #3 du registre). `get_physical` renvoie None quand
@@ -459,11 +583,11 @@ class HydrotelColumn(nn.Module):
                 se_c = se_f = se_d = sp.T_melt
             else:
                 se_c = se_f = se_d = torch.zeros_like(like)
-            tgeo = torch.full_like(like, 0.5); dmax = torch.full_like(like, 466.0)
+            tgeo = torch.full_like(like, float(settings.get("snow.ground_melt_mm_per_day"))); dmax = torch.full_like(like, 466.0)
             tass = torch.full_like(like, 0.1)
         # FONTE PAR LA CHALEUR DU SOL (2026-10-09, opt-in) : le calage d'Hydrotel pose 0,5 mm/j
-        # constants tout l'hiver ; SNOW-17 (Anderson 2006) place la fonte journaliere au sol
-        # entre 0 et 0,3 mm/j. None = clone fidele.
+        # constants tout l'hiver (snow.ground_melt_mm_per_day hors calage regional) ; SNOW-17 (Anderson 2006)
+        # place la fonte journaliere au sol entre 0 et 0,3 mm/j. Attribut absent = reglage declare.
         _gm = getattr(self, "ground_melt_mm_per_day", None)
         if _gm is not None:
             tgeo = torch.full_like(like, float(_gm))
@@ -513,6 +637,7 @@ class HydrotelColumn(nn.Module):
             if getattr(sp, "bedrock_depth_factor", None) is not None:
                 # Profondeur de la carte corrigee par le facteur appris par troncon, borne de 0,25 a 4 et rappele vers 1 en moyenne.
                 _depth = _depth * sp.bedrock_depth_factor
+            _depth = bedrock_depth_with_floor(_depth, settings.get("column.bedrock_depth_min_m"))
             _z1, _z2, _z3 = layers_to_bedrock(_z1, sp.Z2, sp.Z3, _depth)
             sp = _copy.copy(sp)
             sp.Z1, sp.Z2, sp.Z3 = _z1, _z2, _z3
@@ -536,19 +661,67 @@ class HydrotelColumn(nn.Module):
                       canopy_agriculture_fraction=torch.clamp(z("f_agriculture_raw", 0.0), 0.0, 1.0),
                       cin=torch.full_like(like, float(settings.get("column.courant_variation"))),
                       fsa=fsa, fse=fse, fsi=fsi, coef_recharge=torch.zeros_like(like))
+        # LIT DE LA RIVIERE (column.river_bed_depth, 2026-12-01) : profondeur du lit sous la surface par troncon, geometrie hydraulique a
+        # pleins bords sur l'aire drainee ; lue par l'ecoulement lateral de Dupuit des couches et des tranches. Absente sous « none ».
+        from meandre.vertical.soil_processes import river_bed_depth as _river_bed_depth
+        # Sous « hand_plus_channel » (audit du 2026-12-01, defaut 3) la profondeur est comptee depuis la surface MOYENNE du versant :
+        # hauteur moyenne au-dessus du drainage du troncon (column.river_bed_hand_table) plus la profondeur a pleins bords.
+        _bed_mode = settings.get("column.river_bed_depth")
+        _hand = river_bed_hand_at(node_coords) if _bed_mode == "hand_plus_channel" else None
+        _bed = _river_bed_depth(gp("area_km2_physical") if _bed_mode != "none" else None, hand_m=_hand)
+        if settings.get("column.river_bed_learned"):
+            if _bed is None:
+                raise ValueError("column.river_bed_learned demande column.river_bed_depth")
+            _bed = _bed * sp.river_bed_factor.to(_bed)
+        # Facteur par troncon sur la profondeur du lit, pose par une campagne de parametres (meandre/run/parameter_copies.py) ; absent en usage normal.
+        _bed_factor = getattr(self, "river_bed_factor", None)
+        if _bed is not None and _bed_factor is not None:
+            _bed = _bed * _bed_factor.to(_bed)
+        if _bed is not None:
+            _bed = _bed.to(device=like.device, dtype=like.dtype)
+            p_soil["river_bed_depth_m"] = _bed
+            if not getattr(self, "_river_bed_reported", False):
+                _q = torch.quantile(_bed.detach().double().cpu(), torch.tensor([0.1, 0.5, 0.9], dtype=torch.float64))
+                _base = (p_soil["z1"] + sp.Z2 + sp.Z3).detach().to(_bed)
+                _below = float((_bed >= _base).double().mean())
+                print(f"[lit] profondeur du lit sous la surface ({_bed_mode}), {_bed.numel()} troncons : 10e centile {_q[0]:.2f} m, mediane {_q[1]:.2f} m, 90e centile {_q[2]:.2f} m ; lit au niveau du roc ou dessous (base du profil) sur {100.0 * _below:.1f} % des troncons")
+                self._river_bed_reported = True
         # Exposant de l'aire contributive par troncon (column.saturated_area_exponent_from_field, R672) ; lu par bv3c2 seulement si le reglage est pose.
         if getattr(sp, "vsa_exponent", None) is not None:
             p_soil["vsa_exponent"] = sp.vsa_exponent
         # MUALEM-VAN GENUCHTEN (column.retention = "van_genuchten", 2026-11-03) : n est la sortie
         # vg_n du champ ; theta_r et alpha font passer la courbe par la capacite au champ et le
         # point de fletrissement de chaque couche. Sans le reglage, Campbell (clone fidele).
-        fc2, wp2, wp3 = sp.theta_fc_2, sp.theta_wp_2, sp.theta_wp_3
+        # COURBE PARAMETREE DIRECTEMENT (column.vg_direct, 2026-11-30, decision d'Essi) : alpha et n appris par troncon pour la couche 1
+        # (vg_alpha_1, vg_n_1) et pour le sol profond, couches 2 et 3 et tranches (vg_alpha_deep, vg_n_deep) ; theta_s est la porosite de
+        # la couche, theta_r celui de la classe de texture du troncon (vg_residual, pose par le pilote, non appris). Ni capacite au champ ni
+        # point de fletrissement : fc2, wp2, wp3 valent None et toute lecture restante echoue au lieu d'agir en silence.
+        vg_direct = bool(settings.get("column.vg_direct"))
+        if vg_direct:
+            if settings.get("column.retention") != "van_genuchten":
+                raise ValueError("column.vg_direct demande column.retention = 'van_genuchten'")
+            if settings.get("column.water_stress") != "matric":
+                raise ValueError("column.vg_direct demande column.water_stress = 'matric' : le stress sur l'eau utile lit la capacite au champ et le point de fletrissement")
+            if getattr(self, "deep_retention", None) is not None:
+                raise ValueError("column.vg_direct et column.deep_retention_pedotransfer s'excluent : la pedotransfert donne une capacite au champ et un point de fletrissement")
+            _residual = getattr(self, "vg_residual", None)
+            if _residual is None:
+                raise ValueError("column.vg_direct demande la teneur residuelle par troncon (set_vg_residual, tiree de column.vg_texture_table)")
+            _thr1 = _residual["1"].to(like)
+            _thrd = _residual["deep"].to(like)
+            for _i, (_ths, _thr, _alpha, _n) in enumerate(((sp.porosity_1, _thr1, sp.vg_alpha_1, sp.vg_n_1), (sp.porosity_2, _thrd, sp.vg_alpha_deep, sp.vg_n_deep), (sp.porosity_3, _thrd, sp.vg_alpha_deep, sp.vg_n_deep)), start=1):
+                if not bool((_thr < _ths).all()):
+                    raise ValueError(f"column.vg_direct : teneur residuelle de la couche {_i} au-dessus de la porosite apprise sur certains troncons")
+                p_soil[f"vg_n{_i}"], p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"] = _n, _thr, _alpha
+            fc2 = wp2 = wp3 = None
+        else:
+            fc2, wp2, wp3 = sp.theta_fc_2, sp.theta_wp_2, sp.theta_wp_3
         deep = getattr(self, "deep_retention", None)
         if deep is not None:
             fc2 = torch.minimum(deep[2]["theta_fc"].to(like), sp.porosity_2 - 1e-4)
             wp2 = torch.minimum(deep[2]["theta_wp"].to(like), fc2 - 1e-4)
             wp3 = torch.minimum(deep[3]["theta_wp"].to(like), sp.theta_fc_3 - 1e-4)
-        if settings.get("column.retention") == "van_genuchten":
+        if settings.get("column.retention") == "van_genuchten" and not vg_direct:
             from meandre.hydrotel.bv3c2 import vg_through
             for _i, (_ths, _fc, _wp) in enumerate(((sp.porosity_1, sp.theta_fc_1, sp.theta_wp_1), (sp.porosity_2, fc2, wp2), (sp.porosity_3, sp.theta_fc_3, wp3)), start=1):
                 _thr, _alpha = vg_through(_ths, _fc, _wp, sp.vg_n)
@@ -562,9 +735,14 @@ class HydrotelColumn(nn.Module):
             # CONDUCTIVITE DECROISSANTE AVEC LA PROFONDEUR (column.conductivity_decay, 2026-11-28) : couche 3 seulement, longueur apprise par troncon.
             _decay3 = sp.conductivity_decay_length if settings.get("column.conductivity_decay") else None
             for _i, (_z, _ths, _ks, _decay) in ((2, (sp.Z2, sp.porosity_2, sp.K_sat_2 / 24.0, None)), (3, (sp.Z3, sp.porosity_3, sp.K_sat_3 / 24.0, _decay3))):
-                p_soil[f"hydrostatic{_i}"] = _hydrostatic_table(_z, _ths, p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"], p_soil[f"vg_n{_i}"], _ks, decay_length=_decay) + (_ks,)
+                # Hauteur du lit au-dessus de la base de la couche, z_base - d (column.river_bed_depth) ; None sans lit.
+                _base = p_soil["z1"] + sp.Z2 + (sp.Z3 if _i == 3 else 0.0)
+                _bed_h = None if _bed is None else _base - _bed
+                p_soil[f"hydrostatic{_i}"] = _hydrostatic_table(_z, _ths, p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"], p_soil[f"vg_n{_i}"], _ks, decay_length=_decay, bed_height=_bed_h) + (_ks,)
+        elif settings.get("column.conductivity_decay") and int(settings.get("column.deep_slices") or 0) > 0:
+            p_soil["conductivity_decay_length_m"] = sp.conductivity_decay_length
         elif settings.get("column.conductivity_decay"):
-            raise ValueError("column.conductivity_decay demande column.lateral_transmissivity = 'hydrostatic'")
+            raise ValueError("column.conductivity_decay demande column.lateral_transmissivity = 'hydrostatic' ou column.deep_slices")
         elif settings.get("column.lateral_transmissivity") != "field_capacity":
             raise ValueError(f"column.lateral_transmissivity inconnu : {settings.get('column.lateral_transmissivity')}")
         # PROFIL DE SOL DECLARE (2026-09-20). Quand une section `[soil]` a ete lue, elle
@@ -603,13 +781,14 @@ class HydrotelColumn(nn.Module):
             _lca = getattr(self, "_land_cover", None) or {}
             if "f_agriculture_raw" in _lca:
                 p_soil["agri_frac"] = torch.as_tensor(_lca["f_agriculture_raw"]).to(like)
-            p_soil["thetacc2"] = fc2
-            p_soil["thetacc3"] = sp.theta_fc_3
-            # Points de fletrissement des couches 2 et 3, lus par la vidange lente au-dessus
-            # du point de fletrissement (2026-10-02) ; sorties du champ jusque-la mortes.
-            p_soil["thetapf1"] = sp.theta_wp_1
-            p_soil["thetapf2"] = wp2
-            p_soil["thetapf3"] = wp3
+            if not vg_direct:
+                p_soil["thetacc2"] = fc2
+                p_soil["thetacc3"] = sp.theta_fc_3
+                # Points de fletrissement des couches 2 et 3, lus par la vidange lente au-dessus
+                # du point de fletrissement (2026-10-02) ; sorties du champ jusque-la mortes.
+                p_soil["thetapf1"] = sp.theta_wp_1
+                p_soil["thetapf2"] = wp2
+                p_soil["thetapf3"] = wp3
         # COUPLAGE NAPPE-COLONNE (opt-in, 2026-09-19). La percolation au bas du profil
         # suppose un gradient unitaire, ce qui n'a de sens que si la surface libre est
         # NETTEMENT plus bas. Quand la nappe remonte jusqu'a la base du sol, le gradient
@@ -713,10 +892,10 @@ class HydrotelColumn(nn.Module):
             lo = forest * float(flo) + agri * float(alo) + other * float(olo)
             hi = forest * float(fhi) + agri * float(ahi) + other * float(ohi)
             kc = torch.clamp(kc, min=lo, max=hi)
-        p_etr = dict(thetacc=sp.theta_fc_1, thetapf=sp.theta_wp_1, alpha=alpha * torch.ones_like(like),
+        p_etr = dict(thetacc=None if vg_direct else sp.theta_fc_1, thetapf=None if vg_direct else sp.theta_wp_1, alpha=alpha * torch.ones_like(like),
                      des=torch.full_like(like, float(settings.get("column.etr_des"))), coef_assech=torch.full_like(like, float(settings.get("column.etr_drying_coefficient"))),
                      z11=z11, z22=z22, z33=z33, classes=et_classes, K_c=kc, class_names=list(self._pheno_names))
-        if settings.get("column.root_zone_stress") == "layered":
+        if settings.get("column.root_zone_stress") == "layered" and not vg_direct:
             p_etr["layered"] = ((fc2, wp2), (sp.theta_fc_3, wp3))
         # STRESS EN POTENTIEL MATRICIEL (column.water_stress = matric, 2026-11-26) : succion de chaque couche par sa courbe de van Genuchten, loi en S de van Genuchten (1987), compensation de Jarvis (1989).
         _water_stress = settings.get("column.water_stress")
@@ -726,7 +905,11 @@ class HydrotelColumn(nn.Module):
             _wc = float(settings.get("column.water_stress_compensation"))
             if not 0.0 < _wc <= 1.0:
                 raise ValueError(f"column.water_stress_compensation doit etre dans ]0, 1] : {_wc}")
-            p_etr["matric"] = {"layers": tuple((_ths, p_soil[f"vg_n{_i}"], p_soil[f"theta_r{_i}"], p_soil[f"vg_alpha{_i}"]) for _i, _ths in ((1, sp.porosity_1), (2, sp.porosity_2), (3, sp.porosity_3))),
+            # Sous column.slices_single_porosity, la couche 2 fictive des tranches prend leur courbe, celle de la couche 3 : porosite,
+            # teneur residuelle, alpha et n (audit du 2026-12-01).
+            _l2 = 3 if (self.deep_slices and settings.get("column.slices_single_porosity")) else 2
+            _ths2 = sp.porosity_3 if _l2 == 3 else sp.porosity_2
+            p_etr["matric"] = {"layers": tuple((_ths, p_soil[f"vg_n{_j}"], p_soil[f"theta_r{_j}"], p_soil[f"vg_alpha{_j}"]) for _ths, _j in ((sp.porosity_1, 1), (_ths2, _l2), (sp.porosity_3, 3))),
                                "psi50": float(settings.get("column.water_stress_psi50_m")), "shape": float(settings.get("column.water_stress_shape")), "compensation": _wc}
         elif _water_stress != "available_water":
             raise ValueError(f"column.water_stress inconnu : {_water_stress}")
@@ -859,6 +1042,12 @@ class HydrotelColumn(nn.Module):
         elif settings.get("column.saturated_area_law") != "surface_layer":
             raise ValueError(f"column.saturated_area_law inconnu : {settings.get('column.saturated_area_law')}")
         self.params_from_nerf(spatial_params, territorial, node_coords)
+        # REGLAGES SANS EFFET (audit du 2026-12-01) : ce que la recette pose et qu'aucun module actif ne lit, imprime une fois.
+        if not getattr(self, "_inert_checked", False):
+            self._inert_checked = True
+            from meandre.vertical.inert_settings import inert_settings
+            for _message in inert_settings(getattr(self, "soil_profile", None)):
+                print(f"[colonne] AVERTISSEMENT reglage sans effet : {_message}", flush=True)
         # ROC FRACTURE SOUS LE PROFIL (groundwater.fractured_rock, 2026-11-28) : porosite de drainage et conductivite de la table du
         # roc, epaisseur sortie du champ, conductivite laterale du roc multipliee par le facteur de versant comme sous la nappe libre.
         self._fractured = None
@@ -878,19 +1067,45 @@ class HydrotelColumn(nn.Module):
             aux = previous.detach()
             aux.theta1, aux.theta2, aux.theta3 = (init_state.theta1, init_state.theta2,
                                                   init_state.theta3)
+            if self.slices_start_hook is not None:
+                self.slices_start_hook(aux)
             self._aux = aux
             return
         aux = self.init_state(n, theta_init=(0.0, 0.0, 0.0), device=dev, dtype=dt)
         aux.theta1, aux.theta2, aux.theta3 = init_state.theta1, init_state.theta2, init_state.theta3
+        # Depart a froid : lu par _reconciled_slices pour le depart sature sous le lit (column.cold_start_saturated_below_bed).
+        aux.cold = bool(getattr(init_state, "cold", False))
         # volume initial du milieu humide depuis le territorial si dispo (sinon 0)
         wv0 = territorial.get_physical("wet_vol_init_raw")
         if wv0 is not None:
             aux.wet_vol = wv0.to(dev).to(dt)
+        if self.slices_start_hook is not None:
+            self.slices_start_hook(aux)
         self._aux = aux
 
     def detach_aux(self):
         if getattr(self, "_aux", None) is not None:
             self._aux = self._aux.detach()
+
+    def _reconciled_slices(self, state, pso):
+        """Teneurs des tranches au debut du jour : celles de l'etat, corrigees de ce qui a change theta2 ou theta3 hors du sol (prelevement
+        souterrain, rejet), reporte sur les tranches qui les recouvrent au prorata de l'epaisseur recouverte ; sans changement exterieur la
+        correction est nulle. Sans etat de tranches, tranches qui conservent l'eau des couches 2 et 3."""
+        from meandre.vertical.deep_slices import layers_from_slices, overlap_weights, slices_from_layers
+        _z2, _z3 = pso["z2"], pso["z3"]
+        _sl = state.slices
+        if _sl is None or _sl.shape != (state.theta2.shape[0], self.deep_slices):
+            _sl = slices_from_layers(state.theta2, state.theta3, _z2, _z3, self.deep_slices)
+            if getattr(state, "cold", False) and settings.get("column.cold_start_saturated_below_bed") and pso.get("river_bed_depth_m") is not None:
+                _before = float(_sl.mean())
+                _sl = saturated_below_bed(_sl, pso["z1"], _z2, _z3, pso["river_bed_depth_m"], pso["thetas3"])
+                print(f"[depart] tranches saturees sous le lit : teneur moyenne des tranches {_before:.3f} -> {float(_sl.mean()):.3f}", flush=True)
+            elif settings.get("column.cold_start_saturated_below_bed"):
+                print(f"[depart] tranches construites sans saturation sous le lit (etat a froid : {getattr(state, 'cold', 'absent')}, lit : {pso.get('river_bed_depth_m') is not None})", flush=True)
+            return _sl
+        _w2, _w3, _dz = overlap_weights(_z2, _z3, self.deep_slices)
+        _m2, _m3 = layers_from_slices(_sl, _z2, _z3)
+        return _sl + ((state.theta2 - _m2)[:, None] * _w2 + (state.theta3 - _m3)[:, None] * _w3) / _dz[:, None]
 
     def column_step(self, enriched, state, doy=None, return_diagnostics=False,
                     gw_withdrawal_mm=None, **_):
@@ -915,6 +1130,8 @@ class HydrotelColumn(nn.Module):
                 a.frost_profile = a.frost_profile.detach()
             if "mh" in _dj and torch.is_tensor(a.wet_vol):
                 a.wet_vol = a.wet_vol.detach()
+            if "tranches" in _dj and torch.is_tensor(a.slices):
+                a.slices = a.slices.detach()
         P, tmin, tmax = enriched[:, 0], enriched[:, 1], enriched[:, 2]
         Rn, u2, ea = enriched[:, 3], enriched[:, 4], enriched[:, 5]
         canopy_new = state.canopy_storage
@@ -936,9 +1153,17 @@ class HydrotelColumn(nn.Module):
             # mixte, ce qui est une perte de masse et une mauvaise physique.
             rain_for_snow, snow_for_snow = self._split_precip(P, tmin, tmax, ea=ea)
             cover = torch.clamp(f_forest + f_agri, 0.0, 1.0)
-            captured = torch.minimum(rain_for_snow * cover, torch.clamp(capacity - state.canopy_storage, min=0.0))
+            stored = state.canopy_storage
+            if settings.get("column.canopy_snow_interception"):
+                # NEIGE INTERCEPTEE (2026-12-01, audit physique). Chargement de Hedstrom et Pomeroy (1998) sur le couvert forestier,
+                # I <- I + (I_max - I)(1 - exp(-f_foret S / I_max)), I_max = f_foret x column.canopy_snow_capacity_mm. La neige retenue rejoint le
+                # meme reservoir que la pluie interceptee et s'en va par la demande du couvert mouille (sublimation au taux de Penman) ; au-dessus
+                # de la capacite de pluie, elle tombe au sol en neige les jours ou tmax depasse 0 degre, et sinon a raison de
+                # column.canopy_snow_unloading_per_day par jour.
+                stored, snow_for_snow = intercept_snow(stored, snow_for_snow, f_forest, capacity, tmax, float(settings.get("column.canopy_snow_capacity_mm")), float(settings.get("column.canopy_snow_unloading_per_day")))
+            captured = torch.minimum(rain_for_snow * cover, torch.clamp(capacity - stored, min=0.0))
             rain_for_snow = rain_for_snow - captured
-            canopy_new = state.canopy_storage + captured
+            canopy_new = stored + captured
             canopy_available = (canopy_new, cover)
         # Fonte ETI : courte longueur d'onde incidente brute = canal FB (index 6).
         sw_in = enriched[:, self.sw_channel] if self.sw_channel is not None else None
@@ -1112,11 +1337,11 @@ class HydrotelColumn(nn.Module):
             if gw_withdrawal_mm is not None and settings.get("column.bedrock_depth_table"):
                 # Prelevement souterrain pris dans l'eau de la couche 3, qui porte la zone saturee jusqu'au roc : borne par l'eau
                 # au-dessus de la teneur residuelle, un rejet (positif) entre sans borne ; la part non satisfaite n'est pas prelevee.
+                # La hauteur prelevee est rapportee a l'aire locale du troncon (model.py), la teneur de la couche 3 a la surface de sol :
+                # sous column.withdrawal_on_reach_area, on divise par la fraction de sol fsa pour que le troncon perde exactement le
+                # prelevement (meme convention que l'ETR) ; sinon il n'en perdait que fsa fois (audit du 2026-12-01).
                 _soil = self._static["soil"]
-                _z3m = _soil["z3"] * 1000.0
-                _available = torch.clamp(a.theta3 - _soil["theta_r3"], min=0.0) * _z3m
-                _taken = torch.maximum(gw_withdrawal_mm, -_available)
-                a.theta3 = a.theta3 + _taken / _z3m
+                a.theta3, _taken = withdraw_from_layer3(a.theta3, _soil["theta_r3"], _soil["z3"], _soil["fsa"], gw_withdrawal_mm, bool(settings.get("column.withdrawal_on_reach_area")))
                 diag["gw_withdrawal_mm"] = -_taken
                 if "gw_withdrawal_rock_mm" in diag:
                     diag["gw_withdrawal_mm"] = diag["gw_withdrawal_mm"] + diag["gw_withdrawal_rock_mm"]
@@ -1138,7 +1363,7 @@ class HydrotelColumn(nn.Module):
             # du modele : evaporation des lacs routes, de l'eau libre, reservoir d'eau libre
             # (2026-10-04). Avant, ces termes s'eteignaient silencieusement dans toute
             # simulation sans diagnostics, dont l'evaluation du pilote regional.
-            diag=(diag if return_diagnostics else {k: diag[k] for k in ("etp", "etp_eau", "apport", "ruiss_eau_mm", "ruiss_declare_mm") if k in diag}))
+            diag=(diag if return_diagnostics else {k: diag[k] for k in ("etp", "etp_eau", "apport", "ruiss_eau_mm", "ruiss_declare_mm", "prod_fast") if k in diag}))
 
     def initial_water_table_storage(self, node_coords, storage):
         """Stock de nappe (mm) d'un départ à froid tiré de groundwater.initial_depth_table : S = (z_riv − z) × 1000 × Sy,
@@ -1291,6 +1516,10 @@ class HydrotelColumn(nn.Module):
         load_phenologie(). Priment sur les tables codées en dur _LEAF/_ROOT."""
         self._pheno = ph
 
+    def set_vg_residual(self, theta_r_1, theta_r_deep) -> None:
+        """Teneur résiduelle de van Genuchten par tronçon (column.vg_direct) : couche 1, et sol profond (couches 2 et 3, tranches), en m3/m3, tirées de la classe de texture du tronçon ; non apprises."""
+        self.vg_residual = {"1": torch.as_tensor(theta_r_1, dtype=torch.float32), "deep": torch.as_tensor(theta_r_deep, dtype=torch.float32)}
+
     def set_land_cover(self, lc: dict | None):
         """Fractions d'occupation du sol BRUTES par nœud (clés `f_*_raw`), en général
         chargées de PHYSITEL par load_occupation_sol(). Priment sur le territorial dans
@@ -1326,6 +1555,104 @@ class HydrotelColumn(nn.Module):
                                  for (pct, jbp, leaf_bp, root_bp) in classes]
             self._pheno_cache_key = key
         return self._pheno_cache
+
+    def _profile_water_content(self, state: "HydrotelColumnState", pso: dict) -> Tensor:
+        """Teneur en eau volumique du sol à chaque profondeur du profil de gel, (n_nodes, n_depth), lue sur l'état de la veille.
+
+        Couche 1 sur [0, z1], puis les tranches du sol profond (column.deep_slices) ou les couches 2 et 3 ; sous le sol, la dernière
+        couche. Sert à la chaleur latente du gel (column.frost_latent_heat, R700)."""
+        prof = state.frost_profile
+        n_depth = prof.shape[1]
+        depth = torch.arange(n_depth, dtype=prof.dtype, device=prof.device)[None, :] * float(self.frost.dz)
+        z1 = torch.as_tensor(pso["z1"], dtype=prof.dtype, device=prof.device).reshape(-1, 1).expand(prof.shape[0], 1)
+        z2 = torch.as_tensor(pso["z2"], dtype=prof.dtype, device=prof.device).reshape(-1, 1).expand(prof.shape[0], 1)
+        z3 = torch.as_tensor(pso["z3"], dtype=prof.dtype, device=prof.device).reshape(-1, 1).expand(prof.shape[0], 1)
+        theta1 = state.theta1.to(prof.dtype)[:, None]
+        if self.deep_soil is not None and state.slices is not None and state.slices.shape[1] == self.deep_slices:
+            dzs = (z2 + z3) / self.deep_slices
+            k = torch.clamp(torch.floor((depth - z1) / dzs), 0, self.deep_slices - 1).long()
+            deep = torch.gather(state.slices.to(prof.dtype), 1, k)
+        else:
+            deep = torch.where(depth < z1 + z2, state.theta2.to(prof.dtype)[:, None], state.theta3.to(prof.dtype)[:, None])
+        return torch.where(depth < z1, theta1.expand_as(deep), deep)
+
+    def _frozen_shares(self, frost_profile: Tensor, frost_depth_cm: Tensor, pso: dict) -> dict:
+        """Part gelée de la couche 1 et de chaque tranche du sol profond, posée dans les paramètres du sol (R700, 2026-12-01).
+
+        INTERFACE POUR LE FREIN DE GEL DES TRANCHES (meandre/vertical/deep_slices.py). Clés ajoutées à une copie de pso :
+        - « frozen_share_layer1 » (n_nodes,) : part gelée de l'eau de la couche 1, entre 0 et 1 ;
+        - « frozen_share_slices » (n_nodes, N) : part gelée de l'eau de chaque tranche, de la plus haute à la plus basse ;
+        - « frost_depth_m » (n_nodes,) : profondeur du nœud gelé le plus profond, en mètres (la profondeur de gel du module).
+        La part est l'intégrale sur la couche de la part gelée de chaque profondeur, 1 − part liquide de sa température, la part
+        liquide passant linéairement de 1 à 0 °C à 0 à −column.frost_latent_range_c (meandre.hydrotel.frost.frozen_share). Elle se
+        lit sur la température de chaque profondeur : une tranche non gelée a une part nulle même sous une couche gelée, et une
+        couche dégelée par le haut a une part nulle même si un nœud plus bas reste gelé. Elle ne dépend pas du manteau : l'isolation
+        de la neige est déjà dans la température du sol."""
+        from meandre.hydrotel.frost import frozen_share
+        dz = float(self.frost.dz)
+        dtype = frost_profile.dtype
+        z1 = torch.as_tensor(pso["z1"], dtype=dtype, device=frost_profile.device).expand(frost_profile.shape[0])
+        out = dict(pso)
+        out["frost_depth_m"] = frost_depth_cm / 100.0
+        out["frozen_share_layer1"] = frozen_share(frost_profile, dz, torch.zeros_like(z1), z1)
+        if self.deep_soil is not None:
+            z2 = torch.as_tensor(pso["z2"], dtype=dtype, device=frost_profile.device).expand_as(z1)
+            z3 = torch.as_tensor(pso["z3"], dtype=dtype, device=frost_profile.device).expand_as(z1)
+            dzs = (z2 + z3) / self.deep_slices
+            i = torch.arange(self.deep_slices, dtype=dtype, device=frost_profile.device)[None, :]
+            top = z1[:, None] + i * dzs[:, None]
+            out["frozen_share_slices"] = frozen_share(frost_profile, dz, top, top + dzs[:, None])
+        return out
+
+    def _frozen_infiltration_gate(self, frost_depth_cm: Tensor, cover_mm: Tensor, theta1: Tensor, pso: dict) -> tuple[Tensor, Tensor, dict]:
+        """Profondeur de gel et manteau passés à la porte de gel du sol à tranches, et paramètres du sol (column.frozen_infiltration, R700, 2026-12-01).
+
+        F = part gelée de la couche 1 × θ1/θs1 est la part des pores de la couche 1 occupée par la glace ; la part gelée se lit sur la
+        température de chaque profondeur (frozen_share), si bien que F s'annule dès que la couche 1 a dégelé par le haut.
+        - « gate » : la profondeur du module et le manteau, inchangés (le clone).
+        - « ice_impedance » : capacité d'infiltration et drainage de la couche 1 multipliés par 10^(−Ω F), Ω = column.ice_impedance_omega
+          (Hansson et al. 2004 ; Swenson et al. 2012).
+        - « impermeable_fraction » : une part f = (exp(−a (1 − F)) − exp(−a)) / (1 − exp(−a)) de la surface est imperméable, a =
+          column.frozen_impermeable_shape (Niu et Yang 2006, repris par Noah-MP et CLM 4) ; l'apport qui y tombe ruisselle, et la capacité
+          d'infiltration et le drainage de la couche 1 du reste valent (1 − f) fois ceux du sol dégelé. La part ruisselée s'ajoute à celle
+          des aires saturées comme une union d'événements indépendants, 1 − (1 − part saturée) (1 − f), posée dans pso["saturated_fraction"].
+        Le sol à tranches applique sa porte continue, ks1 (1 − profondeur / z1), et son seuil de neige ; la colonne lui passe donc la
+        profondeur équivalente z1 × (1 − facteur) et un manteau nul, pour que la porte rende exactement le facteur, sans seuil de neige
+        (l'isolation du manteau est dans la température du sol). La vraie profondeur et les parts gelées restent dans pso (frost_depth_m,
+        frozen_share_layer1, frozen_share_slices)."""
+        mode = settings.get("column.frozen_infiltration")
+        if mode == "gate":
+            return frost_depth_cm, cover_mm, pso
+        if mode not in ("ice_impedance", "impermeable_fraction"):
+            raise ValueError(f"column.frozen_infiltration inconnu : {mode!r} (attendu gate, ice_impedance ou impermeable_fraction)")
+        if not getattr(self.deep_soil, "frozen_gate_continuous", False) or float(settings.get("column.frozen_gate_amplitude")) != 1.0:
+            raise ValueError(f"column.frozen_infiltration = {mode!r} demande frozen_gate_continuous et column.frozen_gate_amplitude = 1")
+        ths1 = torch.clamp(torch.as_tensor(pso["thetas1"], dtype=theta1.dtype, device=theta1.device), min=1e-6)
+        se1 = torch.clamp(theta1 / ths1, 0.0, 1.0)
+        ice = pso["frozen_share_layer1"] * se1
+        z1 = torch.as_tensor(pso["z1"], dtype=theta1.dtype, device=theta1.device)
+        if mode == "ice_impedance":
+            factor = torch.pow(10.0, -float(settings.get("column.ice_impedance_omega")) * ice)
+            return 100.0 * z1 * (1.0 - factor), torch.zeros_like(cover_mm), pso
+        shape = float(settings.get("column.frozen_impermeable_shape"))
+        impermeable = (torch.exp(-shape * (1.0 - ice)) - math.exp(-shape)) / (1.0 - math.exp(-shape))
+        # Part saturée telle que le sol à tranches la calculerait (deep_slices.py, aire saturée), puis union avec la part gelée.
+        out = dict(pso)
+        if settings.get("column.slices_substep_runoff") and pso.get("saturated_fraction") is None:
+            # Part gelee seule : le sol a tranches fait l'union avec la part saturee a chaque sous-pas.
+            out["frozen_impermeable_share"] = impermeable
+            return 100.0 * z1 * impermeable, torch.zeros_like(cover_mm), out
+        if pso.get("saturated_fraction") is not None:
+            saturated = torch.clamp(pso["saturated_fraction"], 0.0, 1.0)
+        elif settings.get("column.saturated_area_exponent") is not None:
+            if settings.get("column.saturated_area_exponent_from_field") and pso.get("vsa_exponent") is not None:
+                saturated = torch.clamp(se1, min=1e-6) ** pso["vsa_exponent"]
+            else:
+                saturated = se1 ** float(settings.get("column.saturated_area_exponent"))
+        else:
+            saturated = torch.zeros_like(se1)
+        out["saturated_fraction"] = 1.0 - (1.0 - saturated) * (1.0 - impermeable)
+        return 100.0 * z1 * impermeable, torch.zeros_like(cover_mm), out
 
     def forward(self, P, tmin, tmax, Rn, u2, ea, doy, state: HydrotelColumnState,
                 tmin_j=None, tmax_j=None, sw_in=None, rain=None, snow_part=None, canopy_available=None) -> tuple[Tensor, HydrotelColumnState, dict]:
@@ -1387,10 +1714,11 @@ class HydrotelColumn(nn.Module):
             # PROPRIETES THERMIQUES DU CHAMP (2026-08-27). Elles n'existent pas sur un
             # ancien point de reprise : on retombe alors sur les scalaires du C++, ce
             # qui preserve la fidelite du clone.
+            _wc = self._profile_water_content(state, pso) if settings.get("column.frost_latent_heat") else None
             frost_profile, frost_depth_cm = self.frost(
                 tmin, tmax, high, state.frost_profile,
                 pe["z11"], pe["z22"], pe["z33"],
-                alpha=_pg.get("diff_gel"), fs=_pg.get("fs_neige"))
+                alpha=_pg.get("diff_gel"), fs=_pg.get("fs_neige"), water_content=_wc)
         else:
             frost_profile = state.frost_profile
             frost_depth_cm = torch.zeros_like(P)
@@ -1461,6 +1789,11 @@ class HydrotelColumn(nn.Module):
             etp_classes.append(_etp_cl * pct / 1000.0)
             roots.append(_interp1d(d, jbp_t, root_t).expand_as(P))
             leaves.append(_interp1d(d, jbp_t, leaf_t).expand_as(P))
+        # Demande du troncon entier (mm) : somme des demandes de classe, deja ponderees par leur part et avant le retrait de l'interception,
+        # plus la demande de l'eau libre sur sa fraction fse. `etp` (diagnostic « etp ») est la demande par unite de surface au K_c du jour ;
+        # les classes sans phenologie (coniferes) evaporent au K_c de base et l'eau libre a la demande de reference : en hiver la somme
+        # depasse etp (constat du 2026-12-01 au Saint-Laurent sud-ouest, ETR/ETP de 1,4 a 1,6 d'octobre a janvier).
+        etp_reach = sum(etp_classes) * 1000.0 + pso["fse"] * (etp if etp_water is None else etp_water)
         if canopy_available is not None:
             # Toutes les demandes de classe sont déjà pondérées par leur superficie.
             # Répartir la demande résiduelle au prorata conserve la phénologie du sol.
@@ -1470,10 +1803,35 @@ class HydrotelColumn(nn.Module):
             canopy_evap = torch.minimum(stored, torch.minimum(wet_leaf_demand.clamp_min(0.0), soil_demand))
             residual = 1.0 - canopy_evap / soil_demand.clamp_min(1e-12)
             etp_classes = [demand * residual for demand in etp_classes]
-        e1, e2, e3 = calcule_etr(state.theta1, state.theta2, state.theta3,
-                                 etp_classes, roots, leaves, pe["thetacc"], pe["thetapf"],
-                                 pe["alpha"], pe["z11"], pe["z22"], pe["z33"], pe["des"], pe["coef_assech"],
-                                 layered=pe.get("layered"), matric=pe.get("matric"))
+        # PRELEVEMENT RACINAIRE PAR LA ZONE RACINAIRE (column.root_uptake = root_zone, 2026-12-01, audit physique, defaut n° 4). Sous le sol a
+        # tranches, le stress de la couche 3 etait lu sur sa teneur moyenne jusqu'au roc, donc sur la nappe, et l'eau prise a la couche 3 etait
+        # repartie jusqu'au roc : la vegetation ne manquait jamais d'eau. Ici le stress est juge et l'eau prise tranche par tranche, sur la seule
+        # zone racinaire, avec la succion de la loi des tranches.
+        _etr_slices_rz = None
+        _sl_pre = None
+        if settings.get("column.root_uptake") == "root_zone":
+            if self.deep_soil is None:
+                raise ValueError("column.root_uptake = 'root_zone' demande column.deep_slices > 0")
+            if pe.get("matric") is None:
+                raise ValueError("column.root_uptake = 'root_zone' demande column.water_stress = 'matric'")
+            from meandre.hydrotel.et import log_suction_vg, root_zone_uptake
+            from meandre.vertical.deep_slices import SliceLaw, overlap_weights
+            _sl_pre = self._reconciled_slices(state, pso)
+            _mat = pe["matric"]
+            _law = SliceLaw(settings.get("column.slice_retention"), pso["thetas3"], pso["theta_r3"], pso["vg_alpha3"], pso["vg_n3"], pso["ks3"], settings.get("column.slice_air_entry_m"), settings.get("column.slice_specific_storage_per_m"))
+            _psi_sl = _law.psi(_sl_pre)
+            _log_psi = torch.cat([log_suction_vg(state.theta1, *_mat["layers"][0])[:, None], torch.log(torch.clamp(_psi_sl, min=torch.finfo(_psi_sl.dtype).tiny))], dim=1)
+            _tops, _bottoms = compartment_bounds(pso["z1"], pso["z2"], pso["z3"], self.deep_slices)
+            _etr_c = root_zone_uptake(_log_psi, _tops, _bottoms, etp_classes, roots, leaves, pe["des"], pe["coef_assech"], _mat["psi50"], _mat["shape"], _mat["compensation"], float(settings.get("column.root_distribution_beta")), capped_by_demand=bool(settings.get("column.etr_capped_by_demand")))
+            e1, _etr_slices_rz = _etr_c[:, 0], _etr_c[:, 1:]
+            _rw2, _rw3, _rdz = overlap_weights(pso["z2"], pso["z3"], self.deep_slices)
+            e2 = (_etr_slices_rz * _rw2 / _rdz[:, None]).sum(1)
+            e3 = _etr_slices_rz.sum(1) - e2
+        else:
+            e1, e2, e3 = calcule_etr(state.theta1, state.theta2, state.theta3,
+                                     etp_classes, roots, leaves, pe["thetacc"], pe["thetapf"],
+                                     pe["alpha"], pe["z11"], pe["z22"], pe["z33"], pe["des"], pe["coef_assech"],
+                                     layered=pe.get("layered"), matric=pe.get("matric"), capped_by_demand=bool(settings.get("column.etr_capped_by_demand")))
 
         # 5. bilan sol BV3C2 (porte gel via prof_gel_cm + couvert nival)
         cover_mm = snow_new["couvert_nival_mm"]
@@ -1500,6 +1858,11 @@ class HydrotelColumn(nn.Module):
                 _tk = torch.where(_m.sum(dim=1) > 0, _tk, frost_profile[:, -1])
                 _fact.append(1.0 - torch.exp(-torch.nn.functional.softplus(_tk) / float(_tref)))
             e1, e2, e3 = e1 * _fact[0], e2 * _fact[1], e3 * _fact[2]
+            if _etr_slices_rz is not None:
+                # Facteur de chaque tranche : moyenne de ceux des anciennes couches 2 et 3, ponderee par l'epaisseur recouverte.
+                _etr_slices_rz = _etr_slices_rz * (_rw2 * _fact[1][:, None] + _rw3 * _fact[2][:, None]) / _rdz[:, None]
+                e2 = (_etr_slices_rz * _rw2 / _rdz[:, None]).sum(1)
+                e3 = _etr_slices_rz.sum(1) - e2
         # ETR RAPPORTEE A LA SURFACE DE SOL (2026-10-02). Les classes d'ETR sont ponderees par
         # leur part du TRONCON, dont la somme vaut fsa : e1..e3 sont donc des lames du tronçon.
         # Le sol les retirait comme des lames par unite de surface de SOL, puis sa production
@@ -1507,7 +1870,7 @@ class HydrotelColumn(nn.Module):
         # reste ressortait en debit (audit : -3,6 % de la precipitation en Outaouais sol libre,
         # croissant avec l'eau libre et l'impermeable). Masque sous le calage d'Hydrotel, qui
         # pose fsa = 1. On retire du sol e / fsa, pour que le tronçon perde exactement e.
-        _fsa = torch.clamp(pso["fsa"], min=1e-3)
+        _fsa = torch.clamp(pso["fsa"], min=SOIL_FRACTION_FLOOR)
         e1_soil, e2_soil, e3_soil = e1 / _fsa, e2 / _fsa, e3 / _fsa
         # VISCOSITE DE L'EAU (2026-10-16, R384, opt-in MEANDRE_VISCOSITE_TREF en degres). La
         # conductivite hydraulique varie comme l'inverse de la viscosite de l'eau, qui double
@@ -1559,9 +1922,29 @@ class HydrotelColumn(nn.Module):
             pso["water_table_distance_m"] = self._water_table_distance
         if self.gradient_trace is not None:
             self.gradient_trace.capture_soil(doy_t, dict(theta1=state.theta1, theta2=state.theta2, theta3=state.theta3, apport=apport, etp=etp, frost_depth_cm=frost_depth_cm, cover_mm=cover_mm, etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water), pso)
-        ps_surf, ph, pb, rech, (t1, t2, t3), sdiag = self.soil(
-            state.theta1, state.theta2, state.theta3, apport, etp, frost_depth_cm, cover_mm, pso,
-            etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water)
+        slices_new = None
+        if self.deep_soil is not None:
+            from meandre.vertical.deep_slices import layers_from_slices, overlap_weights, slices_from_layers
+            _z2, _z3 = pso["z2"], pso["z3"]
+            _w2, _w3, _dz = overlap_weights(_z2, _z3, self.deep_slices)
+            _sl = self._reconciled_slices(state, pso) if _sl_pre is None else _sl_pre
+            if _etr_slices_rz is not None:
+                # Prelevement racinaire de chaque tranche (column.root_uptake = root_zone), rapporte a la surface de sol comme e1..e3.
+                _etr_sl = _etr_slices_rz * 1000.0 / _fsa[:, None]
+            else:
+                # ETR des anciennes couches 2 et 3, repartie sur les tranches au prorata de l'epaisseur recouverte.
+                _etr_sl = (e2_soil * 1000.0)[:, None] * _w2 / _z2[:, None] + (e3_soil * 1000.0)[:, None] * _w3 / _z3[:, None]
+            _gate_depth_cm, _gate_cover_mm = frost_depth_cm, cover_mm
+            if self.use_frost and frost_profile is not None and frost_profile.dim() == 2:
+                pso = self._frozen_shares(frost_profile, frost_depth_cm, pso)
+                _gate_depth_cm, _gate_cover_mm, pso = self._frozen_infiltration_gate(frost_depth_cm, cover_mm, state.theta1, pso)
+            ps_surf, ph, pb, rech, t1, slices_new, sdiag = self.deep_soil(
+                state.theta1, _sl, apport, etp, _gate_depth_cm, _gate_cover_mm, pso, etr1_mm=e1_soil * 1000.0, etr_slices_mm=_etr_sl, etp_water_mm=etp_water)
+            t2, t3 = layers_from_slices(slices_new, _z2, _z3)
+        else:
+            ps_surf, ph, pb, rech, (t1, t2, t3), sdiag = self.soil(
+                state.theta1, state.theta2, state.theta3, apport, etp, frost_depth_cm, cover_mm, pso,
+                etr1_mm=e1_soil * 1000.0, etr2_mm=e2_soil * 1000.0, etr3_mm=e3_soil * 1000.0, etp_water_mm=etp_water)
         prod = ps_surf + ph + pb   # mm
 
         # 5b. Hydrogramme de VERSANT (cascade de Nash, fidèle Hydrotel, porté de
@@ -1572,6 +1955,7 @@ class HydrotelColumn(nn.Module):
         # au mauvais endroit (pansement, cf 2026-06-27). forward sans le flag =
         # inchangé (fidélité 370.9 préservée).
         uh1n = uh2n = uh3n = uh4n = None
+        prod_fast = ps_surf   # ruissellement de surface livre au troncon, seule part etalee par le noyau de versant sous routing.hillslope_kernel_scope = surface
         if self.use_hillslope_uh:
             def _nash(inflow, s1, s2, log_k):
                 if s1 is None: s1 = torch.zeros_like(inflow)
@@ -1584,13 +1968,14 @@ class HydrotelColumn(nn.Module):
             surf_out, uh1n, uh2n = _nash(ps_surf, state.uh_s1, state.uh_s2, self.log_uh_k_surf)
             inter_out, uh3n, uh4n = _nash(ph, state.uh_s3, state.uh_s4, self.log_uh_k_inter)
             prod = surf_out + inter_out + pb
+            prod_fast = surf_out
 
         # 6. milieu humide isolé (optionnel). production_surf/hypo/base.csv d'Hydrotel
         # est POST-MH (bv3c2.cpp l.838-895) : la prod totale passe dans le réservoir
         # SWAT puis prod = prodOld·(1−wetdrafr) + wetprod. Vectorisé sur tous les nœuds,
         # masqué (wmask) pour que les nœuds sans MH soient un no-op EXACT.
         wet_vol = state.wet_vol
-        _etr_mh = _wvol_mm = None
+        _etr_mh = _wvol_mm = _seep_mm = None
         if self._static["wetland"] is not None:
             w = self._static["wetland"]
             apport_w = apport * w["wet_fr_area"]   # apport × fraction superficie wetland
@@ -1602,11 +1987,31 @@ class HydrotelColumn(nn.Module):
             _wet_demand = etp if etp_water is None else etp_water
             if settings.get("column.wetland_evaporation_capped_by_demand"):
                 _wet_demand = capped_wetland_demand(_wet_demand, (e1_soil + e2_soil + e3_soil) * 1000.0, w["c_ev"])
+            # INFILTRATION DU FOND VERS LE SOL (wetland.seepage_destination = soil, audit du 2026-12-01) : l'eau infiltree par le fond du
+            # milieu humide entre dans le compartiment sous lui, premiere tranche du sol profond ou couche 2, au lieu de rejoindre le
+            # troncon le jour meme ; elle est plafonnee par l'espace poreux libre de ce compartiment (m3 sur l'aire du troncon).
+            _seep_soil = settings.get("wetland.seepage_destination") == "soil"
+            _seep_cap = None
+            if _seep_soil:
+                _area_soil = w["hru_ha"] * 1.0e4 * torch.clamp(pso["fsa"], min=SOIL_FRACTION_FLOOR)
+                if slices_new is not None:
+                    _seep_cap = torch.clamp(pso["thetas3"] - slices_new[:, 0], min=0.0) * _dz * _area_soil
+                else:
+                    _seep_cap = torch.clamp(pso["thetas2"] - t2, min=0.0) * pso["z2"] * _area_soil
             wet_vol_n, wsep, wflwi, wflwo, wprod, wev = calcul_milieu_humide_isole(
                 vol_in, apport_w, _wet_demand, prod, w["hru_ha"], w["wet_dra_fr"],
-                w["A"], w["B"], w["wetnvol"], w["wetmxvol"], w["wet_k"], w["c_ev"], w["c_prod"])
+                w["A"], w["B"], w["wetnvol"], w["wetmxvol"], w["wet_k"], w["c_ev"], w["c_prod"], seepage_capacity_m3=_seep_cap)
+            if _seep_soil:
+                _seep_theta = torch.where(w["wmask"], wsep, torch.zeros_like(wsep)) / _area_soil
+                if slices_new is not None:
+                    slices_new = torch.cat([slices_new[:, :1] + (_seep_theta / _dz)[:, None], slices_new[:, 1:]], dim=1)
+                    t2, t3 = layers_from_slices(slices_new, _z2, _z3)
+                else:
+                    t2 = t2 + _seep_theta / pso["z2"]
+                _seep_mm = torch.where(w["wmask"], wsep / torch.clamp(w["hru_ha"] * 10.0, min=1e-9), torch.zeros_like(prod))
             prod_w = prod * (1.0 - w["wet_dra_fr"]) + wprod
             prod = torch.where(w["wmask"], prod_w, prod)
+            prod_fast = torch.where(w["wmask"], prod_fast * (1.0 - w["wet_dra_fr"]), prod_fast)
             wet_vol = torch.where(w["wmask"], wet_vol_n, state.wet_vol)
             # DEUX TERMES qui manquaient au diagnostic (2026-08-20). L'evaporation du
             # milieu humide est une perte atmospherique reelle, jamais declaree ; et le
@@ -1619,15 +2024,15 @@ class HydrotelColumn(nn.Module):
             _wvol_mm = torch.where(w["wmask"], wet_vol / _ha10, torch.zeros_like(prod))
 
         new_state = HydrotelColumnState(t1, t2, t3, snow_new, frost_profile, wet_vol,
-                                        uh1n, uh2n, uh3n, uh4n)
+                                        uh1n, uh2n, uh3n, uh4n, slices_new)
         # ET du TRONÇON : sol (e1..e3, deja rapportees au tronçon) plus evaporation de l'eau
         # libre, perte atmospherique que le bilan doit voir (2026-10-02).
         etr_tot = (e1 + e2 + e3) * 1000.0 + sdiag.get("evap_eau_mm", 0.0)
         diag = dict(apport=apport, etp=etp, **({} if etp_water is None else {"etp_eau": etp_water}), etr1=e1 * 1000.0, etr2=e2 * 1000.0, etr3=e3 * 1000.0,
                     frost_depth_cm=frost_depth_cm, couvert_nival_mm=cover_mm,
-                    prod_surf=ps_surf, prod_hypo=ph, prod_base=pb,
+                    prod_surf=ps_surf, prod_hypo=ph, prod_base=pb, prod_fast=prod_fast,
                     # clés attendues par model.py / SimDiagnostics
-                    etr=etr_tot, snowmelt=apport, lateral_mm=prod,
+                    etr=etr_tot, etp_reach=etp_reach, snowmelt=apport, lateral_mm=prod,
                     untreated_time=sdiag["temps_non_traite"])
         # milieu humide : evaporation et STOCK, exposes le 2026-08-20 (ils existaient
         # dans la physique mais n'etaient rendus par aucune sortie, ce qui rendait le
@@ -1645,6 +2050,8 @@ class HydrotelColumn(nn.Module):
         if _etr_mh is not None:
             diag["etr_mh_mm"] = _etr_mh
             diag["wet_vol_mm"] = _wvol_mm
+        if _seep_mm is not None:
+            diag["wetland_seepage_to_soil_mm"] = _seep_mm
         if subl_mm is not None:
             # sortie atmospherique : indispensable a la fermeture du bilan (ETL_BILAN)
             diag["subl_mm"] = subl_mm
@@ -1688,7 +2095,7 @@ def build_static_params(n_nodes, lat, slope, orientation, texture, z, land_cover
                   pct_autres=T(max(1.0 - pct_conifer - pct_deciduous, 0.0)),
                   coeff_fonte_conifers=T(.012), coeff_fonte_feuillus=T(.014), coeff_fonte_decouver=T(.016),
                   seuil_fonte_conifers=T(0.0), seuil_fonte_feuillus=T(0.0), seuil_fonte_decouver=T(0.0),
-                  taux_fonte_geo=T(0.5), densite_max=T(466.0), constante_tassement=T(0.1))
+                  taux_fonte_geo=T(settings.get("snow.ground_melt_mm_per_day")), densite_max=T(466.0), constante_tassement=T(0.1))
 
     fse = occ["eau"]
     fsi = occ["urbain"] + occ["routes"]

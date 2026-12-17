@@ -1,0 +1,9 @@
+# Sonde de gradient de la vitesse de la nappe : modèle livré graine 0, vitesse apprise puis 10 et 300 fois plus rapide, 20 passes de mise en régime (2 : celle de l entraînement), quatre fenêtres d'entraînement (2004, 2008, 2012, 2016)
+[probe]
+runs = ["C:/Users/parse01/documents-locaux/GitHub/meandre/.data/graph-gru/mise-en-regime/ref-livre-s0"]
+epoch = 16
+data_root = "D:/meandre-data/graph-gru/amont-u"
+device = "cuda"
+rate_factors = [1.0, 10.0, 300.0]
+spinup_passes = [20]
+windows = [1, 5, 9, 13]

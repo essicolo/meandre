@@ -831,6 +831,8 @@ if _settings.raw("evaporation.open_water", "0") == "1":
 if "ETL_WARM_FROM" in os.environ:
     model.load(os.environ["ETL_WARM_FROM"])
     print(f"[etl] départ à chaud depuis {os.path.basename(os.environ['ETL_WARM_FROM'])}")
+    if model.keep_start_under_new_slopes():
+        print(f"[etl] pente de river_bed_factor {_settings.get('field_constraints.river_bed_slope'):g} contre {_settings.get('field_constraints.river_bed_slope_from'):g} au point de reprise : sortie brute remise a l'echelle, facteur du lit de depart inchange")
 if _settings.get("column.deep_retention_pedotransfer"):
     from meandre.data.pedotransfer import saxton_rawls
 
@@ -844,6 +846,16 @@ if _settings.get("column.deep_retention_pedotransfer"):
                              for k in ("theta_fc", "theta_wp")}
         print(f"[etl] pédotransfert L{_layer} : {_known.sum()}/{n_nodes} textures, repli loam ailleurs")
     model.vertical_column.deep_retention = _retention
+# COURBE DE VAN GENUCHTEN PARAMETREE DIRECTEMENT (column.vg_direct, 2026-11-30) : teneur residuelle par troncon, de la classe de
+# texture USDA (couche 1, et couche 3 pour le sol profond) dans column.vg_texture_table ; alpha et n sont des sorties du champ,
+# centrees sur la meme table par les priors (spatial.priors, priors.keys).
+if _settings.get("column.vg_direct"):
+    from meandre import priors as _priors_vg
+    _vgt = _priors_vg.vg_table_per_reach(n_nodes, r["domain"].texture_fractions)
+    model.vertical_column.set_vg_residual(_vgt["1"]["theta_r"], _vgt["deep"]["theta_r"])
+    for _part, _v in _vgt.items():
+        _cls, _cnt = np.unique(_v["class"], return_counts=True)
+        print(f"[etl] van Genuchten direct, {'couche 1' if _part == '1' else 'sol profond'} : {int(_v['known'].sum())}/{n_nodes} textures, repli loam ailleurs ; classes " + ", ".join(f"{c} {k}" for c, k in sorted(zip(_cls, _cnt), key=lambda t: -t[1])))
 # PRIORS PAR TRONCON (etape 3, 2026-10-26). Centres tires du domaine (texture par couche, epaisseur
 # des depots) ; les valeurs du modele charge sont conservees exactement a l'adoption. Un point de
 # reprise deja affine sous prior porte ses centres et decalages : on les relit, sans recalculer.
@@ -876,6 +888,9 @@ if _settings.get("spatial.priors"):
             model.spatial_encoder.set_prior(_k, _c, _s)
         model.load(os.environ["ETL_WARM_FROM"])
         print(f"[etl] priors par troncon relus du point de reprise ({len(_old)} sorties)")
+        # Le second chargement efface la remise a l'echelle faite apres le premier (R718).
+        if model.keep_start_under_new_slopes():
+            print("[etl] pente de river_bed_factor : sortie brute remise a l'echelle apres la relecture des priors")
         if _new:
             _rap = model.spatial_encoder.adopt_priors(td.node_coords, r["territorial"].data, _new, preserve=True, start_at_center=_start_at_center)
             print(f"[etl] priors adoptes en plus : {', '.join(_new)}" + (f" ; depart au centre pour {', '.join(k for k in _new if k in _start_at_center)}" if _start_at_center else ""))
@@ -886,6 +901,12 @@ if _settings.get("spatial.priors"):
         print(f"[etl] priors par troncon adoptes ({len(_pri)} sorties) ; " + _priors.summary(_pri))
         for _k, (_m, _q) in sorted(_rap.items()):
             print(f"       {_k:16s} deviation standardisee au depart : mediane {_m:.2f}, 90e centile {_q:.2f}")
+if _settings.get("column.vg_direct"):
+    with torch.no_grad():
+        _sp_vg = model.spatial_encoder(td.node_coords, td.territorial.to_tensor())
+    for _k in ("vg_alpha_1", "vg_n_1", "vg_alpha_deep", "vg_n_deep"):
+        _v = getattr(_sp_vg, _k).detach().cpu().numpy()
+        print(f"[etl] depart {_k:13s} : 10e centile {np.quantile(_v, 0.1):.3g}, mediane {np.median(_v):.3g}, 90e centile {np.quantile(_v, 0.9):.3g}, min {_v.min():.3g}, max {_v.max():.3g}")
 # BANC JUMEAU, VERITE CONNUE (2026-11-16) : `bench.twin_truth = "graine,echelle"` pose sur les lignes de
 # sortie du champ nommees par `bench.twin_outputs` un motif spatial tire au hasard mais exprimable par
 # le champ : poids aleatoires sur les traits du tronc, renormalises pour que la sortie brute ait un
@@ -918,6 +939,16 @@ if os.environ.get("ETL_MULT_FIXE"):
     # ("K_c:1.3,C_f:0.9") : passe avant de sensibilite sur un modele entraine.
     model.spatial_encoder.multipliers = {a.split(":")[0]: torch.tensor(float(a.split(":")[1]), device=DEVICE) for a in os.environ["ETL_MULT_FIXE"].split(",")}
     print(f"[etl] champ spatial : multiplicateurs fixes {os.environ['ETL_MULT_FIXE']}")
+if os.environ.get("ETL_MULT_COPIES"):
+    # Un jeu de facteurs par copie du sous-bassin (2026-12-03) : plusieurs centaines de tests dans une seule passe.
+    from meandre.run.parameter_copies import node_multipliers, read_copies
+    _cp_fields, _cp_factors = read_copies(os.environ["ETL_MULT_COPIES"])
+    _cp = node_multipliers(_cp_fields, _cp_factors, [int(_n) for _, _, _, _n in _territories()], device=DEVICE)
+    # La profondeur du lit n'est pas une sortie du champ : son facteur va a la colonne.
+    if "river_bed_depth" in _cp:
+        model.vertical_column.river_bed_factor = _cp.pop("river_bed_depth")
+    model.spatial_encoder.multipliers = {**(getattr(model.spatial_encoder, "multipliers", None) or {}), **_cp}
+    print(f"[etl] copies : {len(_cp_factors)} jeux de facteurs sur {_cp_fields}")
 if os.environ.get("MEANDRE_DUMP_CHAMPS"):
     # CHAMPS SEULS (2026-10-27) : les sorties du champ spatial par troncon, modele charge (priors et
     # prolongements compris), sans simuler ; quelques minutes, sur processeur au besoin.
@@ -1272,6 +1303,13 @@ if os.environ.get("MEANDRE_CHAMP_IMPOSE"):
 
 tr = Trainer(model=model, loss_fn=r["loss_fn"], train_data=td, val_data=vd,
              config=tconf, run_name=f"{REG}-etl", checkpoint_path=CKPT)
+# SONDE DU GRADIENT PAR BLOCS CONTRE LA SERIE (probe.block_vs_series_gradient, 2026-11-30) : a poids figes, derivee de la perte par
+# rapport a chaque sortie du champ, somme des blocs comme l'entraineur la voit et serie entiere ; puis arret, sans entrainement.
+if _settings.get("probe.block_vs_series_gradient"):
+    from meandre.probes.block_vs_series import run_probe
+    run_probe(tr, _settings.get("probe.block_vs_series_gradient"))
+    sys.stdout.flush()
+    raise SystemExit(0)
 tr.fit()
 
 # ── held-out 2022-2024 (best checkpoint) ─────────────────────────────────────
@@ -1313,6 +1351,11 @@ if _settings.get("probe.snow_calendar"):
     from meandre.probes.snow_calendar import load_reference, run_snow_calendar
     _ref_sc = load_reference([(_name, _n) for _name, _ids, _o, _n in _territories()], r["times"], f"{_paths.DERIVED_ROOT}/auxiliaires")
     run_snow_calendar(model, FORCING, td.day_of_year, r["times"], td.node_coords, td.territorial, _ref_sc, _settings.get("probe.snow_calendar"), station_idx=td.station_idx, territories=_territories())
+    raise SystemExit(0)
+# SONDE DES ENTREES DE LA COLONNE (probe.column_inputs, 2026-12-07) : neige et ETP seules, une fois, pour les bancs de colonne hors pilote ; puis arret.
+if _settings.get("probe.column_inputs"):
+    from meandre.probes.column_inputs import run_column_inputs
+    run_column_inputs(model, FORCING, td.day_of_year, r["times"], td.node_coords, td.territorial, td.graph, td.station_idx, r.get("station_ids", []), td.q_obs, _settings.get("probe.column_inputs"))
     raise SystemExit(0)
 # BANC FICTIF EN UN SEUL PROCESSUS (bench.variants, 2026-11-03) : le modele charge une fois, chaque
 # variante et son temoin sans orages simules en memoire, grandeurs par troncon ; puis arret.
@@ -1373,6 +1416,18 @@ with torch.no_grad():
             forcing=FORCING, initial_state=HydroState.zeros(n_nodes, device=DEVICE),
             graph=td.graph, node_coords=td.node_coords, territorial=td.territorial,
             withdrawals=td.withdrawals, day_of_year=td.day_of_year, return_diagnostics=True)
+    elif os.environ.get("ETL_EVAL_FROM"):
+        # PASSE COURTE (2026-12-03) : ne simuler que de cette date a la fin de la tenue de cote. Le debut sert de rechauffement et le reste du
+        # debit, hors fenetre, vaut NaN. Elle remplace 25 ans par 5 pour des campagnes de parametres jugees sur trois ans.
+        from meandre.run.parameter_copies import window
+        _w0, _w1 = window(r["times"], os.environ["ETL_EVAL_FROM"], os.environ.get("ETL_HELDOUT", "2022-01-01,2024-12-31").split(",")[1].strip())
+        _fw = type(FORCING)(FORCING._host[_w0:_w1], FORCING._device) if hasattr(FORCING, "_host") else FORCING[_w0:_w1]
+        _qw, _ = model.simulate(forcing=_fw, initial_state=HydroState.zeros(n_nodes, device=DEVICE),
+                                graph=td.graph, node_coords=td.node_coords, territorial=td.territorial,
+                                withdrawals=td.withdrawals.slice(_w0, _w1), day_of_year=td.day_of_year[_w0:_w1])
+        Q = torch.full((len(r["times"]), _qw.shape[1]), float("nan"), dtype=_qw.dtype, device=_qw.device)
+        Q[_w0:_w1] = _qw
+        print(f"[etl] passe courte : {_w1 - _w0} jours simules au lieu de {len(r['times'])}")
     else:
         Q, _ = model.simulate(forcing=FORCING, initial_state=HydroState.zeros(n_nodes, device=DEVICE),
                               graph=td.graph, node_coords=td.node_coords, territorial=td.territorial,
@@ -1631,8 +1686,12 @@ if os.environ.get("ETL_DUMP_STATIONS"):
         _Wt = torch.from_numpy(_W.T)
         # Pluie et neige du forçage, moyennées sur la même aire que les flux.
         _outputs["basin_precipitation"] = (FORCING[_i0:_i1, :, 0].detach().cpu().float() @ _Wt).numpy()
+        # Forçage entier et attributs du territoire moyennés sur le bassin (2026-12-07) : entrées de la colonne à lois apprises éprouvée hors pilote (meandre/vertical/learned_column.py).
+        _outputs["basin_forcing"] = torch.stack([FORCING[_i0:_i1, :, _c].detach().cpu().float() @ _Wt for _c in range(FORCING.shape[-1])], dim=-1).numpy()
+        _outputs["basin_attributes"] = (torch.from_numpy(_W) @ td.territorial.to_tensor().detach().cpu().float()).numpy()
+        _outputs["basin_area_km2"] = (np.where(_W > 0, 1.0, 0.0) * _area[None, :]).sum(axis=1).astype(np.float32)
         for _att in ("theta1", "theta2", "theta3", "prod_surf", "prod_hypo", "prod_base", "q_baseflow",
-                     "lateral_mm", "layer3_lateral", "swe", "recharge", "s_gw", "etr", "etr1", "etr2", "etr3", "frost_depth_cm", "snowmelt"):
+                     "lateral_mm", "layer3_lateral", "swe", "recharge", "s_gw", "etr", "etr1", "etr2", "etr3", "frost_depth_cm", "snowmelt", "etp", "etp_reach"):
             _v = getattr(_dg_st, _att, None)
             if _v is None or not hasattr(_v, "shape") or _v.shape[-1] != n_nodes:
                 print(f"[etl] diagnostics aux stations : {_att} absent")
@@ -1883,7 +1942,8 @@ for _m in range(1, 13):
     _k = _mo == _m
     if _k.sum() < 10:
         _rap.append(float("nan")); continue
-    _num = np.nansum(_qs_np[_k], 0); _den = np.clip(np.nansum(_qo_np[_k], 0), 1e-9, None)
+    # Memes jours des deux cotes : la simulation comptait aussi les jours sans mesure, ce qui gonflait le rapport (avril 1,5 au lieu de 1,26, 2026-12-03).
+    _num = np.nansum(np.where(np.isfinite(_qo_np[_k]), _qs_np[_k], np.nan), 0); _den = np.clip(np.nansum(_qo_np[_k], 0), 1e-9, None)
     _rap.append(float(np.nanmedian(_num / _den)))
 # ── AUDIT DE FERMETURE DU BILAN D'EAU (ETL_BILAN=1) ──────────────────────────
 # Le depot teste la conservation de masse du ROUTAGE mais PAS celle de la colonne
@@ -1902,34 +1962,17 @@ if os.environ.get("ETL_BILAN", "0") == "1":
         _P_tot = FORCING[:, :, 0].cpu().numpy()
         _etr = _DIAG.etr.cpu().numpy()
         _lat = _DIAG.lateral_mm.cpu().numpy()
-        # ATTENTION : _DIAG.wetland est un champ MORT en mode hydrotel (recopie tel quel
-        # d'un pas a l'autre). Le vrai stock du milieu humide est _DIAG.wet_vol, expose
-        # le 2026-08-20 ; son evaporation est _DIAG.etr_mh. Sans ces deux termes, le
-        # bilan lisait une fuite de 1.97 % correlee a 0.48 avec la fraction de MH.
-        _mh_st = (_DIAG.wet_vol.cpu().numpy() if _DIAG.wet_vol is not None else 0.0)
-        _mh_ev = (_DIAG.etr_mh.cpu().numpy() if _DIAG.etr_mh is not None else None)
-        _storage = (_DIAG.swe.cpu().numpy()
-                  + 1000.0 * (_DIAG.theta1.cpu().numpy() * _z1
-                              + _DIAG.theta2.cpu().numpy() * _z2
-                              + _DIAG.theta3.cpu().numpy() * _z3)
-                  + _DIAG.canopy.cpu().numpy() + _mh_st
-                  + _DIAG.s_gw.cpu().numpy())
-        _dS = _storage[-1] - _storage[0]
-        _ent = _P_tot.sum(axis=0)
-        _evmh = (_mh_ev.sum(axis=0) if _mh_ev is not None else np.zeros_like(_etr[0]))
-        # sublimation (opt-in) : sortie atmospherique au meme titre que l'ETR
-        _sub = (_DIAG.sublimation.cpu().numpy().sum(axis=0)
-                if getattr(_DIAG, "sublimation", None) is not None else 0.0)
-        # prelevement souterrain net : il quitte la nappe sans passer par la riviere (R527)
-        _gwp = (_DIAG.gw_withdrawal.cpu().numpy().sum(axis=0)
-                if getattr(_DIAG, "gw_withdrawal", None) is not None else 0.0)
-        _sor = _etr.sum(axis=0) + _lat.sum(axis=0) + _evmh + _sub + _gwp
-        _err = _ent - _sor - _dS
+        from meandre.vertical.hydrotel_column import SOIL_FRACTION_FLOOR
+        _fsa = np.clip(_mmv(_st["fsa"]), SOIL_FRACTION_FLOOR, None)
+        # Termes du bilan, en hauteur sur l'aire du troncon : l'eau du sol (teneurs par unite de surface de sol) est multipliee par la fraction de sol fsa, et les flux du premier jour, dont la variation de stock n'est pas enregistree, sont exclus (meandre/run/water_balance.py, 2026-12-01). Le milieu humide entre par wet_vol et etr_mh (2026-08-20), la sublimation et le prelevement souterrain net (R527) comme sorties.
+        from meandre.run.water_balance import column_water_balance
+        _terms = column_water_balance(_DIAG, _st, _P_tot)
+        _ent, _evmh, _gwp, _dS, _err = _terms["precipitation"], _terms["evap. milieu humide"], _terms["prelevement nappe"], _terms["variation de stock"], _terms["erreur"]
         _rel = _err / np.clip(_ent, 1e-9, None)
         print("[etl] BILAN D'EAU de la colonne, cumul sur toute la simulation (mm) :")
         print(f"        precipitation      {np.nanmean(_ent):10.0f}")
-        print(f"        ETR                {np.nanmean(_etr.sum(axis=0)):10.0f}")
-        print(f"        production         {np.nanmean(_lat.sum(axis=0)):10.0f}")
+        print(f"        ETR                {np.nanmean(_terms['ETR']):10.0f}")
+        print(f"        production         {np.nanmean(_terms['production']):10.0f}")
         print(f"        evap. milieu humide{np.nanmean(_evmh):10.0f}")
         print(f"        prelevement nappe  {np.nanmean(_gwp):10.0f}")
         print(f"        variation de stock {np.nanmean(_dS):10.0f}")
@@ -1937,6 +1980,9 @@ if os.environ.get("ETL_BILAN", "0") == "1":
               f"({100*np.nanmean(_rel):+.2f} % de la precipitation)")
         print(f"        par noeud : q10 {100*np.nanpercentile(_rel,10):+.2f} % | "
               f"med {100*np.nanmedian(_rel):+.2f} % | q90 {100*np.nanpercentile(_rel,90):+.2f} %")
+        # Troncons dont l'erreur est la plus forte en valeur absolue : indice local, erreur (mm et %), fraction de sol, termes principaux.
+        _worst = np.argsort(-np.abs(np.nan_to_num(_err)))[:10]
+        print("        troncons de plus forte erreur (indice : mm, % de la pluie, fsa, ETR, production, variation de stock) : " + " ; ".join(f"{int(i)} : {_err[i]:+.0f}, {100*_rel[i]:+.2f} %, {_fsa[i]:.2f}, {_terms['ETR'][i]:.0f}, {_terms['production'][i]:.0f}, {_dS[i]:+.0f}" for i in _worst))
         # BILAN MENSUEL (2026-10-08) : ou va la pluie de chaque mois, moyenne du domaine, en
         # mm par mois et par an. Pose pour la Monteregie : l'ete simule a moitie vide avec un
         # volume annuel juste, il faut savoir quel reservoir retient l'eau de juillet (R329).
@@ -1944,7 +1990,7 @@ if os.environ.get("ETL_BILAN", "0") == "1":
         _month_B = _pdb2.DatetimeIndex(times).month.to_numpy()
         _anB = _pdb2.DatetimeIndex(times).year.to_numpy()
         _swe_b = _DIAG.swe.cpu().numpy()
-        _soil_b = 1000.0 * (_DIAG.theta1.cpu().numpy() * _z1 + _DIAG.theta2.cpu().numpy() * _z2 + _DIAG.theta3.cpu().numpy() * _z3)
+        _soil_b = 1000.0 * _fsa * (_DIAG.theta1.cpu().numpy() * _z1 + _DIAG.theta2.cpu().numpy() * _z2 + _DIAG.theta3.cpu().numpy() * _z3)
         _gw_b = _DIAG.s_gw.cpu().numpy()
         def _dmonth(x):
             d = np.diff(x, axis=0, prepend=x[0:1])
@@ -1993,7 +2039,11 @@ if os.environ.get("ETL_BILAN", "0") == "1":
         if _etp_d is not None and _ps is not None:
             _etp_d, _ps, _ph, _pb = (x.cpu().numpy() for x in (_etp_d, _ps, _ph, _pb))
             print("[etl] DEMANDE ET PRODUCTION PAR MOIS (mm/mois, moyenne du domaine) :")
-            print("        mois    ETP    ETR  ETR/ETP | surf  hypo  base")
+            # ETP : demande par unite de surface au K_c du jour (phenologie des feuillus). Dem. tr. : demande du troncon entier, classes sans
+            # phenologie au K_c de base et eau libre a la demande de reference comprises, meme perimetre que l'ETR (sol, interception, eau libre).
+            _dem = getattr(_DIAG, "etp_reach", None)
+            _dem = _dem.cpu().numpy() if _dem is not None else None
+            print("        mois    ETP    ETR  ETR/ETP  dem.tr ETR/dem | surf  hypo  base")
             for _m in range(1, 13):
                 _sel = _month_B == _m
                 _na = len(np.unique(_anB[_sel]))
@@ -2001,7 +2051,8 @@ if os.environ.get("ETL_BILAN", "0") == "1":
                     continue
                 _g = lambda a: float(np.nanmean(a[_sel].sum(axis=0))) / _na
                 _p, _e = _g(_etp_d), _g(_etr)
-                print(f"        {_m:4d} {_p:6.0f} {_e:6.0f} {_e / max(_p, 1e-6):8.2f} | {_g(_ps):4.0f} {_g(_ph):5.0f} {_g(_pb):5.0f}")
+                _dr = _g(_dem) if _dem is not None else float("nan")
+                print(f"        {_m:4d} {_p:6.0f} {_e:6.0f} {_e / max(_p, 1e-6):8.2f} {_dr:7.0f} {_e / max(_dr, 1e-6):7.2f} | {_g(_ps):4.0f} {_g(_ph):5.0f} {_g(_pb):5.0f}")
         _abs = abs(float(np.nanmean(_rel)))
         # LA FUITE SUIT-ELLE LES FRACTIONS D'OCCUPATION ? Prediction : prod_surf pondere
         # lruis par fsa, leau par fse (eau libre) et lprec par fsi (impermeable), avec

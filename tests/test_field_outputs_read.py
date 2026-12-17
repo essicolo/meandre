@@ -17,8 +17,8 @@ from meandre.vertical import soil_processes
 # Jamais lues dans ces configurations : capacité au champ et points de flétrissement sans processus
 # à seuil qui les nomme, Manning (diagnostic de hauteur d'eau seulement), température de l'eau
 # éteinte, réservoir souterrain et courbe de van Genuchten non employés, retard de fonte sous couvert
-# sans son option ; exposant de l'aire contributive par tronçon sans column.saturated_area_exponent_from_field.
-NEVER_READ = {"theta_fc_2", "theta_wp_2", "theta_wp_3", "manning_n", "k_gw", "T_gw", "K_atm", "vg_n", "dT_canopee_feu", "dT_canopee_conif", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness"}
+# sans son option ; exposant de l'aire contributive par tronçon sans column.saturated_area_exponent_from_field ; alpha et n de van Genuchten appris sans column.vg_direct.
+NEVER_READ = {"theta_fc_2", "theta_wp_2", "theta_wp_3", "manning_n", "k_gw", "T_gw", "K_atm", "vg_n", "dT_canopee_feu", "dT_canopee_conif", "vsa_exponent", "bedrock_depth_factor", "conductivity_decay_length", "rock_layer_thickness", "vg_alpha_1", "vg_n_1", "vg_alpha_deep", "vg_n_deep", "river_bed_factor"}
 DARCY_OUTPUTS = {"k_vert_3", "k_lat_3", "c_conn_3"}
 # Facteur de la loi de versant sature (BASE_HILLSLOPE_SATURATED, 2026-11-19), lu seulement quand elle est declaree.
 HILLSLOPE_OUTPUTS = {"hillslope_factor", "K_aquifer"}
@@ -64,3 +64,26 @@ def test_probe_leaves_the_model_clean():
     assert not getattr(model.spatial_encoder, "capture_raw", False)
     assert model.spatial_encoder.raw_capture == []
     assert all(parameter.grad is None for parameter in model.parameters())
+
+
+# Sol a six tranches (column.deep_slices, audit du 2026-12-01) : K_sat_2 n'est lu par aucun calcul, les tranches portant les
+# parametres de la couche 3 ; porosity_2 (et theta_fc_2, qui fixe la courbe de la couche 2) ne sont lues que par le stress hydrique de la couche 2 fictive et la teneur de depart, et
+# column.slices_single_porosity les rend a porosity_3. Courbe de van Genuchten tiree de la capacite au champ (sans vg_direct), stress matriciel.
+SLICES_UNREAD = {"K_aquifer", "K_atm", "K_sat_2", "T_gw", "bedrock_depth_factor", "c_conn_3", "conductivity_decay_length", "dT_canopee_conif", "dT_canopee_feu", "k_gw", "k_lat_3", "k_sub", "k_vert_3", "krec", "manning_n", "rock_layer_thickness", "theta_wp_1", "theta_wp_2", "theta_wp_3", "vg_alpha_1", "vg_alpha_deep", "vg_n_1", "vg_n_deep", "vsa_exponent", "river_bed_factor"}
+
+
+@pytest.mark.parametrize("single_porosity", [False, True])
+def test_unread_outputs_under_slices(monkeypatch, single_porosity):
+    from meandre.utils import settings
+
+    values = {"column.deep_slices": 6, "column.retention": "van_genuchten", "column.water_stress": "matric", "column.interlayer_conductivity": "harmonic", "column.slices_saturation_scheme": "newton", "column.slices_single_porosity": single_porosity}
+    original = settings.get
+    monkeypatch.setattr(settings, "get", lambda key, *a, **k: values[key] if key in values else original(key, *a, **k))
+    torch.manual_seed(0)
+    model = HydroModel(n_nodes=6, n_forcing=6, spatial_melt=True, column_mode="hydrotel")
+    model.vertical_column.soil_profile = soil_processes.from_toml({"layers": 3, "process": [{"layer": 3, "kind": "lateral", "form": "BASE_DUPUIT", "factor": "hillslope_factor"}]})
+    case = synthetic_case()
+    case["territorial"].physical["hillslope_length_m"] = torch.full((6,), 241.0)
+    unread = set(unread_outputs(model, **case))
+    expected = SLICES_UNREAD | ({"porosity_2", "theta_fc_2"} if single_porosity else set())
+    assert unread == expected, f"sorties debranchees en trop {sorted(unread - expected)}, rebranchees {sorted(expected - unread)}"

@@ -32,6 +32,10 @@ LOAM = (0.40, 0.20)
 Z1_M, Z2_DEFAULT_M, Z3_DEFAULT_M = 0.10, 0.30, 1.0
 LAYERS = (1, 2, 3)
 KEYS = tuple(f"{f}_{l}" for f in ("porosity", "theta_fc_frac", "theta_wp_frac", "K_sat") for l in LAYERS) + ("Z2", "Z3")
+# Courbe de van Genuchten paramétrée directement (column.vg_direct, 2026-11-30) : alpha et n de la couche 1 et du sol profond.
+VG_KEYS = ("vg_alpha_1", "vg_n_1", "vg_alpha_deep", "vg_n_deep")
+# Couche de texture qui porte chaque jeu : la couche 1, et la couche 3 pour le sol profond, dont les tranches prennent les paramètres.
+VG_TEXTURE_LAYER = {"1": 1, "deep": 3}
 
 
 def _fill(values: np.ndarray | None, n: int, default: float) -> np.ndarray:
@@ -85,11 +89,15 @@ def soil_priors(n_nodes: int, texture: dict[int, tuple] | None = None, deposit_t
         from meandre.utils import settings as _settings
         priors["k_sub"] = (k, _settings.get("priors.sigma_k_sub"))
     from meandre.utils import settings
+    if settings.get("column.vg_direct"):
+        for part, (alpha, n) in vg_centers(n_nodes, texture).items():
+            priors[f"vg_alpha_{part}"] = (alpha, settings.get("priors.sigma_vg_alpha"))
+            priors[f"vg_n_{part}"] = (n, settings.get("priors.sigma_vg_n"))
     chosen = [k for k in (settings.get("priors.keys") or "").replace(" ", "").split(",") if k]
     if chosen:
         unknown_keys = set(chosen) - set(priors)
         if unknown_keys:
-            raise KeyError(f"priors.keys : sorties inconnues {sorted(unknown_keys)} ; catalogue {list(KEYS)}")
+            raise KeyError(f"priors.keys : sorties inconnues {sorted(unknown_keys)} ; catalogue {list(KEYS)}, plus {list(VG_KEYS)} sous column.vg_direct")
         priors = {k: priors[k] for k in chosen}
     return priors
 
@@ -100,3 +108,25 @@ def summary(priors: dict[str, tuple[np.ndarray, float]]) -> str:
         c, s = priors[k]
         parts.append(f"{k} médiane {np.median(c):.3g} (sigma log {s:.2f})")
     return "priors : " + " ; ".join(parts)
+
+
+def vg_table_per_reach(n_nodes: int, texture: dict[int, tuple] | None) -> dict[str, dict[str, np.ndarray]]:
+    """Paramètres de van Genuchten de la classe de texture USDA de chaque tronçon (column.vg_texture_table), pour la couche 1 (« 1 ») et le sol profond (« deep », texture de la couche 3) ; texture absente, le loam de repli."""
+    from meandre.data.van_genuchten_texture import per_reach, read_table
+    from meandre.utils import settings
+    path = settings.get("column.vg_texture_table")
+    if not path:
+        raise ValueError("column.vg_direct demande column.vg_texture_table (table de van Genuchten par classe de texture)")
+    table = read_table(path)
+    out = {}
+    for part, layer in VG_TEXTURE_LAYER.items():
+        sand, clay = (texture or {}).get(layer, (None, None))
+        sand = np.full(n_nodes, np.nan) if sand is None else np.asarray(sand, dtype=float)
+        clay = np.full(n_nodes, np.nan) if clay is None else np.asarray(clay, dtype=float)
+        out[part] = per_reach(sand, clay, table, LOAM)
+    return out
+
+
+def vg_centers(n_nodes: int, texture: dict[int, tuple] | None) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Centres (alpha en 1/m, n) des priors de vg_alpha_* et vg_n_*, par tronçon ; le champ les borne à la plage déclarée de ses sorties (set_prior)."""
+    return {part: (v["alpha_per_m"], v["n"]) for part, v in vg_table_per_reach(n_nodes, texture).items()}

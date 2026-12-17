@@ -1,0 +1,10 @@
+# Batterie du 30 novembre (plan d'Essi, etape 1) : sol a six tranches contre jusqu'au roc a trois couches, memes reglages d'entrainement (depart a l'equilibre recalcule a chaque epoque, sans garde), quatre territoires, depuis zero, 24 epoques, graine 7. Le taux se pose a la soumission (ETL_LR) une fois le saut d'ete elucide ; defaut de la recette 2e-4.
+#   MEANDRE_RACINE=$HOME/scratch/meandre-wt/<commit> MEANDRE_VENV=$HOME/scratch/venv-meandre sbatch --account=def-atlas01 --time=16:00:00 --array=0-7 .runs/alliance/territoire_court.sbatch .runs/alliance/taches-batterie-1130.list
+experiments/unified-profile/recipe-profil-tranches-1129.toml zero slso -tranches6-slso-1130 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-roc-reequilibre-1129.toml zero slso -couches3-slso-1130 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-tranches-1129.toml zero gasp -tranches6-gasp-1130 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-roc-reequilibre-1129.toml zero gasp -couches3-gasp-1130 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-tranches-1129.toml zero outv -tranches6-outv-1130 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-roc-reequilibre-1129.toml zero outv -couches3-outv-1130 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-tranches-1129.toml zero sagu -tranches6-sagu-1130 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn
+experiments/unified-profile/recipe-profil-roc-reequilibre-1129.toml zero sagu -couches3-sagu-1130 ETL_EPOCHS=24 MEANDRE_SAUVER_EPOQUES=1 MEANDRE_EMPREINTES=warn

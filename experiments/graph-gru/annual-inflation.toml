@@ -1,0 +1,15 @@
+# Élargissement de l'enveloppe de la tête à saison seule par un facteur annuel aléatoire ; lue par annual_inflation.py.
+[inflation]
+log_variances = [0.0, 0.0025, 0.005, 0.01, 0.015, 0.02, 0.03, 0.05] # variance du logarithme du facteur annuel ajouté
+scale_period = ["2001-01-01", "2018-12-31"] # débit moyen observé qui réduit les débits, comme à l'ajustement de la tête
+select_period = "2019-2021"
+judge_period = "2022-2024"
+
+[inflation.periods]
+2019-2021 = ["2019-01-01", "2021-12-31"]
+2022-2024 = ["2022-01-01", "2024-12-31"]
+
+[inflation.seasons]
+dec-mar = [12, 1, 2, 3]
+apr-jun = [4, 5, 6]
+jul-nov = [7, 8, 9, 10, 11]

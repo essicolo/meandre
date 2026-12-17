@@ -1,0 +1,22 @@
+# Ensemble de graines et de plis du modèle de graphe, taux des vecteurs des bassins au taux commun et abandon de 20 % des vecteurs à chaque lot (retenus le 11 décembre sur le premier pli, critère des stations jamais vues 2019-2021, sans lecture de 2022-2024) : cinq graines, cinq plis par groupes de bassins ; lue par seed_fold_ensemble.py.
+[ensemble]
+base_config = "/home/essi/meandre-data/graph-gru/runs/nuit/pods/rnc-resid-lue-report-tout-dec/config.toml" # configuration du modèle livré
+data_root = "/home/essi/meandre-data/graph-gru/amont-u"
+seeds = [0, 1, 2, 3, 4] # fixées avant tout entraînement ; aucune n'est retenue ni écartée sur sa performance
+epochs = 16
+gpu_wait_seconds = 300
+
+[ensemble.overrides.training]
+code_lr_factor = 1.0
+code_dropout = 0.2
+
+[folds]
+count = 5
+prefix = "bassins5" # plis écrits dans bench-folds/c9_bassins5-<k>.csv
+
+[province]
+data_root = "/home/essi/meandre-data/graph-gru/quebec-u" # domaine entier
+aux_root = "/home/essi/meandre-data/graph-gru/amont-u" # tables auxiliaires
+
+[assemble]
+sources = ["training", "province"] # séries de validation (jusqu'en 2021), puis passes provinciales (jusqu'en 2024)

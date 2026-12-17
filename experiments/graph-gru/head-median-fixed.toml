@@ -1,0 +1,19 @@
+# Têtes de quantiles du modèle de graphe livré, médiane fixée au débit simulé ; lue par seasonal_quantile_head.py.
+[head]
+free_median = false
+days_per_year = 365.25
+log_floor = 0.001 # plancher du débit réduit dans le logarithme de la tendance
+trend_lags = [1, 3]
+precip_windows_days = [1, 3, 10, 30, 90, 365]
+snow_window_days = 120
+temperature_window_days = 7
+melt_window_days = 30
+apply_start = "2022-01-01"
+apply_end = "2024-12-31"
+
+# Entrées du jour lues par chaque tête, en plus des attributs du tronçon et du débit simulé.
+[head.variants]
+no_season = []
+season = ["season"]
+trend = ["season", "trend"]
+weather = ["season", "trend", "weather"]

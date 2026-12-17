@@ -1,0 +1,22 @@
+# Ensemble de graines et de plis du modèle de graphe livré, avec la prise d'évaporation dans la nappe (porte groundwater_et_gate de la cellule, accord d'Essi du 12 décembre) : cinq graines, cinq plis par groupes de bassins, mêmes plis et mêmes graines que l'ensemble du modèle livré ; lue par seed_fold_ensemble.py. Jugée sur 2019-2021 seulement (stations vues et jamais vues) ; la passe provinciale (2001-2024) prépare une éventuelle lecture unique de 2022-2024, que seule Essi décide.
+[ensemble]
+base_config = "/home/essi/meandre-data/graph-gru/runs/nuit/pods/rnc-resid-lue-report-tout-dec/config.toml" # configuration du modèle livré ; seule la porte s'ajoute
+data_root = "/home/essi/meandre-data/graph-gru/amont-u"
+seeds = [0, 1, 2, 3, 4] # les graines de l'ensemble du modèle livré, fixées avant tout entraînement
+epochs = 16
+gpu_wait_seconds = 300
+
+[ensemble.overrides.cell]
+groundwater_et_gate = true
+groundwater_et_bias = -2.0 # 12 % de la demande non satisfaite par les cellules prise à la nappe au départ
+
+[folds]
+count = 5
+prefix = "bassins5" # plis écrits dans bench-folds/c9_bassins5-<k>.csv
+
+[province]
+data_root = "/home/essi/meandre-data/graph-gru/quebec-u" # domaine entier
+aux_root = "/home/essi/meandre-data/graph-gru/amont-u" # tables auxiliaires
+
+[assemble]
+sources = ["training", "province"] # séries de validation (jusqu'en 2021), puis passes provinciales (jusqu'en 2024)
