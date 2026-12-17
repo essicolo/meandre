@@ -33,7 +33,7 @@ from fit_hillslope import storm_targets, storm_term  # noqa: E402
 from meandre.routing.graph import RiverGraph, _topological_sort  # noqa: E402
 from meandre.routing.kinematic import MuskingumCunge  # noqa: E402
 from meandre.routing.operator_routing import build_operator_state, build_operator_topo  # noqa: E402
-from meandre.vertical.gated_stores import SNOW, GatedStores, GatedStoresConfig  # noqa: E402
+from meandre.vertical.gated_stores import GROUNDWATER, SNOW, GatedStores, GatedStoresConfig  # noqa: E402
 
 SECONDS_PER_DAY = 86400.0
 
@@ -403,8 +403,8 @@ def open_water_day(water, precip, etp, keep, is_lake):
     return new, flow
 
 
-def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_nodes=False, log_rate_shift=0.0, start_sensitivity=None):
-    """Simule les jours [start, stop) du lot. Rend les débits (T, S) en m³/s aux stations, ou (T, N) à tous les tronçons du lot avec `all_nodes`, la neige aux tronçons demandés, l'état final, et les flux moyens par tronçon pour le contrôle. `log_rate_shift` : vitesse de vidange de la nappe multipliée par exp(log_rate_shift) (différence finie de la sensibilité). `start_sensitivity` (N, D) : sensibilité de l'état de départ de la cellule au logarithme de la vitesse de chaque tronçon ; l'état reçoit sensibilité × (θ − θ détaché), nul en valeur, par où le gradient atteint la vitesse à travers le stock hérité des fenêtres précédentes."""
+def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_nodes=False, log_rate_shift=0.0, start_sensitivity=None, grace_blocks=None):
+    """Simule les jours [start, stop) du lot. Rend les débits (T, S) en m³/s aux stations, ou (T, N) à tous les tronçons du lot avec `all_nodes`, la neige aux tronçons demandés, l'état final, et les flux moyens par tronçon pour le contrôle. `log_rate_shift` : vitesse de vidange de la nappe multipliée par exp(log_rate_shift) (différence finie de la sensibilité). `start_sensitivity` (N, D) : sensibilité de l'état de départ de la cellule au logarithme de la vitesse de chaque tronçon ; l'état reçoit sensibilité × (θ − θ détaché), nul en valeur, par où le gradient atteint la vitesse à travers le stock hérité des fenêtres précédentes. `grace_blocks` (tronçons retenus, bloc de chacun, nombre de blocs, aire de chaque bloc) : rend en plus, en cinquième position, le stock journalier de chaque bloc (T, G), neige, cellules et nappe sur la fraction de terre, mm sur l'aire du bloc."""
     laws = model.cell.static_laws(b.static, model.reach_code(b.code_distance) if model.use_basin_codes else None)
     if log_rate_shift:
         laws.groundwater_rate = laws.groundwater_rate * math.exp(log_rate_shift)
@@ -427,7 +427,7 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
     op = b.router.operator(model.celerity_factor(laws.latent)) if model.learn_celerity else None
 
     def run(stores, q_prev, lake_s, water, lo, hi):
-        out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], None if gates is None else gates[lo:hi], laws, b.pumping[lo:hi], keep_states=keep_snow is not None, forcing=b.inputs[lo:hi])
+        out, stores = model.cell.run(stores, b.precip[lo:hi], b.temp[lo:hi], b.etp[lo:hi], None if gates is None else gates[lo:hi], laws, b.pumping[lo:hi], keep_states=keep_snow is not None or grace_blocks is not None, forcing=b.inputs[lo:hi])
         if keep is None:
             open_water = b.precip[lo:hi] - b.etp[lo:hi]  # la pluie sur l'eau libre va à la rivière le jour même
         else:
@@ -448,20 +448,29 @@ def simulate(model, b, start, stop, state=None, grad=True, keep_snow=None, all_n
             qs.append(q_prev if all_nodes else q_prev[b.station_node])
         snow = out["storage"][:, keep_snow, SNOW] if keep_snow is not None else torch.zeros(hi - lo, 0, device=dev)
         flux = torch.stack([out[k].mean(0) for k in ("q_fast", "q_interflow", "q_base", "etr", "pumping_taken")], 0)
-        return stores, q_prev, lake_s, water, torch.stack(qs), snow, flux
+        if grace_blocks is None:
+            blk = torch.zeros(hi - lo, 0, device=dev)
+        else:
+            sel, idx, n_blocks, block_area = grace_blocks
+            total = out["storage"][:, sel, :GROUNDWATER + 1].sum(-1) * (land * b.area_km2)[sel]  # mm fois km² ; la variante à cellules de masse porte zéro au rang du versant
+            blk = torch.zeros(hi - lo, n_blocks, dtype=total.dtype, device=dev).index_add_(1, idx, total) / block_area
+        return stores, q_prev, lake_s, water, torch.stack(qs), snow, flux, blk
 
-    q_all, snow_all, flux_all = [], [], []
+    q_all, snow_all, flux_all, blk_all = [], [], [], []
     chunk = model.cell.config.gate_chunk_days  # même découpage que la GRU : un point de contrôle par bloc
     for lo in range(start, stop, chunk):
         hi = min(lo + chunk, stop)
         if grad and torch.is_grad_enabled():
-            stores, q_prev, lake_s, water, q, s, fl = checkpoint(run, stores, q_prev, lake_s, water, lo, hi, use_reentrant=False)
+            stores, q_prev, lake_s, water, q, s, fl, bl = checkpoint(run, stores, q_prev, lake_s, water, lo, hi, use_reentrant=False)
         else:
-            stores, q_prev, lake_s, water, q, s, fl = run(stores, q_prev, lake_s, water, lo, hi)
+            stores, q_prev, lake_s, water, q, s, fl, bl = run(stores, q_prev, lake_s, water, lo, hi)
+        blk_all.append(bl)
         q_all.append(q)
         snow_all.append(s)
         flux_all.append(fl * (hi - lo))
     flux = torch.stack(flux_all).sum(0) / (stop - start)
+    if grace_blocks is not None:
+        return torch.cat(q_all), torch.cat(snow_all), (stores, q_prev, lake_s, water), flux, torch.cat(blk_all)
     return torch.cat(q_all), torch.cat(snow_all), (stores, q_prev, lake_s, water), flux
 
 
@@ -591,6 +600,48 @@ def neisim_targets(cfg, D):
     return np.stack(cols, 1).astype(np.float32), np.array(glob)
 
 
+def grace_targets(cfg, D):
+    """Gravimétrie GRACE (mascons, `[data] grace`) pour le terme de forme : moyenne mensuelle de la case de chaque tronçon du graphe, mm ; mois GRACE de chaque jour de la série (-1 sans solution) ; bloc de comparaison de chaque tronçon, case de `[loss] grace_block_deg` degrés."""
+    import xarray as xr
+    g = D["g"]
+    lat, lon = np.asarray(g["lat"], float), np.mod(np.asarray(g["lon"], float), 360.0)
+    ds = xr.open_dataset(cfg["data"]["grace"], decode_times=False)
+    glat, glon = ds["lat"].values, ds["lon"].values
+    li = np.abs(glat[None, :] - lat[:, None]).argmin(1)
+    lo = np.abs(glon[None, :] - lon[:, None]).argmin(1)
+    cell_key = li * glon.size + lo
+    cells, cell_of_node = np.unique(cell_key, return_inverse=True)
+    values = ds["lwe_thickness"].isel(lat=xr.DataArray(cells // glon.size, dims="c"), lon=xr.DataArray(cells % glon.size, dims="c")).values * 10.0  # cm en mm
+    month = (np.datetime64("2002-01-01") + ds["time"].values.astype(int).astype("timedelta64[D]")).astype("datetime64[M]")
+    months = np.unique(month)
+    series = np.stack([values[month == m_].mean(0) for m_ in months])  # deux solutions dans un même mois : leur moyenne
+    day_month = np.searchsorted(months, np.asarray(D["dates"]).astype("datetime64[M]"))
+    day_month = np.where((day_month < months.size) & (months[np.clip(day_month, 0, months.size - 1)] == np.asarray(D["dates"]).astype("datetime64[M]")), day_month, -1)
+    deg = cfg["loss"]["grace_block_deg"]
+    block_key = np.floor(lat / deg).astype(np.int64) * 100000 + np.floor(lon / deg).astype(np.int64)
+    return dict(series=series.astype(np.float32), cell_of_node=cell_of_node, day_month=day_month, block_key=block_key)
+
+
+def grace_term(blk, grace, obs_blocks, a_, z_, w):
+    """Écart de forme du stock du modèle à GRACE sur une fenêtre : par bloc, moyennes mensuelles du stock simulé et de GRACE sur les mêmes tronçons, chaque côté centré et réduit sur les mois de la fenêtre, puis écart absolu moyen. `blk` (T, G) stock simulé du bloc en mm ; `obs_blocks` (mois GRACE, G) GRACE du bloc. Rend le terme et le nombre de blocs."""
+    dm = grace["day_month"][a_:z_]
+    ids, counts = np.unique(dm[dm >= 0], return_counts=True)
+    ids = ids[counts >= w["grace_min_days"]]
+    if ids.size < w["grace_min_months"] or blk.shape[1] == 0:
+        return blk.new_tensor(0.0), 0
+    avg = torch.tensor((dm[None, :] == ids[:, None]).astype(np.float32), device=blk.device)
+    avg = avg / avg.sum(1, keepdim=True)
+    sim = avg @ blk  # (mois, G)
+    obs = obs_blocks[torch.as_tensor(ids, device=blk.device)]
+    floor = w["grace_std_floor_mm"]
+    z_sim = (sim - sim.mean(0)) / torch.clamp(sim.std(0), min=floor)
+    z_obs = (obs - obs.mean(0)) / torch.clamp(obs.std(0), min=floor)
+    return (z_sim - z_obs).abs().mean(), blk.shape[1]
+
+
+TERM_WEIGHT = {"debit": "w_flow", "vidange": "w_recession", "orages": "w_storms", "neige": "w_snow", "plage": "w_band", "regime": "w_regime", "grace": "w_grace"}  # poids de la recette de chaque terme de la perte
+
+
 # ── Entraînement ─────────────────────────────────────────────────────────────
 
 def make_batches(D, max_nodes, rng, train_only=False):
@@ -670,6 +721,9 @@ def main():
     log(f"NEISIM : {snow_nodes.size} tronçons du domaine simulé")
     w = cfg["loss"]
     log_band = math.log(w["band"])
+    grace = grace_targets(cfg, D) if w.get("w_grace", 0.0) > 0.0 else None  # terme de forme sur GRACE ; absent des configurations antérieures
+    if grace is not None:
+        log(f"GRACE : {grace['series'].shape[0]} mois, {grace['series'].shape[1]} cases, blocs de {w['grace_block_deg']} degrés")
     thresholds = []
     for s in range(len(D["ids"])):
         qq = q_obs[i_train:i_train_end, s]
@@ -730,6 +784,20 @@ def main():
                     model.code_keep = torch.rand(len(model.code_active), generator=code_rng).to(dev) >= code_dropout
                 snow_sel = np.flatnonzero(np.isin(b.global_nodes, snow_nodes))
                 snow_cols = np.searchsorted(snow_nodes, b.global_nodes[snow_sel]) if snow_sel.size else np.array([], int)
+                grace_blocks = None
+                if grace is not None:  # blocs du lot : tronçons du lot dans chaque case de grace_block_deg degrés, blocs trop petits écartés ; GRACE du bloc pondéré par l'aire comme le stock simulé
+                    area_np = b.area_km2.double().cpu().numpy()
+                    keys, inverse = np.unique(grace["block_key"][b.global_nodes], return_inverse=True)
+                    block_area = np.bincount(inverse, weights=area_np)
+                    big = block_area >= w["grace_min_block_km2"]
+                    sel_np = np.flatnonzero(big[inverse])
+                    renum = np.cumsum(big) - 1
+                    idx_np = renum[inverse[sel_np]]
+                    obs_cells = grace["series"][:, grace["cell_of_node"][b.global_nodes[sel_np]]]
+                    obs_np = np.zeros((obs_cells.shape[0], int(big.sum())))
+                    np.add.at(obs_np.T, idx_np, (obs_cells * area_np[sel_np][None, :]).T)
+                    obs_blocks = torch.tensor(obs_np / block_area[big][None, :], dtype=torch.float32, device=dev)
+                    grace_blocks = (torch.tensor(sel_np, device=dev), torch.tensor(idx_np, device=dev), int(big.sum()), torch.tensor(block_area[big], dtype=torch.float32, device=dev))
                 if sensitivity_step > 0:
                     state, sensitivity = spinup_sensitivity(model, b, spin_days, p["spinup_passes"], sensitivity_step)
                 else:
@@ -749,7 +817,8 @@ def main():
                 for si, (a_, z_) in enumerate(spans):
                     state = tuple(s_.detach() for s_ in state)
                     start_state = state
-                    q_sim, snow, state, flux = simulate(model, b, a_, z_, state=state, keep_snow=torch.tensor(snow_sel, device=dev) if snow_sel.size else None, start_sensitivity=sensitivity)
+                    sim_out = simulate(model, b, a_, z_, state=state, keep_snow=torch.tensor(snow_sel, device=dev) if snow_sel.size else None, start_sensitivity=sensitivity, grace_blocks=grace_blocks)
+                    q_sim, snow, state, flux = sim_out[:4]
                     if sensitivity is not None:  # avant le pas d'optimisation : la sensibilité suit les poids qui ont produit l'état de fin
                         sensitivity = advance_sensitivity(model, b, a_, z_, start_state, tuple(s_.detach() for s_ in state), sensitivity, sensitivity_step)
                     q_sim = q_sim.double().cpu()
@@ -797,23 +866,27 @@ def main():
                         obs = torch.tensor(snow_obs[a_:z_][:, snow_cols], device=dev)
                         ok = torch.isfinite(obs) & winter[a_:z_].to(dev)[:, None]
                         terms["neige"] = torch.where(ok, (snow - torch.nan_to_num(obs)).abs(), 0.0).sum() / torch.clamp(torch.where(ok, obs, 0.0).sum(), min=1.0)
-                    loss = sum(w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band", "regime": "regime"}[k]] * v.to(dev) for k, v in terms.items())
+                    if grace is not None:
+                        terms["grace"], n_grace_blocks = grace_term(sim_out[4], grace, obs_blocks, a_, z_, w)
+                    loss = sum(w[TERM_WEIGHT[k]] * v.to(dev) for k, v in terms.items())
                     probe = {}
                     probing = cfg["training"].get("term_gradient_probe", False)
                     if probing:  # sonde : gradient de chaque terme pondéré, norme et cosinus avec celui du débit, sans pas d'optimisation ; absent des configurations antérieures
                         params = [p_ for p_ in model.parameters() if p_.requires_grad]
                         vecs = {}
                         for k, v in terms.items():
-                            wk = w["w_" + {"debit": "flow", "vidange": "recession", "orages": "storms", "neige": "snow", "plage": "band", "regime": "regime"}[k]]
+                            wk = w[TERM_WEIGHT[k]]
                             if wk == 0.0 or not v.requires_grad:
                                 continue
                             g_ = torch.autograd.grad(wk * v.to(dev), params, retain_graph=True, allow_unused=True)
                             vecs[k] = torch.cat([(gi if gi is not None else torch.zeros_like(pi)).flatten() for gi, pi in zip(g_, params)]).double()
                         total = sum(vecs.values())
-                        for k, g_ in vecs.items():
+                        names_ = list(vecs)
+                        for i_, k in enumerate(names_):
+                            g_ = vecs[k]
                             probe["gnorme_" + k] = float(g_.norm())
-                            if "debit" in vecs and k != "debit":
-                                probe["cos_debit_" + k] = float(torch.dot(g_, vecs["debit"]) / (g_.norm() * vecs["debit"].norm() + 1e-30))
+                            for other in names_[:i_]:  # chaque paire une fois, dans l'ordre des termes : cos_debit_<terme> comme avant
+                                probe[f"cos_{other}_{k}"] = float(torch.dot(g_, vecs[other]) / (g_.norm() * vecs[other].norm() + 1e-30))
                             rest = total - g_
                             probe["cos_reste_" + k] = float(torch.dot(g_, rest) / (g_.norm() * rest.norm() + 1e-30))
                     opt.zero_grad()
@@ -831,6 +904,8 @@ def main():
                         ground, first_hidden = (1, 2 + mass) if mass > 0 else (3, 4)  # rang de la nappe et du premier état caché : [neige, nappe, cellules, caché] avec cellules de masse, [neige, racines, versant, nappe, caché] sans
                         line.update(sensibilite_nappe_max=float(sensitivity[:, ground].abs().max()), sensibilite_cache_max=float(sensitivity[:, first_hidden:].abs().max()) if sensitivity.shape[1] > first_hidden else 0.0)
                     line.update(probe)
+                    if grace is not None:
+                        line["grace_blocs"] = n_grace_blocks
                     for k_ in ("orages_rapport_c0", "orages_rapport_c1", "orages_rapport_c2", "orages_rapport_c3", "orages_rapport_sec", "orages_rapport_humide"):
                         if k_ in st_terms:
                             line[k_] = st_terms[k_]
