@@ -16,6 +16,7 @@ val_start = "2019-01-01"
 val_end = "2021-12-31"
 eval_start = "2022-01-01"
 eval_end = "2024-12-31"
+train_start = "2001-01-01" # Début de la période d'entraînement ; les jours depuis le début du forçage (2000-01-01) servent de mise en régime, simulés sans perte. Jusqu'au 2026-11-06, l'entraînement commençait au 2000-01-01, sans mise en régime.
 
 [model]
 routing_mode = "operator-lagged"
@@ -24,6 +25,8 @@ column_theta_init_frac = 0.9 # theta init = 0.9·thetas (init Hydrotel validé, 
 compile_soil = true # ~1.5x plus rapide qu'en mode eager
 field_hidden = 256 # neurones par couche du champ spatial ; meme taille pour un territoire et pour le Quebec entier
 spatial_melt = true
+predict_lake_params = true # parametres des lacs routes (k, beta) predits par le champ spatial
+use_latent_codes = true # codes latents par troncon ; [spatial] no_latent_codes les eteint
 
 [column]
 # Reglages de la colonne verticale, declares dans meandre/utils/settings.py.
@@ -33,9 +36,112 @@ penman_snow = true # couvert nival dans Penman (R265)
 transpiration_soil_temp_ref = 1.0 # transpiration freinee par le sol froid, echelle 1 degre (R264)
 viscosity_tref = 5.0 # conductivite corrigee par la viscosite de l'eau (Vogel), reference 5 degres
 saturated_area_exponent = 8.0 # ruissellement sur les aires saturees, part (theta1/thetas1)^8
+z1 = 0.15 # Épaisseur de la couche 1 du sol, en mètres, uniforme ; 0,15 jusqu'ici en dur dans la colonne. Épreuve du calendrier de la réponse (2026-10-29) : une couche de surface mince et poreuse joue le rôle de l'horizon organique.
+implicit_outflows = false # Ajoute à la jacobienne du schéma semi-implicite du sol la dérivée des sorties propres à chaque couche (latérale de la couche 2, latérale et percolation de la couche 3), freins de gel compris ; sans effet sans column.semi_implicit_soil. Éteint (clone), ces sorties restent explicites et le critère de Courant ne surveille pas la couche 3 : un jour sans apport, l'écoulement de Dupuit d'un versant raide dépasse la capacité au champ et la teneur en eau oscille d'un jour à l'autre, dérivée journalière −1,9 (R664, 2026-11-25).
+hydrostatic_saturated_top = false # Transmissivite hydrostatique : une couche dont la teneur en eau atteint le haut de la table (saturee, nappe au sommet) prend exactement T et h du sommet, sans passer par l'interpolation du dernier segment. Eteint, la teneur en eau d'une couche saturee tombe sur le bord du dernier segment, large de 3e-5 a 4e-5 en teneur en eau quand la frange capillaire occupe toute la zone non saturee, et la derivee de l'interpolation par rapport aux bornes du segment, donc a la porosite et a l'epaisseur, vaut l'inverse de cette largeur (R690, 2026-11-29).
+frozen_gate_amplitude = 1.0 # Amplitude de la porte de gel : capacité d'infiltration ks1 (1 − a · fraction gelée), et même facteur sur le drainage de la couche 1 ; 1 reproduit la porte d'origine, qui ferme le sol dès que le gel atteint l'épaisseur de la couche 1 (2026-10-23).
+frozen_gate_snow_cutoff_mm = 10.0 # Équivalent en eau du manteau, en mm, au-dessus duquel la porte de gel ne s'applique plus (infiltration, drainage de la couche 1, drainage profond) ; 10 reproduit la règle d'Hydrotel, qui laisse le sol gelé perméable sous la neige ; une valeur plus grande que tout manteau (inf) fait agir la porte sous la neige (R649, 2026-11-24).
+frost_freezing_range_c = 0.0 # Plage de congélation de l'eau du sol, en °C : écart de température minimal entre les deux nœuds qui encadrent le seuil de gel pour situer le front. La dérivée de la profondeur de gel est bornée par Δz / plage ; à zéro (clone) elle croît comme l'inverse de l'écart et explose sur un profil isotherme en début d'hiver (R661, 2026-11-25).
+frozen_throttle = "layer1" # Frein du gel sur les flux du sol : « layer1 » (clone : tous les flux sont freinés par la part gelée de la couche 1, et le drainage de la couche 3 est divisé par deux dès que le sol gèle) ou « per_layer » (chaque flux est freiné par la part gelée de la couche qui le porte, part = (profondeur du gel − sommet de la couche) / épaisseur, bornée entre 0 et 1 ; le facteur fixe de la couche 3 disparaît) (R651, 2026-11-24).
+deep_drainage_frost = "half" # Effet du gel sur la percolation de la couche 3 sous le frein « layer1 » : « half » (clone : facteur 0,5 dès que le sol gèle sous moins de column.frozen_gate_snow_cutoff_mm de neige, d'où un saut au premier millimètre de gel) ou « layer_share » (frein de la couche 3 seule, clamp(1 − column.frozen_gate_amplitude × part gelée de la couche 3, 0, 1), part = (profondeur du gel − z1 − z2) / z3 ; continu, sans seuil de neige, le module de gel tenant déjà compte de l'isolation du manteau). Sans effet sous « per_layer » ou « ice_impedance », qui n'ont pas le facteur (SOL-7, 2026-11-26).
+root_zone_stress = "layer1" # Stress hydrique de la transpiration : « layer1 » (fidèle, eau de la zone racinaire jugée sur la capacité au champ et le point de flétrissement de la couche 1) ou « layered » (eau utile de chaque couche, pondérée par sa part racinaire) ; une couche 1 organique jugeait les couches minérales presque sèches (R445, 2026-10-29).
+retention_implicit_gradient = false # Gradient de la teneur résiduelle de van Genuchten (vg_through) par le théorème des fonctions implicites : la dichotomie sous no_grad privait le point de flétrissement de tout gradient ; valeur inchangée, seul le gradient change (2026-11-26).
+water_stress = "available_water" # Stress hydrique de l'évapotranspiration : « available_water » (clone, loi d'Hydrotel sur l'eau utile entre point de flétrissement et capacité au champ, voir column.root_zone_stress) ou « matric » (loi continue en S de van Genuchten 1987 sur la succion de chaque couche, tirée de sa courbe de van Genuchten, transpiration répartie par la part racinaire de chaque couche fois son facteur, avec compensation de Jarvis 1989 ; exige column.retention = van_genuchten ; ignore column.root_zone_stress et le alpha d'assèchement appris) (2026-11-26).
+water_stress_psi50_m = 150.0 # Succion, en m d'eau, à laquelle le prélèvement racinaire tombe de moitié sous column.water_stress = matric ; 150 m (1,5 MPa) est la succion conventionnelle de flétrissement permanent, bas de la plage de 150 à 400 m retenue pour les couverts forestiers ; valeur par couvert à établir (2026-11-26).
+water_stress_shape = 3.0 # Exposant p de la loi en S de van Genuchten (1987), 1 / (1 + (psi / psi50)^p), sous column.water_stress = matric ; 3 est la valeur de van Genuchten (1987) reprise par HYDRUS (2026-11-26).
+water_stress_compensation = 0.5 # Indice critique omega_c de la compensation de Jarvis (1989) sous column.water_stress = matric, dans ]0, 1] : transpiration = demande × omega / (omega_c + (1 − omega_c) omega), forme continue de min(1, omega / omega_c) ; 1 sans compensation (2026-11-26).
+root_uptake = "layers" # Prélèvement racinaire sous le sol à tranches (column.deep_slices) : « layers » (défaut, modèle antérieur) juge le stress sur la teneur moyenne des anciennes couches 2 et 3, la couche 3 allant jusqu'au roc, et répartit l'ETR de chaque couche sur toutes les tranches qu'elle recouvre ; « root_zone » (2026-12-01, audit physique, défaut n° 4) prélève sur la couche 1 et les tranches comprises dans la profondeur racinaire de chaque classe de couvert, distribution racinaire de Jackson et al. (1996) (column.root_distribution_beta), stress de van Genuchten (1987) calculé tranche par tranche sur la succion de la loi des tranches (column.slice_retention), compensation de Jarvis (column.water_stress_compensation). L'eau sous la zone racinaire ne s'évapore que par remontée entre tranches. Exige column.deep_slices > 0 et column.water_stress = matric.
+root_distribution_beta = 0.966 # Coefficient beta de la distribution racinaire de Jackson et al. (1996), part cumulée des racines au-dessus de la profondeur d (cm) Y = 1 − beta^d, sous column.root_uptake = root_zone ; 0,966 est la valeur de la forêt tempérée décidue (forêt tempérée conifère 0,976, forêt boréale 0,943, cultures 0,961), 95 % des racines dans les 87 premiers cm. La distribution est tronquée à la profondeur racinaire de la classe et renormalisée.
+etr_capped_by_demand = false # Transpiration potentielle bornée par la demande moins l'évaporation du sol nu (meandre/hydrotel/et.py) : faux (clone d'Hydrotel), un sol de surface sec reporte 10 % de la demande du couvert en plus (BETA = 1,1), si bien que l'ETR totale dépasse la demande sous un couvert dense (1,045 fois à indice foliaire 5, audit du 2026-12-01) ; vrai, l'ETR d'une classe ne dépasse jamais sa demande.
+withdrawal_on_reach_area = false # Prélèvement souterrain du profil jusqu'au roc (column.bedrock_depth_table) : la hauteur prélevée est calculée sur l'aire locale du tronçon (model.py) ; faux (défaut, modèle antérieur), elle est retirée de la couche 3 comme une hauteur par unité de surface de sol, et le tronçon ne perd que le prélèvement multiplié par la fraction de sol fsa ; vrai (2026-12-01), elle est retirée divisée par fsa et la borne de l'eau disponible est multipliée par fsa : le tronçon perd exactement le prélèvement imposé tant que la couche 3 a de l'eau au-dessus de sa teneur résiduelle.
+retention = "campbell" # Loi de rétention et de conductivité du sol : campbell (clone fidèle) ou van_genuchten (Mualem-van Genuchten, n = sortie vg_n du champ, theta_r et alpha tels que la courbe passe par la capacité au champ et le point de flétrissement de chaque couche) (2026-11-03).
+vg_direct = false # Courbe de Mualem-van Genuchten paramétrée directement (2026-11-30, décision d'Essi) : sous column.retention = van_genuchten, alpha et n de la couche 1 (sorties vg_alpha_1, vg_n_1 du champ) et du sol profond, couches 2 et 3 et tranches (vg_alpha_deep, vg_n_deep), appris par tronçon ; theta_s est la porosité apprise de la couche ; theta_r vient de la classe de texture USDA du tronçon dans column.vg_texture_table, non appris. Ni capacité au champ ni point de flétrissement : exige column.water_stress = matric. Faux (défaut) : theta_r et alpha tirés de la capacité au champ et du point de flétrissement, n de la sortie vg_n.
+cold_start_saturated_below_bed = false # Depart a froid du sol a tranches sature sous le lit de la riviere (2026-12-01) : sous le lit l'eau ne s'ecoule pas vers le troncon et la base est fermee, donc a l'equilibre cette partie est saturee ; partir de 0,9 de la porosite demandait plus de 50 cycles annuels de mise a l'equilibre au Saint-Laurent sud-ouest (recette de l'audit). Demande column.river_bed_depth et column.deep_slices. Faux (defaut) : depart a 0,9 de la porosite partout, identique au bit.
+# vg_texture_table = (absent) # CSV des paramètres de van Genuchten par classe de texture USDA (colonnes class, theta_r, theta_s, alpha_per_m, n), par exemple experiments/unified-profile/carsel-parrish-1988.csv (Carsel et Parrish 1988) ; {DERIVES} accepté, chemin relatif au dépôt sinon. Lu sous column.vg_direct : theta_r par tronçon, centres des priors de vg_alpha_* et vg_n_* (2026-11-30).
+frozen_conductivity = "gate" # Effet du sol gelé sur les flux : « gate » (portes du clone : seuil de neige column.frozen_gate_snow_cutoff_mm, amplitude column.frozen_gate_amplitude, facteur 0,5 sur le drainage profond) ou « ice_impedance » (la glace des pores réduit la conductivité de chaque couche, K · 10^(−Ω F_glace), F_glace = part gelée de la couche × θ/θs ; Hansson et al. 2004, Swenson et al. 2012 ; sans seuil ni facteur) (2026-11-25).
+ice_impedance_omega = 6.0 # Facteur d'impédance Ω de la glace, sans dimension : K · 10^(−Ω F_glace) ; 6 dans CLM (Swenson et al. 2012), 7 ajusté par Hansson et al. (2004) sur des colonnes gelées.
+lateral_transmissivity = "field_capacity" # Transmissivité de l'écoulement latéral de Dupuit (BASE_DUPUIT) : « field_capacity » (épaisseur saturée z (θ − θ_fc) / (θ_s − θ_fc), nulle sous la capacité au champ) ou « hydrostatic » (couche à l'équilibre hydrostatique au-dessus d'une nappe perchée, T = ∫ K dy sur la courbe de van Genuchten, sans seuil ; demande column.retention = van_genuchten) (2026-11-25).
+# bedrock_depth_table = (absent) # Parquet (lon, lat, depth_to_bedrock_m) de la profondeur du roc par tronçon, en m (carte de Shangguan et al. 2017, experiments/bedrock-depth/build_depth_to_bedrock.py). Posé, le profil de sol descend jusqu'au roc : la couche 3 va jusqu'à la base de l'aquifère (layers_to_bedrock), sa zone saturée est la nappe et son écoulement latéral de Dupuit le débit de base ; les prélèvements souterrains sont pris dans l'eau de la couche 3. À employer sans réservoir de nappe (groundwater.water_table et groundwater.aquifer faux) et sans percolation déclarée sous la couche 3. La profondeur de la carte est multipliée par la sortie bedrock_depth_factor du champ (bornée de 0,25 à 4, centrée sur 1, moyenne rappelée vers 1). Absent, épaisseur de la couche 3 du champ (2026-11-27).
+# bedrock_depth_min_m = (absent) # Profondeur minimale du profil au-dessus du roc, en m, appliquée après le facteur appris (2026-12-01). La carte de Shangguan et al. (2017) moyennée sur un tronçon descend à 1 cm sur le roc affleurant (Côte-Nord E, tronçon 50 : médiane 0, 90e centile 5 cm ; 48 tronçons sous 0,5 m, 125 sous 1 m) ; le sol à tranches y devient singulier. Absent, aucune profondeur minimale (comportement antérieur, identique au bit).
+interface_suction = "layer_mean" # Succion de la couche 3 dans l'échange de Darcy avec la couche 2 : « layer_mean » (succion de la teneur en eau moyenne, placée au milieu de la couche, à (z2 + z3) / 2 du milieu de la couche 2) ou « hydrostatic_top » (succion du sommet de la couche 3 à l'équilibre hydrostatique, z3 − w, w la hauteur de la nappe lue dans la table de transmissivité, à z2 / 2 du milieu de la couche 2 ; conductivité de la couche 3 prise à cette succion ; demande column.lateral_transmissivity = hydrostatic) (2026-11-28).
+deep_slices = 0 # Sol a N tranches (meandre/vertical/deep_slices.py, 2026-11-29) : 0 garde les couches 2 et 3 du clone ; N >= 2 en fait un seul sol, aux parametres de la couche 3, sur l'epaisseur Z2 + Z3, decoupe en N tranches egales qui echangent par Darcy dans un schema lineairement implicite a jacobienne exacte, chacune avec son ecoulement lateral de Dupuit-Forchheimer ; la nappe est la frontiere des tranches saturees. Base fermee.
+slice_retention = "gardner_kirchhoff" # Loi des tranches profondes : gardner_kirchhoff (defaut ; retention exponentielle Se = exp(-a psi) et K = K_s Se, Gardner 1958, a tire de la succion de demi-saturation de la courbe de van Genuchten) ou van_genuchten_ippisch (Mualem-van Genuchten avec succion d'entree d'air, Ippisch et al. 2006 ; banc du 2026-11-29 : avec n = 1,38 la conductivite perd 37 % pour 0,003 de desaturation, la jacobienne d'un jour d'une colonne saturee atteint 158 en norme 1 et la recession ne converge pas en N).
+slice_air_entry_m = 0.02 # Succion d'entree d'air (m) de la loi van_genuchten_ippisch des tranches profondes ; 2 cm, valeur de Vogel, van Genuchten et Cislerova (2001), reprise par Ippisch et al. (2006).
+slice_specific_storage_per_m = 0.001 # Emmagasinement specifique (1/m) des tranches profondes au-dela de la saturation, forme mixte de Richards : theta = theta_s + S_s p, p la pression positive en m d'eau ; il rend la charge hydrostatique de la zone saturee continue en teneur en eau. 1e-3 /m, ordre des argiles moyennement raides et des sables laches (Freeze et Cherry 1979, tableau 2.5).
+slices_saturation_scheme = "linear" # Schema de pas du sol a tranches : « linear » (defaut, Euler lineairement implicite, une jacobienne prise a l'etat de debut de sous-pas ; instable a 64 sous-pas quand une tranche franchit la saturation sur un sol a alpha eleve, sable et loam sableux, banc tests/test_slices_saturation.py du 2026-11-30) ou « newton » (Euler implicite resolu par column.slices_newton_iterations iterations de Newton sans gradient, residu ecrit sur la teneur en eau, forme mixte de Celia et al. 1990 ; un itere qui franchit la saturation par le bas s'y arrete et la jacobienne y est prise du cote sous pression, Forsyth et al. 1995 ; puis un pas differentiable depuis l'itere detache, de derivee (I - dt A)^-1).
+river_bed_depth = "none" # Profondeur du lit de la riviere sous la surface du sol, vue par l'ecoulement lateral de Dupuit (2026-12-01) : « none » (defaut, la riviere est a la base de chaque couche ou tranche, identique au bit au modele anterieur) ou « hydraulic_geometry » (d = a A^b a pleins bords, A aire drainee du troncon en km2, a et b par column.river_bed_coefficient et column.river_bed_exponent), ou « hand_plus_channel » (2026-12-01, audit physique, defaut 3 : la surface de la colonne est la surface MOYENNE du versant, et le lit est sous elle de la hauteur moyenne au-dessus du drainage du troncon, lue dans column.river_bed_hand_table, plus la profondeur a pleins bords a A^b ; sans le relief, le lit tombait dans la premiere tranche sur 81 % des troncons) ; seule l'eau saturee au-dessus du lit s'ecoule lateralement, la charge motrice est la hauteur de la nappe au-dessus du lit, et l'eau sous le lit reste dans le profil (base fermee).
+river_bed_learned = false # Profondeur du lit de la riviere multipliee par la sortie river_bed_factor du champ spatial, par troncon (2026-12-03, R709). Demande column.river_bed_depth. Faux (defaut) : la profondeur de la table, identique au bit.
+# river_bed_hand_table = (absent) # Parquet (lon, lat, river_depth_m) de la hauteur moyenne au-dessus du drainage par troncon, en m (Nobre et al. 2011, sur le reseau de PHYSITEL, ramenee au reseau du GRHQ par le rapport des longueurs de versant ; experiments/topographic-index/build_river_depth_table.py), apparie aux coordonnees arrondies a 1e-4 degre. Lu sous column.river_bed_depth = hand_plus_channel, et alors obligatoire (2026-12-01).
+auxiliary_table_missing = "median" # Troncon absent d'une table auxiliaire par troncon (column.bedrock_depth_table, groundwater.hillslope_length_table, column.river_bed_hand_table) : « median » (defaut, le troncon prend la mediane de la table, comportement anterieur identique au bit ; le nombre de troncons concernes est annonce) ou « error » (arret). Les tables du 2026-12-01 couvrent tous les troncons des bases, lacs compris (2026-12-01).
+river_bed_coefficient = 0.26 # Coefficient a (m) de la profondeur a pleins bords d = a A^b, A en km2. Defaut : division physiographique des Appalaches (Appalachian Highlands, 377 sites, R2 0,77, aires de 0,2 a 2 435 km2), Bieger et al. (2015, JAWRA 51(3), tableau 3) ; ensemble des Etats-Unis 0,30.
+river_bed_exponent = 0.287 # Exposant b de la profondeur a pleins bords d = a A^b. Defaut : Appalaches, Bieger et al. (2015, tableau 3) ; ensemble des Etats-Unis 0,213.
+# river_bed_area_max_km2 = (absent) # Aire drainee (km2) au-dela de laquelle la relation de pleins bords n'est plus extrapolee : l'aire est plafonnee a cette valeur. Absent, pas de plafond. Bieger et al. (2015) couvrent 0,2 a 2 435 km2 dans les Appalaches.
+slice_lateral_flow = "mean_conductivity" # Epaisseur qui s'ecoule lateralement dans le sol a tranches (audit physique du 2026-12-01, defaut 2) : « mean_conductivity » (defaut, chaque tranche s'ecoule a la conductivite K(theta) de sa teneur moyenne sur toute sa part au-dessus du lit, eau sous tension comprise ; avec K = K_s Se l'eau non saturee se vide comme un reservoir lineaire et le stock sous le lit remonte par capillarite pour sortir) ou « saturated_thickness » (seule la zone saturee au-dessus du lit s'ecoule, Dupuit-Forchheimer : dans chaque tranche, la surface de pression nulle est placee a la profondeur du centre plus la succion de la tranche, equilibre hydrostatique local, et la transmissivite est K_s fois l'epaisseur saturee au-dessus du lit ; une tranche entierement sous tension ou entierement sous le lit n'a pas d'ecoulement lateral).
+slice_lateral_gradient = "terrain_slope" # Gradient de l'ecoulement lateral du sol a tranches (audit physique du 2026-12-01, defaut 6) : « terrain_slope » (defaut, sin(beta) + 2 h / L, la pente du terrain s'ajoute a la charge quelle que soit la position du lit) ou « outlet_head » (Dupuit-Boussinesq sur versant, Troch et al. 2003 : la nappe se vide vers l'exutoire du versant, le lit ou, si le lit est plus profond, le pied du substratum suppose parallele au terrain, a la profondeur base + (L / 2) sin(beta) sous la surface moyenne ; gradient 2 h_o / L, h_o la hauteur de la nappe au-dessus de cet exutoire ; sans lit, ou lit sous le pied du substratum, on retrouve sin(beta) + 2 h / L ; lit dans le profil, la pente n'agit plus). Demande column.slice_lateral_flow = saturated_thickness.
+slice_transmissivity_below_bed = false # Transmissivite de l'ecoulement lateral du sol a tranches : faux (defaut), seule l'epaisseur saturee au-dessus du lit conduit, q = 2 f K_s h^2 / L^2 ; vrai, toute l'epaisseur saturee conduit sous la charge h de la nappe au-dessus du lit, q = 2 f K_s h (h + D) / L^2, D l'epaisseur saturee sous le lit (Hooghoudt 1940). Demande column.slice_lateral_flow = saturated_thickness et column.slice_lateral_gradient = outlet_head.
+# slice_rain_duration_hours = (absent) # Duree de la pluie du jour (h) vue par l'infiltration de la couche 1 du sol a tranches (audit physique du 2026-12-01, defaut 9) : l'apport du jour tombe pendant ses D premieres heures a l'intensite apport / D, et l'excedent sur la capacite d'infiltration K_s1 ruisselle. Absent, l'apport est etale sur 24 h (modele d'avant, au bit pres) : un orage de 30 mm en 3 h, 10 mm/h, s'infiltre alors entier dans une argile de 2 mm/h. Aucune valeur n'est tiree des donnees : le forcage journalier ne dit pas la duree.
+slices_newton_iterations = 1 # Iterations de Newton par sous-pas du sol a tranches sous column.slices_saturation_scheme = newton, avant le pas differentiable final. Une suffit au banc (sable, loam sableux, loam, argile, 32 a 256 sous-pas, memes etats a 1e-4 pres qu'avec trois) ; chacune coute environ une passe avant du pas lineaire (3000 troncons sur CPU, 64 sous-pas : 1,5 s par jour simule en lineaire, 2,7 avec une iteration, 5,2 avec trois).
+# slices_newton_tolerance = (absent) # Arret des iterations de Newton du sol a tranches sur la convergence (2026-12-02, registre R704) : sous column.slices_saturation_scheme = newton, les iterations se poursuivent tant que la plus grande variation de teneur en eau d'une iteration, sur tous les troncons et toutes les tranches, depasse cette tolerance (m3/m3), au plus column.slices_newton_iterations fois. Motif : une seule iteration laisse le pas differentiable final partir d'un itere loin de la solution sur les sables a forte conductivite (K_s de 4 a 20 m/j) ; la sortie laterale, nulle et de derivee nulle sous le coude de l'epaisseur saturee, s'y annule, le pas met des tranches sous zero ou sous des pressions de centaines de metres, et la teneur negative de la tranche du bas, remise a zero par la cascade, cree de l'eau (Saint-Laurent sud-ouest, 12 a 17 % de la pluie sur 25 ans). Absent (defaut) : nombre fixe d'iterations, comportement anterieur au bit.
+slices_substep_runoff = false # Sol a tranches : part saturee de la surface (column.saturated_area_exponent) et part gelee evaluees a chaque sous-pas sur la teneur en eau du moment, au lieu d'une fois par jour sur celle du matin ; evite l'oscillation journaliere de la couche 1 sous forte fonte (2026-12-04).
+slices_compact_solver = false # Sol a tranches : systeme de Newton resolu par elimination directe (solve_small), compilee avec la linearisation, au lieu de torch.linalg.solve a chaque iteration. Meme calcul a l'arrondi pres ; la moitie du temps d'une passe allait a la routine generale (2026-12-03).
+compile_slices = false # Compile (torch.compile) la linearisation du sol a tranches : flux, pentes des lois et jacobienne d'un sous-pas fusionnes en peu de noyaux. Sans elle, la carte graphique passe son temps a lancer les operations une par une (8,8 s par jour simule sur 2 889 troncons, autant sur 20 troncons ; 2026-12-02, R705). Meme calcul, a l'arrondi pres.
+conductivity_decay = false # Conductivité à saturation de la couche 3 décroissante avec la profondeur, K exp(−d / e), d la profondeur sous le sommet de la couche et e la sortie conductivity_decay_length du champ (0,1 à 100 m) : forme de Fan et al. (2013, Science 339, éq. S5). S'applique à la transmissivité de l'équilibre hydrostatique (column.lateral_transmissivity = hydrostatic) et, depuis le 2026-12-04, aux tranches profondes (column.deep_slices), conductivité verticale comprise. Faux (défaut) : conductivité uniforme (2026-11-28).
+equilibrium_start_days = 0 # Départ à l'équilibre : un départ à froid répète les N premiers jours du forçage, état conservé d'un cycle au suivant, jusqu'à ce que l'eau du sol (trois couches, en mm) varie d'un cycle à l'autre de moins de column.equilibrium_start_tolerance_mm en moyenne sur les tronçons ; un état qui n'est pas un départ à froid (mise en régime chaude, suite d'un bloc) garde alors ses teneurs en eau au lieu d'être remis à 0,9 de la porosité. N en années entières pour que le cycle reparte le même jour de l'année. 0 (défaut) : remise à 0,9 de la porosité de tout état entrant, comportement antérieur (2026-11-28).
+equilibrium_start_tolerance_mm = 1.0 # Critère d'arrêt du départ à l'équilibre : variation moyenne sur les tronçons de l'eau du sol entre deux cycles, en mm par cycle (2026-11-28).
+equilibrium_start_statistic = "mean" # Statistique sur les tronçons de la variation de l'eau du sol d'un cycle au suivant comparée à column.equilibrium_start_tolerance_mm : « mean » (moyenne, comportement antérieur à l'audit du 2026-12-01) ou « max » (tronçon le plus lent). Sous la moyenne, les passes du sol à tranches s'arrêtaient en 5 à 14 cycles avec des tronçons variant encore de 64 à 281 mm par cycle.
+equilibrium_start_max_cycles = 50 # Nombre maximal de cycles du départ à l'équilibre ; atteint sans convergence, la simulation part du dernier état et l'annonce (2026-11-28).
+saturated_area_law = "surface_layer" # Loi de l'aire saturée où la pluie ruisselle : « surface_layer » (part (theta1/thetas1)^b de column.saturated_area_exponent, humidité de la couche de surface) ou « water_table » (part des cellules du tronçon où la nappe de versant affleure, a / tan(beta) ≥ L² / (2 h), h la charge de la veille, L la longueur de versant ; sans exposant ni paramètre ajouté ; demande groundwater.dupuit_boussinesq et column.saturation_index_table) (2026-11-25).
+# saturation_index_table = (absent) # Parquet de la distribution de ln(a / tan beta) par tronçon (colonnes lon, lat, lam_<fraction de dépassement>), écrit par experiments/topographic-index/build_saturation_index.py depuis l'altitude de PHYSITEL ; {DERIVES} accepté ; lu par column.saturated_area_law = « water_table ».
+saturated_area_exponent_from_field = false # L'exposant b de la part ruisselée sur aire saturée, (theta1/thetas1)^b, est pris par tronçon dans la sortie vsa_exponent du champ spatial, au lieu de la valeur uniforme column.saturated_area_exponent, qui doit rester posée ; l'optimum de b varie de 4 à 12 selon le type de bassin (R672, 2026-11-25).
+dynamic_compile = false # Compilation du sol en formes dynamiques ; faux garde le mode fixe mesuré à x17,6.
+interlayer_conductivity = "max" # Conductivité du flux de Darcy entre deux couches de sol : max (celle de la couche la plus conductrice, clone du C++ : une couche peu perméable ne freine jamais la descente) ou harmonic (moyenne harmonique des deux, celle de deux résistances en série : la couche la moins perméable gouverne ; exacte entre deux couches saturées, elle fait décroître le flux quand la couche du dessous s'assèche) ou geometric (racine du produit, Haverkamp et Vauclin 1979 : suit l'écoulement permanent intégré entre les deux nœuds tant que la couche du dessous reste au-dessus de 0,40 de sa porosité, R627) ou suction_path (moyenne de la conductivité des deux demi-couches en série le long du chemin de succion entre les deux nœuds, déduite de la loi de Darcy-Buckingham : 0,7 à 1,0 fois l'écoulement permanent jusqu'au point de flétrissement ; demande column.retention = van_genuchten, R629).
+interlayer_path_points = 3 # Nombre de points de Gauss-Legendre de la règle suction_path, en logarithme de la succion ; choix numérique : 3 points suffisent jusque sous le point de flétrissement (R629).
+interlayer_path_span = 5.0 # Portée de la quadrature de la règle suction_path, en facteurs e de la succion comptés depuis le nœud le plus humide ; au-delà la conductivité est négligeable et la queue de l'intégrale est omise (R629).
+frost_scheme = "rankinen" # Schéma du profil de température du sol : rankinen (clone du C++ : taux explicite Δt·α/(2z)², qui dépasse 1 à 5 cm et diverge au-delà de 2, et amortissement nival appliqué à la température elle-même, qui la rappelle vers 0 °C à toute profondeur) ou relaxed (taux exact 1 − exp(−Δt·α/(2z)²), amortissement nival appliqué à l'échange avec l'air : sous la neige le sol garde sa température) ou conduction (équation de la chaleur ∂T/∂t = α ∂²T/∂z² résolue sur le profil par un schéma implicite ; en surface la neige est une résistance thermique, hauteur / column.frost_snow_conductivity, en série avec le sol ; à la base, un sol profond à column.frost_deep_temperature, placé à une profondeur d'amortissement de l'onde annuelle sous le profil ; R653, 2026-11-24).
+frost_snow_conductivity = 0.13 # Conductivité thermique de la neige, en W/(m·K), du schéma de gel conduction ; 0,13 est la valeur de Sturm et al. (1997) à 300 kg/m³ (0,138 − 1,01 ρ + 3,233 ρ², ρ en g/cm³). Le rapport à la conductivité du sol (frost_kt de la colonne) fixe la résistance de surface.
+# frost_deep_temperature = (absent) # Température du sol profond, en degrés, du schéma de gel conduction ; absente, la température de base du profil initial (frost_temp_ini de la colonne, 4 °C dans Hydrotel).
+frost_latent_heat = false # Chaleur latente explicite dans le schéma de gel conduction : capacité sensible c_s (frost_cs de la colonne) et gel de l'eau du sol θ de chaque profondeur, L ρ_w θ en J/m³, sur la plage [−column.frost_latent_range_c, 0] °C, résolu sur l'enthalpie ; la conductivité reste α (c_s + c_glace). Absente, la chaleur latente est répartie sur toutes les températures par la diffusivité apparente, et le front de gel d'un sol nu va 13 à 48 % plus loin que la solution de Neumann (R700, 2026-12-01).
+frost_latent_range_c = 1.0 # Plage de congélation de l'eau du sol, en °C : l'eau est toute liquide à 0 °C, toute gelée à −plage, linéaire entre les deux ; le seuil de gel d'Hydrotel (−0,5 °C) en est le milieu à 1 °C. Lue par la chaleur latente (column.frost_latent_heat) et par la part gelée des couches (frozen_share, column.frozen_infiltration) (R700, 2026-12-01).
+frost_latent_iterations = 4 # Itérations de la méthode de la corde du pas de gel avec chaleur latente (column.frost_latent_heat) ; la solution de Neumann est suivie à 5 % près dès 3 itérations (banc tests/test_frost_audit_d.py) (R700, 2026-12-01).
+frozen_infiltration = "gate" # Infiltration et drainage de la couche 1 en sol gelé : « gate » (porte du clone, lue sur la profondeur du nœud gelé le plus profond et coupée sous column.frozen_gate_snow_cutoff_mm de neige) ou « ice_impedance » (impédance de la glace de la couche 1, facteur 10^(−Ω F), F = part gelée de la couche 1 × θ1/θs1, Ω = column.ice_impedance_omega ; Hansson et al. 2004) ou « impermeable_fraction » (part imperméable de la surface f = (exp(−a (1 − F)) − exp(−a)) / (1 − exp(−a)), a = column.frozen_impermeable_shape, Niu et Yang 2006 : l'apport qui y tombe ruisselle, le reste s'infiltre à (1 − f) fois la capacité du sol dégelé). Dans les deux lois, la part gelée est lue sur la température de chaque profondeur, donc nulle dès que la couche 1 a dégelé par le haut, et sans seuil de neige, l'isolation du manteau étant dans le module de gel. Sol à tranches seulement ; demande frozen_gate_continuous et column.frozen_gate_amplitude = 1 (R700, 2026-12-01).
+frozen_impermeable_shape = 3.0 # Paramètre de forme a de la part imperméable du sol gelé, sans dimension, f = (exp(−a (1 − F)) − exp(−a)) / (1 − exp(−a)), F la part des pores de la couche 1 occupée par la glace ; 3 est la valeur de Niu et Yang (2006), reprise par Noah-MP. Lu sous column.frozen_infiltration = impermeable_fraction (R700, 2026-12-01).
+open_water_demand = "vegetation" # Demande atmosphérique appliquée à l'eau libre, aux milieux humides et aux lacs : vegetation (l'ETP multipliée par le K_c du champ et la phénologie des feuillus, comportement antérieur au 2026-11-18) ou reference (l'ETP de Penman multipliée par column.open_water_coefficient, sans K_c ni phénologie).
+slices_single_porosity = false # Sous column.deep_slices, la couche 2 fictive prend la courbe de rétention des tranches (porosity_3 et la courbe de la couche 3) dans le stress hydrique, et porosity_3 dans la teneur en eau de départ ; faux, elle garde porosity_2, qui ne règle alors que le stress sans changer le sol (audit du 2026-12-01).
+open_water_fraction = "water_and_lake" # Fraction d'eau libre du tronçon : « water_and_lake » (f_water_raw + lake_fraction_raw ; la seconde vaut la fraction d'eau pour tout tronçon qui n'est pas un lac et n'existe que dans la base de l'Outaouais moyen, d'où une eau libre doublée quand ce territoire est simulé seul et pas dans le domaine provincial) ou « land_cover » (f_water_raw seule, indépendante du domaine chargé) (audit du 2026-12-01).
+open_water_coefficient = 1.05 # Coefficient de l'eau libre sur l'ETP de référence (FAO-56, eau peu profonde en climat tempéré : 1,05), lu quand column.open_water_demand vaut reference.
+wetland_evaporation_capped_by_demand = false # Plafonne l'évaporation du réservoir des milieux humides par la demande que le sol de la même surface n'a pas satisfaite, (ETP − ETR du sol)+ ; faux, elle s'ajoute à celle du sol (comportement antérieur au 2026-11-18).
+canopy_interception = false # Interception de la pluie par le couvert dans un petit réservoir : faux conserve le modèle antérieur sans interception.
+canopy_forest_capacity_mm = 2.0 # Capacité d'interception de la canopée forestière, en mm sur sa fraction de couverture.
+canopy_agriculture_capacity_mm = 1.0 # Capacité d'interception de la canopée des cultures, en mm sur sa fraction de couverture.
+canopy_snow_interception = false # Interception de la neige par le couvert forestier (2026-12-01, audit physique) : chargement de Hedstrom et Pomeroy (1998), la neige retenue rejoint le réservoir de la pluie interceptée et se sublime à la demande du couvert mouillé (Penman fois column.canopy_evaporation_coefficient) ; au-delà de la capacité de pluie elle tombe au sol en neige quand tmax dépasse 0 degré, sinon au taux column.canopy_snow_unloading_per_day. Exige column.canopy_interception. Faux : la neige passe le couvert sans perte, comme avant.
+canopy_snow_capacity_mm = 15.0 # Charge maximale de neige interceptée I_max, en mm d'eau sur la fraction forestière ; Hedstrom et Pomeroy (1998) donnent I_max = S (0,27 + 46 / densité de la neige fraîche) LAI, soit environ 15 mm pour S = 5,9 kg/m² (épinette), neige fraîche de 100 kg/m³ et LAI 3,5.
+canopy_snow_unloading_per_day = 0.1 # Part, par jour sans dégel, de la neige interceptée au-delà de la capacité de pluie qui tombe au sol ; valeur d'ordre de grandeur non mesurée ici, à établir sur les sites CanSWE forestiers.
+canopy_evaporation_coefficient = 1.0 # Coefficient de la demande de Penman appliqué à l'eau interceptée par la canopée.
+kc_bounds_by_cover = false # Borne K_c par la composition forestière, agricole et autre du tronçon ; faux conserve la plage unique historique.
+deep_retention_pedotransfer = false # Calcule la capacité au champ de L2 et le point de flétrissement de L2 et L3 depuis la texture par couche.
+kc_forest_bounds = [0.6, 1.4] # Bornes de K_c sur une surface forestière.
+kc_agriculture_bounds = [0.3, 1.3] # Bornes de K_c sur une surface agricole.
+kc_other_bounds = [0.3, 1.2] # Bornes de K_c sur une surface sans forêt ni culture.
+campbell_b_bounds = [1.4, 6.0] # Bornes de l'exposant b de Campbell, appris par couche, sans dimension.
+campbell_psi_s_bounds_m = [0.01, 1.0] # Bornes de la succion d'entrée d'air psi_s de Campbell, apprise par couche, en mètres.
+campbell_initial_texture = "sandy_loam" # Texture de SOIL_TEXTURES (bv3c2) dont b = 1/lambda et psi_s donnent la valeur de départ des trois couches.
+etr_alpha_init = 4.5 # Valeur de départ du coefficient d'assèchement alpha de l'ETR (appris, global), sans dimension.
+etr_des = 0.6 # Paramètre des de l'ETR d'Hydrotel, sans dimension.
+etr_drying_coefficient = 1.0 # Coefficient d'assèchement coef_assech de l'ETR d'Hydrotel, sans dimension.
+courant_variation = 0.03 # Variation relative maximale de la teneur en eau par sous-pas du sol (condition de Courant, cin d'Hydrotel), sans dimension.
+slope_default_pct = 4.0 # Pente du tronçon, en pour cent, quand la base ne porte ni slope_fraction ni mean_slope_pct_raw.
+slope_bounds = [0.001, 0.5] # Bornes de la pente du tronçon, en fraction (m/m).
+aspect_default_code = 7.0 # Code d'orientation (0 à 7, par pas de 45 degrés) quand la base ne porte pas sin_aspect et cos_aspect.
+penman_snow_swe_scale_mm = 5.0 # Échelle, en mm d'équivalent en eau, de la fraction enneigée f = 1 − exp(−SWE/échelle) du couvert nival dans Penman.
+penman_forcing_albedo = 0.23 # Albédo supposé par le rayonnement net du forçage, sans dimension ; sous la neige la demande est multipliée par (1 − albédo de la neige)/(1 − cet albédo).
 
 [routing]
 muskingum_k_hours = [4.0, 48.0, 24.0] # temps de transfert, en heures : borne basse, borne haute, valeur initiale
+scheme = "muskingum" # Schéma du routage en rivière : muskingum (réservoir à K et x appris, sans géométrie, celui des modèles antérieurs au 2026-11-18) ou travel_time (réservoir linéaire par tronçon dont le retard moyen vaut longueur du tronçon / célérité, célérité apprise autour de routing.celerity_m_per_s).
+celerity_m_per_s = 1.0 # Célérité de l'onde au départ de l'apprentissage, en m/s (schéma travel_time) ; le champ la module d'un facteur exp(±1,5).
+substeps = 2 # Sous-pas du routage par jour.
+hillslope_kernel_scope = "all" # Part de la production étalée par le noyau de versant d'Hydrotel (hydrogramme géomorphologique, <= 10 jours) : « all » (toute la production, débit de base compris, comme onde_cinematique.cpp) ou « surface » (ruissellement de surface seul ; l'écoulement hypodermique et de base, dont le transit de versant est déjà dans sa loi, et la sortie du milieu humide rejoignent le tronçon le jour même) (audit du 2026-12-01).
+lake_evaporation = true # Évaporation des lacs routés par temps sec.
 
 [compute]
 operator_block = 4096 # routage : etage de plus de 4096 rivieres decoupe en bassins independants, resultat identique ; sans lui la matrice du Quebec entier ne tient pas dans 8 Go
@@ -45,11 +151,39 @@ gradient_segments = 10 # gradient recalcule par segments de 10 jours : la provin
 # Phase probabiliste (ETL_QUANTILE=1), sans effet sur le modele deterministe.
 log_step = 0.05 # largeur de chaque niveau de quantile, dans le logarithme du debit
 log_bound = 4.0 # un quantile extreme reste entre e^-4 et e^4 fois la mediane
+enabled = false # Tête de quantiles (phase probabiliste, épine dorsale gelée).
+temporal = false # La largeur de l'enveloppe lit aussi la montée et la baisse du débit simulé d'un jour à l'autre (R551).
 
 [trainer]
 # Reglages de l'entraineur, declares dans meandre/utils/settings.py.
 step_per_block = true # un pas d'optimisation par bloc ; sans lui une epoque = un pas (R78, R288)
 lr_mult_heads = 1.0 # tetes du champ au taux commun : la volatilite venait d'elles (R195, R276)
+lr_mult_soil = 50.0 # Multiplicateur du taux du profil de sol appris.
+lr_mult_routing = 100.0 # Multiplicateur du taux de la tête du temps de transfert.
+lr_mult_lakes = 50.0 # Multiplicateur du taux des scalaires des lacs hors réseau.
+save_every_epoch = false # Un point de reprise par époque, pour évaluer toute la trajectoire.
+# abandon = (absent) # Arrêt époque:seuil si la métrique de sélection reste sous le seuil après cette époque.
+block_timing = false # Imprime la duree, le pic de memoire de la carte et la perte de chaque bloc d'entrainement (2026-12-02) : mesure du cout sur quelques blocs sans attendre la fin de l'epoque. Faux (defaut) : rien n'est imprime.
+max_blocks = 0 # Arret volontaire de l'entrainement apres ce nombre de blocs, sans evaluation ni point de reprise (2026-12-02) : test de cout en quelques minutes, avec trainer.block_timing. 0 (defaut) : aucun arret.
+# held_out_stations = (absent) # Stations retirées de l'entraînement et de la validation, évaluées seules sur la période d'évaluation : fichier d'un identifiant par ligne (territoire:station) ou liste séparée par des virgules ; remplace le découpage modulo de ETL_FOLD pour retirer exactement les stations d'un autre modèle (2026-11-25).
+selection_years = "" # Années de la période d'entraînement, séparées par des virgules, dont les débits entrent aussi dans la perte de sélection de chaque époque, simulées sans gradient avec les poids de fin d'époque (2026-11-25) ; vide, la validation seule.
+block_norm_skip_ratio = 0.0 # Garde des blocs aberrants : un bloc dont la norme du gradient avant coupure depasse ce multiple de la mediane des blocs deja vus (de l'entrainement en cours) ne fait pas de pas. 0, garde eteinte. Au Saint-Laurent sud-ouest, les blocs ordinaires restent sous 13 fois la mediane et les blocs aberrants, chacun venu d'un seul troncon en hiver, vont de 119 a 1625 fois (R690, 2026-11-29).
+equilibrium_gradient = false # Gradient de l'état d'équilibre (meandre/training/equilibrium_gradient.py, 2026-11-30, R690) : la sensibilité de l'état d'entrée de chaque bloc qui part à la date du cycle de mise à l'équilibre est approchée par celle de l'équilibre périodique, dS*/dp = (I − A)⁻¹ B par le théorème des fonctions implicites, A et B jacobiennes par tronçon du cycle, calculées une fois par époque ; chaque bloc ajoute à son gradient la part qui passe par son état d'entrée, avant son pas. Demande column.equilibrium_start_days. Faux (défaut) : état détaché entre blocs, entraînement inchangé au bit.
+equilibrium_gradient_states = "theta1,theta2,theta3,S_gw" # États de HydroState dont la sensibilité passe par l'équilibre, séparés par des virgules ; un état que le cycle ne modifie pas est écarté de lui-même. Les autres états (neige, gel, lacs, routage) restent détachés : leur mémoire ne dépasse pas l'année.
+equilibrium_gradient_iterations = 200 # Nombre maximal de termes de la série de Neumann λ = Σ (Aᵀ)^j g par tronçon ; tronquée, elle donne la sensibilité d'un état parti autant de cycles plus tôt d'un départ indépendant des paramètres.
+equilibrium_gradient_tolerance = 0.0001 # Arrêt de la série de Neumann : terme ajouté rapporté à λ, sur tous les tronçons.
+propagated_state_gradient = false # Sensibilité de l'état du sol propagée d'un bloc au suivant (meandre/training/propagated_gradient.py, 2026-12-01, R694) : J_{k+1} = A_k J_k + B_k par tronçon, A_k et B_k jacobiennes de l'état de fin du bloc k par rapport à son état d'entrée et aux sorties du champ, une rétropropagation par état ; chaque bloc ajoute J_kᵀ g_k à son gradient avant son pas, g_k gradient de sa perte par rapport à son état d'entrée. Le bloc n'est pas tronqué à l'intérieur (tbptt_steps ignoré). Exclut trainer.equilibrium_gradient. Faux (défaut) : état détaché entre blocs, entraînement inchangé au bit.
+propagated_state_gradient_batched = false # Jacobiennes A_k et B_k du gradient propage en une seule retropropagation vectorisee sur les etats (is_grads_batched) au lieu d'une par etat ; meme resultat a l'arrondi pres. Les dix retropropagations du sol a six tranches coutaient 80 % du temps d'un bloc (2026-12-02, R705).
+propagated_state_gradient_states = "theta1,theta2,theta3,S_gw" # États de HydroState dont la sensibilité est propagée, séparés par des virgules ; un état que le bloc ne modifie pas reçoit A et B nuls. « slices » désigne les teneurs des tranches du sol profond (column.deep_slices), état interne de la colonne hors de HydroState, une colonne de la sensibilité par tranche (R695) ; sous le sol à tranches, sans lui, la sensibilité du sol profond n'est portée que par les moyennes theta2 et theta3. Neige, gel, milieux humides, lacs et routage restent détachés.
+propagated_state_gradient_start = "equilibrium" # Sensibilité J_0 de l'état d'entrée du premier bloc : « equilibrium », celle de l'équilibre périodique du départ, (I − A)⁻¹ B sur le cycle de la mise à l'équilibre (série de Neumann bornée par trainer.equilibrium_gradient_iterations et trainer.equilibrium_gradient_tolerance ; demande column.equilibrium_start_days) ; « zero », état de départ tenu pour indépendant des paramètres.
+selection_years_in_gradient = false # Vrai : les années de sélection restent aussi dans la perte d'entraînement. Faux (défaut) : leurs débits observés en sont retirés et ne servent qu'à la sélection ; les garder dans le gradient ferait mesurer à la sélection l'ajustement aux données vues (2026-11-25).
+reverse_adjoint = false # Blocs parcourus du dernier au premier : une passe sans gradient enregistre l'etat a chaque debut de bloc, puis chaque bloc transmet au precedent l'effet de son etat d'entree (meandre/training/reverse_adjoint.py). Gradient exact de la serie a poids figes pour les etats de trainer.propagated_state_gradient_states, avec une seule retropropagation par bloc au lieu d'une par etat. Exclut trainer.propagated_state_gradient et trainer.equilibrium_gradient (2026-12-03).
+reverse_adjoint_outlier_ratio = 1000.0 # Parcours a rebours : un troncon dont l'effet transmis depasse ce multiple du 99e centile des troncons repart de zero ; 0 eteint la garde (2026-12-03).
+history_priming = false # Passe sans gradient en début d'époque pour que chaque bloc voie le KGE de toute la période.
+# learn_only_parameters = (absent) # Seuls les paramètres dont le nom contient l'un de ces motifs (séparés par des virgules) sont appris ; tout le reste du modèle est figé. Sert à juger une pièce apprise sans que l'affinage déplace le reste du modèle (2026-11-24).
+# learn_only_outputs = (absent) # Banc jumeau : sorties du champ seules apprises, séparées par des virgules ; tout le reste du modèle est figé (2026-11-16).
+lr_mult_water_table = 20.0 # Multiplicateur du taux des scalaires de la nappe apprise.
+lr_mult_phenology = 100.0 # Multiplicateur du taux des seuils de la phénologie (degrés-jours, longueur du jour).
 
 [soil]
 layers = 3
@@ -79,6 +213,28 @@ autopilot_restart_max = 3
 # Rappel doux des parametres vers les valeurs de la litterature, en ecart de logarithme.
 w_prior = 0.005
 w_deviation_prior = 0.02 # rappel des porosites vers la texture, en ecart de logarithme (mode niveau)
+autopilot_gamma_threshold = 0.2 # derive de gamma du KGE, |gamma - 1|, au-dela de laquelle l'autopilote voit une derive
+autopilot_restart_lr_factor = 0.5 # facteur du taux au redemarrage de l'autopilote
+autopilot_restart_min_no_improve = 3 # epoques sans progres exigees avant un redemarrage de l'autopilote
+aux_ema_weight = 0.02 # poids de la nouvelle valeur dans les moyennes mobiles detachees des contraintes auxiliaires (GRACE)
+# best_metric = (absent) # choix du point de reprise : val_loss quand l'etiage est dans la perte, sinon kge_median
+best_metric_tolerance = 0.005 # amelioration relative minimale d'une metrique a minimiser pour retenir un point de reprise
+burn_in_days = 60 # jours de rodage exclus de la perte au debut de chaque bloc, au plus le quart du bloc
+burn_in_first_days = 90 # jours de rodage du premier bloc apres la mise en regime, au plus le quart du bloc
+chunk_anchor_doy = 0 # defaut du pilote
+chunk_anchor_jitter_days = 60 # defaut du pilote
+chunk_merge_days = 60 # reliquat de fin de periode, en jours, en dessous duquel il est fusionne au dernier bloc
+eta_min_factor = 0.01 # taux final du recuit en cosinus, en fraction du taux de depart
+lake_lr_mult = 50.0 # multiplicateur du taux de la tete des lacs routes
+random_chunk_offset = true # frontieres de blocs decalees au hasard a chaque epoque (graine = numero d'epoque)
+rollback_ema_weight = 0.2 # poids de la nouvelle perte dans la moyenne mobile de la garde de divergence
+rollback_lr_factor = 0.5 # facteur du taux a chaque retour au meilleur point
+rollback_max = 3 # nombre maximal de retours au meilleur point
+rollback_spike_factor = 3.0 # perte d'epoque, en multiple de sa moyenne mobile, qui declenche le retour au meilleur point
+spinup_steps = 730 # jours de mise en regime avant la periode d'entrainement, bornes par le debut des donnees
+w_latent_reg = 0.001 # rappel des codes latents par troncon vers zero (sans effet sans codes latents)
+warm_spinup_steps = 90 # jours de mise en regime refaits apres la premiere epoque, depuis l'etat garde
+weight_decay = 0.0001 # decroissance des poids d'AdamW sur le reseau du champ
 
 [loss]
 # Section lue d'un bloc par le pilote ; une variable ETL_W... posee au lancement remplace le poids.
@@ -94,12 +250,25 @@ w_mse = 0.1
 w_log_nse = 0.0
 w_log_mse = 0.3
 w_peak = 0.0
-w_etiage = 1.0 # etiage
-w_fdc_bas = 1.0 # soutien d'etiage
+w_low_flow = 1.0 # etiage
+w_fdc_low = 1.0 # soutien d'etiage
 w_dq = 0.5 # variations journalieres du debit
 w_snow = 0.0 # pas de supervision de la fonte par la couverture MODIS
 w_nrmse = 0.0
 w_physics = 0.01
+w_quantile = 0.0 # perte de quantiles (phase probabiliste seulement)
+w_dq_log = 0.0 # variations journalieres du logarithme du debit
+w_summer_min = 0.0
+w_r = 0.0 # facteur de correlation du KGE, porte seul (1 - r)
+w_beta = 0.0 # facteur de volume du KGE, ecart absolu
+w_gamma = 0.0 # facteur de variabilite du KGE, ecart absolu
+w_peak_ratio = 0.0 # rapport des magnitudes au-dessus du seuil observe ; ne prefere jamais le lissage
+w_recession = 0.0 # forme des recessions
+w_flat = 0.0 # penalite des suites de debits plats en hiver
+w_nested = 0.0 # coherence des stations emboitees ; degrade la perte (R469)
+flat_threshold = 0.01 # variation journaliere du log du debit sous laquelle un jour est plat (terme w_flat)
+flat_width = 0.003 # largeur de la sigmoide autour de ce seuil, en log du debit
+flat_months = [12, 1, 2, 3] # mois ou le terme de platitude compare la part de jours plats
 
 [literature_prior]
 K_c = 1.0 # coefficient cultural initial, autour de la demande apprise
@@ -111,6 +280,12 @@ factor = 3.0 # conductivite bornee par la texture du sol, facteur 3 de part et d
 [snow]
 wet_bulb_threshold = -0.8
 seasonal_melt_amplitude = 0.5
+ground_melt_mm_per_day = 0.5 # Fonte par la chaleur du sol, en mm/j d'eau de fonte, apportée chaque jour à la chaleur du manteau (taux_fonte_geo de meandre/hydrotel/snow.py) hors calage régional imposé ; 0,5 est la valeur du calage d'Hydrotel, jusqu'ici en dur dans la colonne, soit un flux de 1,9 W/m², une trentaine de fois le flux géothermique ; SNOW-17 (Anderson 2006) retient 0 à 0,3 mm/j. La chaleur ne fait fondre que si le manteau est à 0 degré ; sinon elle réduit son déficit de chaleur.
+melt_scale_reference = 4.5 # Valeur de C_f, en mm/(degré·j), qui donne une échelle de fonte spatiale de 1 : échelle = C_f / référence.
+melt_scale_bounds = [0.15, 1.8] # Bornes de l'échelle de fonte spatiale C_f / référence, sans dimension.
+learned_melt = false # Terme de fonte appris (meandre/vertical/learned_melt.py) : énergie de fonte supplémentaire monotone en température et rayonnement net, poids communs à la province, nulle au départ, ajoutée au bilan de chaleur du manteau (R392 : −26 % d'erreur sur la fonte mesurée aux sites retirés) ; faux, clone inchangé (2026-11-24).
+diurnal_melt = false # Le degré-jour de fonte intègre un cycle diurne sinusoïdal entre tmin et tmax au lieu de la moyenne des extrêmes (`degre_jour_effectif`) : un jour à moyenne sous le seuil mais à maximum au-dessus fond un peu. Faux conserve le clone fidèle.
+seasonal_melt_phase_day = 81.0 # Jour de l'année où la modulation saisonnière de la fonte vaut 1 en montant, s(j) = 1 + a sin(2π(j − jour)/365) ; 81 place le maximum au solstice d'été.
 
 [groundwater]
 aquifer = true
@@ -123,15 +298,39 @@ river_depth_m = 5
 reference_head_m = 2
 extinction_depth_m = 6
 extraction_fraction = 0.15
+fractured_rock = false # Roc fracturé sous le profil jusqu'au roc (meandre/vertical/fractured_rock.py) : la couche 3 percole vers une couche de roc d'épaisseur rock_layer_thickness (sortie du champ, 5 à 100 m), de porosité de drainage et de conductivité de groundwater.rock_table ; la percolation garde la part 1 − S / S_max de son gradient et cesse quand le roc est plein ; le roc se vide vers la rivière par Dupuit-Forchheimer, conductivité latérale K du roc × hillslope_factor, longueur de groundwater.hillslope_length_table ; prélèvements souterrains pris dans le roc puis dans la couche 3. Stock dans S_gw. Demande column.bedrock_depth_table, groundwater.rock_table, groundwater.hillslope_length_table, groundwater.aquifer et groundwater.water_table faux, et une percolation déclarée sous la couche 3. Faux (défaut) : base fermée (2026-11-28).
+dupuit_boussinesq = false # Débit de base de Dupuit-Boussinesq par tronçon, q = 2 K h² / L², K la sortie K_aquifer du champ, L la longueur de versant de groundwater.hillslope_length_table ; faux, la loi uniforme k_b (h / h_ref)^n (comportement antérieur au 2026-11-19).
+# hillslope_length_table = (absent) # Parquet des longueurs de versant par tronçon (colonnes lon, lat, longueur_versant_grhq_m), apparié aux coordonnées des tronçons ; un tronçon absent prend la médiane.
+# rock_table = (absent) # Parquet des propriétés du roc par tronçon (colonnes lon, lat, k_rock_m_per_day, drainable_porosity), tirées de la lithologie du SIGEOM par experiments/unified-profile/build_rock_table.py ; posé, la conductivité du réservoir sous le sol est celle du roc et non K_aquifer (latéralement, multipliée par le facteur de versant du champ), et le profil de sol peut nommer k_rock ; la porosité de drainage reste groundwater.specific_yield.
+extraction_capped_by_demand = false # Plafonne l'évaporation tirée de la nappe par la demande que le sol n'a pas satisfaite, (ETP − ETR du sol)+ ; faux, elle s'ajoute sans plafond (comportement antérieur au 2026-11-18).
+transmissivity_feedback_mm_per_day = 0.0 # Retroaction de transmissivite de la nappe libre : ecoulement lateral q0 exp(-z / m) quand la surface libre affleure, en mm/j a z = 0 ; 0 l'eteint (2026-11-09).
+transmissivity_decay_m = 0.5 # Profondeur m de decroissance de la retroaction de transmissivite, en metres.
+connectivity_head_m = 0.0 # Connectivite versant-riviere : l'ecoulement hypodermique n'atteint la riviere que sur la part min(1, h / h_c) du versant, h la charge de la nappe au-dessus du lit ; le reste recharge la nappe. h_c en metres ; 0 l'eteint (2026-11-09).
+exchange_mm_per_day = 0.0 # Echange souterrain de la nappe libre, en mm/j : positif, perte vers un aquifere profond ou un bassin voisin ; negatif, gain ; 0 l'eteint (2026-11-09).
+# krec = (absent) # Constante de recharge imposée, uniforme ; absent, celle du champ.
+# krec_frozen = (absent) # Constante de recharge imposée gelée de bout en bout, y compris après le chargement d'un point de reprise.
+# krec_prior = (absent) # Valeur de krec visée par le prior physique ; absent, défaut du prior.
+water_table_substeps = 4 # Sous-pas par jour de la nappe libre.
+deep_drainage_gradient = "ramp" # Gradient de la percolation de la couche 3 vers la nappe : « ramp » (rampe clamp((profondeur de nappe − base du sol) / groundwater.water_table_coupling, 0, 1)) ou « darcy » (Darcy entre le milieu de la couche 3 et la nappe, (d − s₃) / d borné à [0, 1], s₃ succion de van Genuchten, d distance à la nappe de la veille ; sans épaisseur fixée) (2026-11-25).
+# river_depth_table = (absent) # Parquet (lon, lat, river_depth_m) de la profondeur du lit du cours d'eau sous la surface moyenne du tronçon, en m, appariée aux coordonnées arrondies à 1e-4 degré ; un tronçon absent garde groundwater.river_depth_m. Absent, la valeur uniforme (2026-11-27). Table construite par experiments/topographic-index/build_river_bed_depth.py et experiments/topographic-index/build_river_depth_table.py : hauteur au-dessus du drainage (Nobre et al. 2011) sur le réseau de PHYSITEL, ramenée au réseau du GRHQ par le rapport des longueurs de versant.
+# initial_depth_table = (absent) # Parquet (lon, lat, water_table_depth_m) de la profondeur de la nappe libre, en m, au départ d'une simulation à froid, par tronçon apparié aux coordonnées arrondies à 1e-4 degré ; le stock initial s'en déduit par S = (z_riv − z) × 1000 × Sy. Extraite d'une simulation antérieure par `python -m meandre.run.water_table_start`. Un tronçon absent garde le départ à froid ; absente, stock nul partout, soit une surface libre à z_riv, dont la nappe s'éloigne pendant toute la simulation (3,4 m en 2000, 6,9 m en 2021 sur la Montérégie, 2026-11-26).
+capillary_rise = "extraction" # Eau que la nappe libre rend au sol : « extraction » (extraction directe par les racines, rampe groundwater.extraction_fraction × ETP × (1 − z / groundwater.extinction_depth_m), comportement antérieur au 2026-11-26) ou « darcy » (remontée capillaire stationnaire de Darcy de la nappe vers le milieu de la couche 3, K (ψ₃ / d − 1) quand ψ₃ > d, ψ₃ succion de van Genuchten, d distance à la nappe de la veille, conductivité d'interface sur la courbe de la couche 3 par la règle column.interlayer_conductivity ; l'eau entre dans la couche 3 et sort de la nappe, l'extraction directe est éteinte ; demande column.retention = van_genuchten).
+percolation_ceiling = "declared" # Plafond de la percolation vers le dessous (processus « percolation » du profil de sol) : « declared » (min(q, plafond) avec le plafond déclaré du processus, ou celui de [soil.ceiling_from_drainage], 0,25 à 4 mm/j) ou « none » (plafond ignoré : le flux est celui de la loi seule, pour PERC_INTERFACE la moyenne harmonique de K(θ3) et de la conductivité du dessous, donc borné par le roc en série) (SOL-7, 2026-11-26).
+water_table_coupling = 0.0 # Couplage nappe-colonne : la percolation de la couche 3 cesse quand la nappe remonte jusqu'à la base du sol ; 0, pas de couplage.
+water_table_learned = false # Conductance, extraction et exposant de la nappe appris (trois scalaires) ; faux, valeurs posées.
 
 [spatial]
 no_latent_codes = true
 priors = true # porosites par troncon tirees de la texture
 global_normalization = true
+z1_head = false # Épaisseur de la couche 1 apprise par tronçon : tête linéaire du champ (fc_z1), nulle au départ en poids et dont le biais rend column.z1, bornée par Z1 de [field.bounds] (2026-10-29) ; absente, column.z1 uniforme.
+# imposed_fields = (absent) # Table parquet (region, troncon, puis une colonne par sortie du champ : C_f, T_melt...) de valeurs imposées par tronçon à la place de la sortie du champ ; une valeur absente laisse la sortie du champ. Sert aux grandeurs que le débit n'identifie pas et qui se calent sur une observation indépendante, comme la carte de fonte calée sur le calendrier de NEISIM (R634) ; absent, rien n'est imposé.
 
 [evaporation]
 open_water = true
 # mod16_snow_scale_mm = (absent) # sans objet sans MOD16 (R534)
+# open_water_reservoir = (absent) # Réservoir de la pluie tombée sur l'eau libre hors lacs routés, « T,beta,h_ref » (séjour en jours à la hauteur h_ref en m, exposant de vidange) ; l'évaporation reste prise sur le débit latéral (R285). Exige evaporation.open_water. Absent, la pluie sur l'eau libre rejoint la rivière le jour même (2026-11-03).
+# mod16_snow_scale_mm = (absent) # Échelle, en mm, de la pondération du terme MOD16 hors neige, w = exp(−SWE/échelle) ; absent, poids 1.
 
 [forcing]
 suffix = "-casr-brut-vent" # vent de CaSR converti de noeuds en m/s (2026-11-11)
@@ -143,6 +342,7 @@ classes = ["feuillus", "agri"] # les coniferes gardent leur demande
 crop_params = [500.0, 11.82, 100.0, 0.9] # forme propre aux grandes cultures, levee a 500 degres-jours (R535)
 
 # -- Sol declare par couche (2026-09-30, R223 a R229) ----------------------------------------
+crop_classes = "agri" # Classes d'occupation qui suivent la forme des grandes cultures (phenology.crop_params), séparées par des virgules.
 [[soil.process]]
 layer = 2
 kind = "lateral"
@@ -182,6 +382,8 @@ max_mm_per_day = 4.0
 [stations]
 area_ratio = true # observe rapporte a l'aire du troncon qui porte la station (R429) ; 062002 est en amont de SAGU01101 et se corrige ainsi
 attachment_table = "{DERIVES}/auxiliaires/station-attachment.csv" # audit_stations.py : 3 troncons voisins meilleurs, 02E901 hors territoire (R430) ; fichier renomme le 2026-10-28, ex-name rattachement-stations.csv
+exclude_reconstructed = false # Retire de la perte et de l'évaluation les débits que l'organisme a reconstitués (indicateur `reconstructed` de la base, remarque R), surtout sous la glace : interpolations entre jaugeages, pas des mesures (R385, décision d'Essi du 2026-10-28).
+# excluded = (absent) # Stations retirées de la comparaison et de l'entraînement, séparées par des virgules, par exemple une station hors du réseau modélisé (062002, R429).
 
 [land_cover]
 impervious_table = "{DERIVES}/auxiliaires/impermeable-worldcover-troncons.parquet"
@@ -189,6 +391,27 @@ impervious_table = "{DERIVES}/auxiliaires/impermeable-worldcover-troncons.parque
 [priors]
 keys = "porosity_1,porosity_2,porosity_3"
 level_keys = "porosity_1,porosity_2,porosity_3"
+# k_sat_3_center = (absent) # Centre du prior de la conductivité de la couche 3 : « substratum » prend la conductivité par tronçon de [soil.ceiling_from_drainage] (classe de drainage) au lieu de la pédotransfert de texture ; absent, la texture (2026-10-27).
+# k_sub_center = (absent) # Centre du prior du plafond de percolation (sortie k_sub du champ) : « drainage » prend le plafond par tronçon de [soil.ceiling_from_drainage], et son default_mm_per_day hors classe ; « materials » celui de [soil.ceiling_from_materials], conductivité du matériau sous le sol ; le plafond devient appris par tronçon autour de la règle au lieu d'être imposé (2026-11-16).
+sigma_vg_alpha = 0.5 # Écart-type en logarithme naturel du prior de alpha de van Genuchten (vg_alpha_1, vg_alpha_deep) autour de la valeur de la classe de texture ; 0,5, ordre du coefficient de variation de alpha à l'intérieur d'une classe chez Carsel et Parrish (1988, tableau 3 : 0,2 à 1,5, 0,6 pour le loam) (2026-11-30).
+sigma_vg_n = 0.08 # Écart-type en logarithme naturel du prior de n de van Genuchten (vg_n_1, vg_n_deep) autour de la valeur de la classe de texture ; 0,08, ordre du coefficient de variation de n à l'intérieur d'une classe chez Carsel et Parrish (1988, tableau 3 : 0,05 à 0,11) (2026-11-30).
+sigma_k_sub = 0.693 # Écart-type en logarithme du prior du plafond de percolation : ln 2 ; non mesuré.
+# start_at_center = (absent) # Sorties sous prior qui DÉMARRENT au centre du prior à l'adoption, séparées par des virgules (par exemple « K_sat_3 ») ; les autres conservent la valeur du modèle chargé. Sert quand le centre est une grandeur physique que le modèle chargé n'a jamais vue (2026-10-27).
+mode = "anomaly" # Comparaison du champ à ses priors : level (niveau de la carte), anomaly (contrastes entre tronçons, niveau libre, comme MOD16), shape (motif seul, niveau et amplitude libres, comme GRACE). La dispersion mesurée contre l'IRDA est une dispersion centrée : elle correspond au mode anomaly (2026-10-26).
+sigma_k_sat = 1.609 # Écart-type, en logarithme naturel, du prior de conductivité : ln 5. Mesuré le 2026-10-26 contre la perméabilité des levés IRDA par tronçon : dispersion d'un facteur 2 au sud (Saint-Laurent sud-ouest, Montérégie, Outaouais), 2,8 à 5 au nord ; on retient le pire.
+sigma_porosity = 0.2 # Écart-type en logarithme du prior de porosité (pédotransfert de Saxton et Rawls) ; non mesuré contre une donnée indépendante.
+sigma_theta_fc_frac = 0.2 # Écart-type en logarithme du prior de capacité au champ, en fraction de la porosité ; non mesuré.
+sigma_theta_wp_frac = 0.3 # Écart-type en logarithme du prior de point de flétrissement, en fraction de la capacité au champ ; non mesuré.
+sigma_z2 = 0.693 # Écart-type en logarithme du prior d'épaisseur de la couche 2 : ln 2 ; non mesuré.
+sigma_z3 = 0.916 # Écart-type en logarithme du prior d'épaisseur de la couche 3 (épaisseur des dépôts SIGEOM) : ln 2,5 ; non mesuré.
+safety_porosity = [0.05, 0.75] # Plancher et plafond de sécurité de la porosité des couches 2 et 3 sous prior, sans dimension.
+safety_porosity_1 = [0.05, 0.95] # Plancher et plafond de sécurité de la porosité de la couche 1 sous prior (horizon organique possible), sans dimension.
+safety_theta_fc_frac = [0.1, 0.98] # Plancher et plafond de sécurité de la capacité au champ sous prior, en fraction de la porosité.
+safety_theta_wp_frac = [0.05, 0.95] # Plancher et plafond de sécurité du point de flétrissement sous prior, en fraction de la capacité au champ.
+safety_K_sat = [1e-05, 500.0] # Plancher et plafond de sécurité d'une conductivité sous prior, en m/j.
+safety_k_sub = [2e-06, 0.002] # Plancher et plafond de sécurité du plafond de percolation sous prior, en m/h (0,048 à 48 mm/j, les bornes du champ).
+safety_Z2 = [0.02, 5.0] # Plancher et plafond de sécurité de l'épaisseur de la couche 2 sous prior, en mètres.
+safety_Z3 = [0.05, 10.0] # Plancher et plafond de sécurité de l'épaisseur de la couche 3 sous prior, en mètres.
 
 [lakes]
 enabled = true
@@ -200,3 +423,106 @@ reference_height_m = 0.5
 share_bounds = [0.5, 50.0]
 mobilizable_depth_bounds_mm = [20.0, 2000.0]
 learn = []
+# share_table = (absent) # Parquet de la part mesurée de l'écoulement local qui traverse un plan d'eau hors réseau, par tronçon (colonnes lon, lat, lake_drained_fraction), écrit par experiments/topographic-index/build_lake_drained_fraction.py (chemins d'écoulement D8 sur l'altitude de PHYSITEL jusqu'à la première eau libre hors réseau ou au réseau) ; {DERIVES} accepté ; remplace 1 − exp(−c f) et son coefficient lakes.share_coefficient ; absent, la formule (2026-11-25).
+residence_days = 30.0 # Temps de séjour uniforme des lacs hors réseau à la hauteur de référence, en jours, lu quand lakes.residence_from_volume est faux.
+residence_bounds_days = [2.0, 120.0] # Bornes douces du séjour uniforme lakes.residence_days, en jours.
+spill_bypass = true # Le ruissellement des processus déclarés (débordement commandé par la nappe) contourne les lacs hors réseau ; faux, il les traverse comme le reste de la production (2026-11-05).
+runoff_ratio = 0.5 # Coefficient d'écoulement qui convertit la précipitation moyenne du tronçon en écoulement moyen R, pour le séjour déduit du volume des lacs.
+
+[data]
+on_fingerprint_mismatch = "error" # Au chargement d'un point de reprise, un fichier d'entree dont l'empreinte differe de celle de l'entrainement : error arrete l'execution, warn avertit seulement (evaluation croisee voulue) (2026-11-09).
+withdrawals_table = "withdrawals" # Table des prélèvements lue dans la base de chaque territoire.
+territorial_extra = "" # Tables territoriales supplémentaires ajoutées aux attributs du champ, séparées par des virgules.
+
+[withdrawals]
+disabled = false # Simulation sans prélèvements ni rejets (débits naturalisés).
+
+[observations]
+# synthetic_q = (absent) # Banc jumeau : fichier --dump-q couvrant toute la période dont les débits simulés remplacent les observés, aux seuls jours observés ; jamais dans un modèle livré (2026-11-16).
+
+[wetland]
+outflow_law = "hydrotel" # Sortie du milieu humide isolé au-dessus du volume normal : « hydrotel » (bv3c2.cpp : (V − V_normal) / c_prod sous le volume maximal, V − V_max au-dessus, d'où une chute du débit au passage du maximum) ou « continuous » (surverse max(V − V_max, 0) puis drainage du reste au-dessus du niveau normal sur c_prod : continue et croissante) (2026-11-25).
+seepage_destination = "reach" # Destination de l'infiltration par le fond du milieu humide isolé (wetsep) : « reach » (bv3c2.cpp : ajoutée le jour même à la production du tronçon, comme un débit) ou « soil » (versée au sol sous le milieu humide, première tranche du sol profond ou couche 2, dans la limite de son espace poreux libre ; le reste demeure dans le réservoir) (audit du 2026-12-01).
+max_depth_m = 0.3 # Profondeur maximale du milieu humide isolé (wetdmax), en mètres, quand le projet ne la donne pas.
+area_fraction = 0.8 # Part de l'aire drainée par le milieu humide isolé (frac), sans dimension, quand le projet ne la donne pas.
+normal_depth_m = 0.2 # Profondeur normale du milieu humide isolé (wetdnor), en mètres, quand le projet ne la donne pas.
+bottom_ksat = 0.5 # Conductivité du fond du milieu humide (ksat_bs, unité du projet Hydrotel), quand le projet ne la donne pas.
+evaporation_coefficient = 0.6 # Coefficient d'évaporation du milieu humide (c_ev), sans dimension, quand le projet ne le donne pas.
+production_days = 10.0 # Durée de restitution du stock au-dessus du volume normal (c_prod), en jours, quand le projet ne la donne pas.
+
+[routed_lakes]
+area_km2_default = 1.0 # Surface d'un lac routé sans bloc lac dans troncon.trl, en km².
+k_default = 0.0001 # Coefficient de vidange k_lake d'un lac routé sans loi de tarage, et centre de la tête du champ sans ancre, en 1/s (Q = k (S/A)^beta A).
+k_bounds = [1e-06, 0.01] # Bornes de k_lake prédit par le champ, en 1/s.
+beta_default = 1.5 # Exposant beta de la vidange d'un lac routé sans loi de tarage, et valeur de départ de la tête du champ, sans dimension.
+beta_bounds = [1.0, 2.5] # Bornes de l'exposant beta prédit par le champ, sans dimension.
+dead_storage_m = 0.0 # Hauteur d'eau morte des lacs routés, sous laquelle rien ne sort, en mètres.
+
+[drainage]
+class_threshold = 4.5 # Classe de drainage (1 très rapide à 7 très mal drainé) au-dessus de laquelle un tronçon est mal drainé, pour drainage_select des processus déclarés ; un processus peut poser son propre drainage_threshold.
+
+[phenology_constants]
+gdd_base_c = 10.0 # Température de base des degrés-jours de la phénologie, en degrés.
+kc_min_init = 0.3 # Valeur de départ du K_c de dormance (appris), sans dimension.
+kc_max_factor_init = 1.0 # Valeur de départ de l'amplificateur du K_c au plateau (appris), sans dimension.
+kc_min_bounds = [0.05, 1.0] # Bornes du K_c de dormance ; la borne basse est aussi le plancher du K_c effectif.
+kc_max_factor_bounds = [0.5, 2.0] # Bornes de l'amplificateur du K_c au plateau, sans dimension.
+senescence_start_doy = 172 # Jour de l'année après lequel la longueur du jour peut déclencher la sénescence (172, solstice d'été).
+photoperiod_center_h = 12.0 # Centre du seuil de longueur du jour de la sénescence, en heures : seuil = centre + demi-plage · tanh(photo_crit).
+photoperiod_half_range_h = 3.0 # Demi-plage du seuil de longueur du jour de la sénescence, en heures.
+
+[field_constraints]
+log_slope = 0.3 # Pente au centre, en logarithme naturel par unité de sortie brute, des sorties log-normales du champ (K_sat, k_gw, krec, k_sub) et des bornes par tronçon.
+log_center_K_sat_1 = 0.5 # Valeur donnée par une sortie brute nulle pour K_sat_1, en m/j.
+log_center_K_sat_2 = 0.1 # Valeur donnée par une sortie brute nulle pour K_sat_2, en m/j.
+log_center_K_sat_3 = 0.02 # Valeur donnée par une sortie brute nulle pour K_sat_3, en m/j.
+log_center_k_gw = 0.02 # Valeur donnée par une sortie brute nulle pour k_gw, en 1/j.
+log_center_krec = 2e-05 # Valeur donnée par une sortie brute nulle pour krec, en m/h.
+log10_slope = 1.0 # Pente au centre, en décades par unité de sortie brute, des sorties du champ apprises en log10 (k_vert_3, k_lat_3, c_conn_3, hillslope_factor).
+log_center_k_vert_3 = 8.333333333333333e-05 # Valeur donnée par une sortie brute nulle pour k_vert_3, conductivité verticale sous la couche 3, en m/h (2 mm/j).
+log_center_k_lat_3 = 0.041666666666666664 # Valeur donnée par une sortie brute nulle pour k_lat_3, conductivité latérale de la couche 3, en m/h (1 m/j).
+log_center_c_conn_3 = 10.0 # Valeur donnée par une sortie brute nulle pour c_conn_3, exposant de connectivité des pores de la couche 3.
+log_center_hillslope_factor = 100.0 # Valeur donnée par une sortie brute nulle pour hillslope_factor, multiplicateur sans dimension de K_sat qui représente la conductivité effective du versant.
+log_center_rock_layer_thickness = 30.0 # Valeur donnée par une sortie brute nulle pour rock_layer_thickness, épaisseur du roc fracturé sous le profil, en m ; 30 m, bas de la plage de trente à soixante mètres de l'aquifère régional de roc fracturé des rapports PACES (2026-11-28).
+log_center_conductivity_decay_length = 1.0 # Valeur donnée par une sortie brute nulle pour conductivity_decay_length, longueur de décroissance de la conductivité de la couche 3 avec la profondeur, en m ; 1 m, ordre de l'épaisseur totale (2,4 m) où l'entraînement du profil jusqu'au roc collait le roc (R687) (2026-11-28).
+log_center_bedrock_depth_factor = 1.0 # Valeur donnée par une sortie brute nulle pour bedrock_depth_factor, facteur sur la profondeur du roc de la carte, sans dimension ; 1 redonne la carte (2026-11-27).
+log_center_river_bed_factor = 0.1 # Valeur donnée par une sortie brute nulle pour river_bed_factor, facteur sur la profondeur du lit, sans dimension ; 0,1 est le minimum de la perte au Saint-Laurent sud-ouest (2026-12-03, R709).
+river_bed_slope = 1.0 # Multiplicateur de la pente de river_bed_factor : Adam deplace toutes les sorties du champ au meme pas, si bien qu'une sortie neuve, partie de zero, differencie peu les troncons ; 5 la fait bouger cinq fois plus vite a taux egal (2026-12-04, R713).
+river_bed_slope_from = 0.0 # Pente de river_bed_factor sous laquelle le point de reprise du depart a chaud a ete entraine. Non nul et different de field_constraints.river_bed_slope, la sortie brute de river_bed_factor (ligne de fc_out et codes latents additifs) est remise a l'echelle au chargement, si bien que le facteur du lit de depart est celui du point de reprise et que seule la vitesse d'apprentissage change. Zero : pas de remise a l'echelle, le changement de pente deplace le depart (Gaspesie, perte 2019-2021 sans entrainement 0,959 a 1,650 sous une pente x5, 2026-12-06, R718).
+log_center_vsa_exponent = 8.0 # Valeur donnée par une sortie brute nulle pour vsa_exponent, exposant b de la part ruisselée sur aire saturée (theta1/thetas1)^b, sans dimension ; 8 redonne l'exposant uniforme de la recette (2026-11-25).
+log_center_K_aquifer = 10.0 # Valeur donnée par une sortie brute nulle pour K_aquifer, conductivité effective de l'aquifère de versant, en m/j ; 10 m/j redonne la loi de nappe de la recette (1,5 mm/j à 2 m de charge) pour la longueur de versant médiane du GRHQ (241 m).
+log_center_vg_alpha_1 = 3.6 # Valeur donnée par une sortie brute nulle pour vg_alpha_1, alpha de van Genuchten de la couche 1, en 1/m ; 3,6, le loam de Carsel et Parrish (1988), texture de repli des priors (2026-11-30).
+log_center_vg_n_1 = 1.56 # Valeur donnée par une sortie brute nulle pour vg_n_1, n de van Genuchten de la couche 1, sans dimension ; 1,56, le loam de Carsel et Parrish (1988) (2026-11-30).
+log_center_vg_alpha_deep = 3.6 # Valeur donnée par une sortie brute nulle pour vg_alpha_deep, alpha de van Genuchten du sol profond (couches 2 et 3, tranches), en 1/m ; 3,6, le loam de Carsel et Parrish (1988) (2026-11-30).
+log_center_vg_n_deep = 1.56 # Valeur donnée par une sortie brute nulle pour vg_n_deep, n de van Genuchten du sol profond, sans dimension ; 1,56, le loam de Carsel et Parrish (1988) (2026-11-30).
+log_center_k_sub = 4.1666666666666665e-05 # Valeur donnée par une sortie brute nulle pour k_sub, en m/h (1 mm/j).
+literature_weight_shrink = 0.1 # Facteur appliqué aux poids de la couche de sortie du champ à l'initialisation par la littérature : tous les tronçons partent près des mêmes valeurs.
+
+[physical_prior_weights]
+K_sat = 0.3 # Poids relatif, dans le prior de la littérature ([training] w_prior), de l'écart de la moyenne du log de K_sat de chaque couche.
+porosity = 1.0 # Poids relatif de l'écart de la porosité moyenne de chaque couche.
+C_f = 0.3 # Poids relatif de l'écart du facteur de fonte moyen C_f.
+T_melt = 0.5 # Poids relatif de l'écart du seuil de fonte moyen T_melt.
+dT_canopee = 0.1 # Poids relatif de l'écart des retards de canopée moyens (feuillus et conifères).
+river_bed_factor = 0.3 # Poids relatif du rappel de la moyenne du logarithme de river_bed_factor vers son centre (column.river_bed_learned ; 2026-12-03).
+bedrock_depth_factor = 0.3 # Poids relatif du rappel de la moyenne du logarithme du facteur de profondeur du roc vers 0 (la carte de Shangguan et al. 2017), au poids de vg_n et de C_f (2026-11-27).
+vg_n = 0.3 # Poids relatif de l'écart de vg_n moyen.
+k_gw = 0.3 # Poids relatif de l'écart de la moyenne du log de k_gw.
+krec = 0.3 # Poids relatif de l'écart de la moyenne du log de krec, quand krec est libre.
+k_sub = 0.3 # Poids relatif de l'écart de la moyenne du log de k_sub, quand son prior est actif.
+K_c = 0.2 # Poids relatif de l'écart du K_c moyen.
+
+[loss_terms]
+kge_std_floor = 0.001 # Plancher des écarts-types du KGE, en fraction du débit moyen de la station.
+low_flow_quantile = 0.3 # Quantile du débit observé sous lequel un jour compte comme jour d'étiage (w_low_flow).
+low_flow_eps_m3s = 0.001 # Décalage ajouté au débit avant le logarithme du terme d'étiage, en m³/s.
+# summer_months = (absent) # Mois de la saison d'étiage du terme des minimums d'été (w_summer_min), juin à septembre comme le Q2-7 du rapport ; écrit en tableau, il serait relu en mois flottants et l'indexation des longueurs de mois échouerait.
+summer_min_window_days = 7 # Durée en jours de la moyenne mobile dont le terme w_summer_min prend le minimum de chaque été.
+summer_min_obs_share = 0.9 # Part minimale des jours d'un été observés pour qu'il compte dans le terme w_summer_min.
+fdc_low_quantiles = [0.2, 0.5] # Quantiles bas et de référence du soutien d'étiage (w_fdc_low), rapport Q(bas)/Q(référence).
+log_offset_m3s = 1.0 # Décalage ajouté au débit avant le logarithme de l'écart quadratique en log (w_log_mse), en m³/s.
+et_window_days = 8 # Fenêtre, en jours, de la moyenne glissante de l'ET simulée comparée aux composites MOD16 de 8 jours.
+min_station_obs = 30 # Nombre minimal d'observations, historique compris, pour qu'une station entre dans la perte d'un bloc.
+flat_min_days = 20 # Nombre minimal de jours des mois ciblés dans le bloc pour que le terme de platitude (w_flat) compte une station.
+peak_quantile = 0.75 # Quantile du débit observé d'entraînement qui fixe le seuil des pics de chaque station (w_peak, w_peak_ratio).
+station_stats_min_obs = 100 # Nombre d'observations d'entraînement qu'une station doit dépasser pour recevoir sa variance et son seuil de pics ; sinon variance 1 et aucun seuil.

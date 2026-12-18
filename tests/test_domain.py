@@ -86,6 +86,7 @@ def test_recipe_carries_the_manifest(tmp_path, monkeypatch):
         m2 = Manifest("t")
         m2.add("forcing", f, "CaSR", "forcing")
         _manifest.register(m2)
-        assert any("domaine : forcing.nc" in e for e in compare_recipe(r))
+        # Le message nomme la clé préfixée par le territoire puis le fichier : « domaine : t_forcing (forcing.nc) n'a pas la même empreinte... ».
+        assert any(e.startswith("domaine :") and "forcing.nc" in e and "empreinte" in e for e in compare_recipe(r))
     finally:
         _manifest.register(None)

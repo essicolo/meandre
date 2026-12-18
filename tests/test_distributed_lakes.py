@@ -38,7 +38,8 @@ def test_recipe_keys_match_old_string_form(clean_settings):
     assert settings.get("lakes.enabled") and settings.get("lakes.residence_from_volume")
     f, precip = _inputs()
     new = _bare_model()
-    new.set_distributed_lakes_from_settings(f, precip)
+    # La recette fige les lacs (learn = [], valeurs apprises en affinage puis fixées, R507) : on passe les appris de l'ancienne forme explicitement, les valeurs, elles, viennent de la recette.
+    new.set_distributed_lakes_from_settings(f, precip, learn=("share_coefficient", "mobilizable_depth_mm"))
     # Ancienne forme : distributed = "6.7,171.0,1.0,0.5", distributed_bounds = "c:0.5:50,T:20:2000",
     # distributed_learn = "c,T", residence_from_volume, R = 0,5 fois la précipitation moyenne.
     c, T, beta, h_ref = (float(x) for x in "6.7,171.0,1.0,0.5".split(","))

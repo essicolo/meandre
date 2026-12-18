@@ -8218,3 +8218,17 @@ Suite de R742, sur décision d'Essi (calcul long). Quatre entraînements depuis 
 Accord des graines (cycle annuel centré 2003-2021 par territoire, écart quadratique entre graines rapporté à l'amplitude, pondéré par l'aire) : stock total 0,07 avec GRACE contre 0,09 sans ; cellules 0,22 contre 0,46 ; nappe 0,95 contre 0,46, son cycle tombant à 5 mm avec GRACE ; neige 0,03 des deux côtés. Les graines s'accordent déjà sans GRACE sur le stock total : la règle n'est pas remplie, GRACE n'entre pas dans la recette.
 
 Ce que GRACE change, identiquement pour les deux graines : amplitude du cycle du stock total 94 mm contre 69 ; baisse de juin à septembre rapportée à l'amplitude 0,33 et 0,31 contre 0,09 et 0,11 ; minimum toujours en août, septembre à −119 mm contre −71 à −73. Perte 2019-2021, moyenne des deux graines : stations vues 1,074 contre 0,969, jamais vues 1,447 contre 1,512 ; l'écart entre graines d'une même recette (0,07 à 0,09 aux vues, 0,25 aux jamais vues avec GRACE) est du même ordre. Réserve : la neige à poids 2 accompagne GRACE et n'est pas séparée. Détail : `.data/graph-gru/journal.md` (17 décembre, 16 h 20), sorties dans `.data/graph-gru/par-troncon/identifiabilite-1217/`.
+
+## R745 — Le gradient propagé du sol est validé contre (B') et le lit éteint mesuré à 1,1e-15 près ; les réglages effectifs de la configuration provinciale ne changent pas (2026-12-18) — ÉTABLI sur le poste, suite complète OUVERTE
+
+Les bancs du gradient propagé et du lit de rivière sont repris sur le poste. Le test de gradient du commit `3cacc58` passe en 372,71 s. Les cosinus, sans dimension, valent 0,9455 pour le gradient tronqué, 0,9993 pour la correction par l'équilibre seul et 0,9999 pour la sensibilité propagée.
+
+Dans le même ordre, le contrôle initial du code actuel donne 0,9446, 0,99995 et 0,99927. Le propagé y est moins proche du gradient exact que l'équilibre seul. Sa cause reste ouverte. Le test corrigé passe en 502,71 s.
+
+La sonde compare au gradient (B') de la série entière, calculé avec les mêmes états détachés des deux côtés. Les cosinus valent 0,3040 sans correction et 1,000000 avec, sur 44 sorties. Aucun signe de gradient ne s'oppose avec la correction ; l'erreur relative reste sous 5 %. La sonde dure 193,76 s.
+
+Le test par différences finies compare maintenant le propagé au gradient tronqué. La comparaison fine avec l'équilibre seul reste dans la sonde (B'). Le maillage de gel reste à 65 nœuds dans les cinq passes de chaque version. Un saut de maillage n'explique pas l'écart.
+
+Pour le lit éteint, l'écart absolu maximal vaut 1,110223e-15 dans le tableau de huit jours, qui mélange flux en mm et teneurs en eau. La mesure donne des couches et une table identiques au bit sur ce poste. Le test garde les couches au bit et la table à 1e-15 près. La tolérance numérique des tranches est fixée à 1e-14 et le test nomme désormais l'arrondi. Les 19 tests des réglages et du lit passent en 433,77 s.
+
+Les cinq autres corrections portent sur des tests obsolètes ou la complétude de la configuration. Le test des lacs pose explicitement ses deux paramètres appris. Le test du manifeste accepte la clé préfixée par le territoire. Le cas montagne ferme son bilan à 2,9e-5 de la pluie près. La configuration écrite ne change aucun réglage effectif du schéma, du pilote ou de la perte construite. Quinze tests ciblés passent en 18,20 s.

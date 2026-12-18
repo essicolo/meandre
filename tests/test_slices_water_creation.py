@@ -52,8 +52,12 @@ def test_default_keeps_a_fixed_iteration_count():
     assert settings.SCHEMA["column.slices_newton_tolerance"].default is None
 
 
-@pytest.mark.parametrize("name", sorted(CASES))
-@pytest.mark.xfail(strict=True, reason="une iteration de Newton : la tranche du bas, remise a zero, cree de l'eau")
+# Le cas plat crée toujours de l'eau avec une itération (−1,2 % de la pluie mesuré) ; le cas montagne ferme le bilan depuis les changements de tranches postérieurs au banc (écart relatif 2,9e-5 mesuré), il est donc un cas ordinaire qui passe.
+@pytest.mark.parametrize("name", [
+    pytest.param(name, marks=pytest.mark.xfail(strict=True, reason="une iteration de Newton : la tranche du bas, remise a zero, cree de l'eau"))
+    if name == "plat" else pytest.param(name)
+    for name in sorted(CASES)
+])
 def test_one_newton_iteration_creates_water(tmp_path, name):
     case, start = CASES[name]
     assert abs(_relative_error(tmp_path, case, start, off=ONE_ITERATION)) < CLOSURE
